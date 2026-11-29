@@ -38,7 +38,9 @@ def write_hysteria_auth(state: dict) -> None:
     config.atomic_write_json(os.path.join(home, "auth.json"), passwords, mode=0o600)
     # Hysteria calls an executable with addr/auth/tx arguments. Never print the
     # supplied credential or invoke a shell with it.
-    script = """#!/usr/bin/env python3
+    # The supported Debian/Ubuntu packages provide /usr/bin/python3. This
+    # stdlib-only helper does not need site initialization on each handshake.
+    script = """#!/usr/bin/python3 -S
 import hmac,json,os,sys
 try:
     if len(sys.argv) != 4: raise ValueError()

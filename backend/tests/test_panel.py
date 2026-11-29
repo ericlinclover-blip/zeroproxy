@@ -293,6 +293,9 @@ def test_finished_nginx_exposes_panel_on_standard_https_path(client, configured)
     assert "location ^~ /api/" in text
     assert "location ^~ /static/" in text
     assert f"https://{DOMAIN}/panel$request_uri" in text
+    assert "keepalive 8;" in text
+    assert 'proxy_set_header Connection "";' in text
+    assert 'proxy_set_header Connection "upgrade";' in text
 
 
 # ---------------------------------------------------------------- 鉴权
@@ -3624,6 +3627,41 @@ def test_xray_stats_are_fresh_on_the_next_dashboard_sample(home, monkeypatch):
 
     assert first["uplink"] == 100
     assert second["uplink"] == 200
+
+
+def test_subscription_returns_while_xray_stats_refresh(client, configured, monkeypatch):
+    from threading import Event
+
+    from zeroproxy import services
+
+    state = config.load_state()
+    path = f"/sub/{state['subscription_token']}"
+    entered, release = Event(), Event()
+    probes = []
+
+    def read(binary, api_port, tags):
+        probes.append(api_port)
+        entered.set()
+        assert release.wait(3)
+        return {"uplink": 1, "downlink": 2}
+
+    monkeypatch.setattr(services, "bin_path", lambda name: "/isolated/xray")
+    monkeypatch.setattr(services, "_read_xray_stats", read)
+    try:
+        response = client.get(path)
+        assert entered.wait(1)
+        assert response.status_code == 200
+        assert "subscription-userinfo" not in response.headers
+        assert client.get(path).status_code == 200
+        assert len(probes) == 1
+    finally:
+        release.set()
+        assert services._stats_read_lock.acquire(timeout=3)
+        services._stats_read_lock.release()
+
+    response = client.get(path)
+    assert "upload=1; download=2" in response.headers["subscription-userinfo"]
+    assert len(probes) == 1
 
 
 def test_apply_verify_listeners_polls_quickly_instead_of_waiting_a_full_round(

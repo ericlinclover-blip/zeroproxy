@@ -45,6 +45,8 @@ upstream zeroproxy_vless_ws {
 # 面板进程 (uvicorn, 仅回环监听)
 upstream zeroproxy_panel {
     server 127.0.0.1:@PANEL_BIND_PORT@;
+    keepalive 8;
+    keepalive_timeout 4s;
 }
 
 server {
@@ -105,6 +107,7 @@ server {
 _PANEL_PROXY = """\
         proxy_pass http://zeroproxy_panel;
         proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -151,6 +154,7 @@ server {
     location ^~ /panel/ {
         proxy_pass http://zeroproxy_panel/;
         proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -160,6 +164,7 @@ server {
     location ^~ /api/ {
         proxy_pass http://zeroproxy_panel;
         proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -169,6 +174,7 @@ server {
     location ^~ /static/ {
         proxy_pass http://zeroproxy_panel;
         proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

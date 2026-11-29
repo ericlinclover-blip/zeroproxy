@@ -2897,6 +2897,57 @@ def test_device_subscription_requires_secret(client, configured):
     assert client.get(f"/c/sub/dv-nope?k={device['secret']}").status_code == 403
 
 
+@pytest.mark.parametrize("revoke", [False, True])
+def test_subscription_render_preserves_concurrent_heartbeat_and_revocation(
+    client, configured, monkeypatch, revoke,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from anyio.to_thread import current_default_thread_limiter
+
+    from zeroproxy import config, devices, share_links
+
+    # Make this workload enough to exhaust the default sync budget on its own.
+    async def constrain_default_pool():
+        current_default_thread_limiter().total_tokens = 1
+
+    client.portal.call(constrain_default_pool)
+    _login(client)
+    entry = _register(client, _pair_code(client)["code"])
+    payload = {
+        "device": entry["id"], "k": entry["secret"], "actual": True, "applied_rev": "concurrent-heartbeat",
+    }
+    started, release = Event(), Event()
+    original = share_links.subscription_body
+
+    def paused(*args, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(share_links, "subscription_body", paused)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        download = pool.submit(client.get, f"/c/sub/{entry['id']}", params={"k": entry["secret"]})
+        try:
+            assert started.wait(2)
+            heartbeat = pool.submit(client.post, "/c/report", json=payload)
+            assert heartbeat.result(timeout=1).status_code == 200
+            if revoke:
+                assert client.delete(f"/api/devices/{entry['id']}").status_code == 200
+        finally:
+            release.set()
+        assert download.result(timeout=2).status_code == (403 if revoke else 200)
+
+    state = config.load_state()
+    device = devices.find(state, entry["id"])
+    if revoke:
+        assert device is None
+    else:
+        assert device["applied_rev"] == "concurrent-heartbeat"
+        assert device["downloaded_rev"] == devices.config_rev(state)
+
+
 def test_pair_response_advertises_geo_capability(client, configured):
     """客户端要在装机当场就知道"这台面板给不给分流数据"。
 

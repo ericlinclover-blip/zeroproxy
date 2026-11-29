@@ -19,6 +19,7 @@ import threading
 from urllib.parse import urlsplit
 
 import uvicorn
+from anyio import CapacityLimiter
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -163,6 +164,9 @@ def _change_guard_loop(stop: threading.Event, home: str) -> None:
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     """后台维护任务: GeoIP/GeoSite 自动更新 + 链式内层 QUIC 进程看门。"""
+    # 订阅各自排队，给心跳和面板保留默认的同步工作线程。
+    app.state.client_subscriptions = CapacityLimiter(4)
+    app.state.router_subscriptions = CapacityLimiter(4)
     stop = threading.Event()
     guard = threading.Thread(target=_change_guard_loop, args=(stop, config.paths()["home"]), daemon=True, name="zp-change-guard")
     guard.start()

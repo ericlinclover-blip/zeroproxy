@@ -24,8 +24,9 @@ import socket
 import threading
 import time
 import uuid as uuid_mod
-from functools import wraps
+from functools import partial, wraps
 
+from anyio import to_thread
 import qrcode
 import qrcode.constants
 import qrcode.image.pil  # noqa: F401  (PIL 后端需显式导入)
@@ -4062,7 +4063,13 @@ def geodata_force_check(request: Request):
 # ---------------------------------------------------------------- 订阅 / 二维码
 
 @router.get("/sub/{token}")
-def subscribe(token: str, request: Request, format: str = "base64", rules: str = "", client: str = ""):
+async def subscribe(token: str, request: Request, format: str = "base64", rules: str = "", client: str = ""):
+    return await to_thread.run_sync(
+        _subscribe, token, format, rules, client, limiter=request.app.state.client_subscriptions
+    )
+
+
+def _subscribe(token: str, format: str, rules: str, client: str):
     state = load_state()
     # 先按字节比: hmac.compare_digest 对**非 ASCII 的 str** 会抛 TypeError
     # (`/sub/中文` 就是一个 500)。encode 之后长度不同也不会漏出异常。
@@ -4084,7 +4091,7 @@ def subscribe(token: str, request: Request, format: str = "base64", rules: str =
         "profile-update-interval": "12",
         "cache-control": "no-store",
     }
-    userinfo = share_links.subscription_userinfo(services.xray_stats(state))
+    userinfo = share_links.subscription_userinfo(services.xray_stats(state, background=True))
     if userinfo:
         headers["subscription-userinfo"] = userinfo
     if format.lower() in ("clash", "mihomo", "yaml", "yml"):
@@ -5561,7 +5568,7 @@ def client_pair(payload: DeviceRegisterIn, request: Request):
 
 
 @router.get("/c/sub/{device_id}")
-def client_subscription(
+async def client_subscription(
     device_id: str,
     request: Request,
     k: str = "",
@@ -5596,51 +5603,80 @@ def client_subscription(
       format=skeleton  骨架 (多服务器模式: providers 与组的 use 留空, 由路由器填)
       format=provider  只有节点 (给 mihomo 的 proxy-provider 用, 名字带前缀)
     """
+    return await to_thread.run_sync(
+        partial(_client_subscription, device_id, request, k, format, rules, prefix,
+                geo, tproxy, datapath, ipv6, mtu, expected_rev),
+        limiter=request.app.state.router_subscriptions,
+    )
+
+
+def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expected_rev: str):
+    if not state["configured"]:
+        return _err("面板尚未初始化", 409)
+    device = devices.find(state, device_id)
+    if not devices.check_secret(device, secret):
+        return _err("设备凭据无效", 403)
+    if expected_rev and expected_rev != devices.config_rev(state):
+        return _err("配置版本已变化，请等待下一轮同步", 409)
+    effective = apply.subscription_state(state)
+    served_revision = devices.config_rev(effective)
+    if expected_rev and expected_rev != served_revision:
+        return _err("服务器仍在使用上次成功配置，请等待修复完成", 503)
+    if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):
+        return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)
+    return device, effective, served_revision
+
+
+def _client_subscription(device_id, request, k, format, rules, prefix, geo, tproxy, datapath, ipv6, mtu, expected_rev):
+    secret = _device_secret(request, k)
     with config.locked():
-        state = load_state()
-        if not state["configured"]:
-            return _err("面板尚未初始化", 409)
-        device = devices.find(state, device_id)
-        if not devices.check_secret(device, _device_secret(request, k)):
-            return _err("设备凭据无效", 403)
-        if expected_rev and expected_rev != devices.config_rev(state):
+        snapshot = _router_subscription_snapshot(load_state(), device_id, secret, expected_rev)
+        if isinstance(snapshot, Response):
+            return snapshot
+        device, effective, served_revision = snapshot
+
+    # 设备自己的模板覆盖优先于全局设置
+    tpl = (device or {}).get("template") or ""
+    fmt = (format or "clash").strip().lower()
+    if fmt not in (
+        "clash", "mihomo", "yaml", "yml",
+        "provider", "nodes", "skeleton", "router-skeleton",
+    ):
+        fmt = "clash"
+    body, media_type = share_links.subscription_body(
+        device_credentials.subscription_state(effective, device),
+        fmt,
+        tpl or rules,
+        router=True,
+        device=str(device.get("name") or ""),
+        prefix=(prefix or "").strip()[:40],
+        geo=bool(geo),
+        tproxy=bool(tproxy),
+        datapath=(datapath or "").strip().lower(),
+        ipv6=bool(ipv6),
+        mtu=int(mtu),
+        # 分流数据库的下载地址指向面板自己 (路由器只需要能访问面板)
+        base=share_links.panel_base_url(request, effective),
+    )
+
+    # 生成配置期间心跳和面板可继续写入。记录下载时使用最新状态，并重新核对授权。
+    with config.locked():
+        current = load_state()
+        snapshot = _router_subscription_snapshot(current, device_id, secret, expected_rev)
+        if isinstance(snapshot, Response):
+            return snapshot
+        current_device, _, current_revision = snapshot
+        if current_device.get("dataplane") != device.get("dataplane"):
+            return _err("设备授权已变化，请等待下一轮同步", 409)
+        if current_revision != served_revision:
             return _err("配置版本已变化，请等待下一轮同步", 409)
-        effective = apply.subscription_state(state)
-        served_revision = devices.config_rev(effective)
-        if expected_rev and expected_rev != served_revision:
-            return _err("服务器仍在使用上次成功配置，请等待修复完成", 503)
-        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):
-            return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)
-        # 设备自己的模板覆盖优先于全局设置
-        tpl = (device or {}).get("template") or ""
-        fmt = (format or "clash").strip().lower()
-        if fmt not in (
-            "clash", "mihomo", "yaml", "yml",
-            "provider", "nodes", "skeleton", "router-skeleton",
-        ):
-            fmt = "clash"
-        body, media_type = share_links.subscription_body(
-            device_credentials.subscription_state(effective, device),
-            fmt,
-            tpl or rules,
-            router=True,
-            device=str(device.get("name") or ""),
-            prefix=(prefix or "").strip()[:40],
-            geo=bool(geo),
-            tproxy=bool(tproxy),
-            datapath=(datapath or "").strip().lower(),
-            ipv6=bool(ipv6),
-            mtu=int(mtu),
-            # 分流数据库的下载地址指向面板自己 (路由器只需要能访问面板)
-            base=share_links.panel_base_url(request, effective),
-        )
         # 下载只刷新可达时间；控制通道在线必须由 /c/report 的心跳证明。
         # 只记 `downloaded_rev` (面板发出去的是哪一版), **不**记 applied_rev ——
         # 下载成功不等于设备已经校验/重载/数据面健康 (P2-9)。
         if devices.touch(
-            state, device, {"ip": _client_ip(request), "downloaded_rev": served_revision}, heartbeat=False
+            current, current_device, {"ip": _client_ip(request), "downloaded_rev": served_revision}, heartbeat=False
         ):
-            save_state(state)
+            save_state(current)
     return Response(
         body,
         media_type=media_type,

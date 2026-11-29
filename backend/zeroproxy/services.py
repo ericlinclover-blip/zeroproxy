@@ -587,37 +587,48 @@ _STATS_TTL = 5
 _stats_read_lock = threading.Lock()
 
 
-def xray_stats(state: dict) -> Optional[dict]:
-    # Collapse concurrent subprocess reads; an in-flight sample is unavailable,
-    # rather than making a configuration response wait behind telemetry I/O.
-    if not _stats_read_lock.acquire(blocking=False):
-        return None
-    try:
-        return _read_xray_stats(state)
-    finally:
-        _stats_read_lock.release()
-
-
-def _read_xray_stats(state: dict) -> Optional[dict]:
-    """通过本机 Stats API 读取流量统计。
-
-    返回 {"uplink", "downlink", "total", "by_node"} (字节); 未安装 xray /
-    非生产环境 / API 不可达时返回 None, 调用方应展示「不可用」。
-    
-    优化: 5s 合并并发读取, 但保证下一次 20s 仪表盘采样能拿到新累计值。
-    """
+def xray_stats(state: dict, *, background: bool = False) -> Optional[dict]:
+    """Read cumulative inbound counters. Subscriptions refresh stale samples off the response path."""
     binary = bin_path("xray")
     if binary is None:
         return None
     api_port = int(state["ports"].get("api", 10085))
-    cache_key = (paths()["home"], binary, api_port, tuple(sorted(traffic_tags(state))))
+    tags = tuple(sorted(traffic_tags(state)))
+    cache_key = (paths()["home"], binary, api_port, tags)
     now = int(time.time())
+
+    # Cache entries are replaced atomically, so a subscription can use the last
+    # successful sample while a single worker refreshes it.
     cached = _stats_cache.get(cache_key)
-    if cached and (now - cached.get("ts", 0)) < _STATS_TTL:
-        return cached.get("data")
-    # Cache failures too, so repeated page requests cannot spawn a probe storm.
-    _stats_cache.clear()
-    _stats_cache[cache_key] = {"data": None, "ts": now}
+    if cached and (now - cached["ts"]) < _STATS_TTL:
+        return cached["data"]
+    if not _stats_read_lock.acquire(blocking=False):
+        return cached["data"] if background and cached else None
+    cached = _stats_cache.get(cache_key)
+    if cached and (now - cached["ts"]) < _STATS_TTL:
+        _stats_read_lock.release()
+        return cached["data"]
+
+    def read():
+        try:
+            result = _read_xray_stats(binary, api_port, tags)
+            # Cache failures too, so requests cannot repeatedly spawn probes.
+            _stats_cache.clear()
+            _stats_cache[cache_key] = {"data": result, "ts": now}
+            return result
+        finally:
+            _stats_read_lock.release()
+
+    if background:
+        try:
+            threading.Thread(target=read, name="zp-xray-stats", daemon=True).start()
+        except RuntimeError:
+            _stats_read_lock.release()
+        return cached["data"] if cached else None
+    return read()
+
+
+def _read_xray_stats(binary: str, api_port: int, tags: tuple[str, ...]) -> Optional[dict]:
 
     # 先做一次 0.4s 的 TCP 预检: 端口没开时 `xray api` 自己要等 2-3 秒才报错,
     # 而仪表盘每次渲染都会调这里 (20s 轮询), 不预检会白白拖慢整个面板。
@@ -625,7 +636,7 @@ def _read_xray_stats(state: dict) -> Optional[dict]:
         return None
     addr = f"127.0.0.1:{api_port}"
     ok, out = run(
-        [binary, "api", "statsquery", f"--server={addr}", "-pattern", ""],
+        [binary, "api", "statsquery", f"--server={addr}", "-pattern", "inbound>>>"],
         timeout=3,
         env=xray_env(),
     )
@@ -636,7 +647,7 @@ def _read_xray_stats(state: dict) -> Optional[dict]:
     except json.JSONDecodeError:
         return None
 
-    by_node: dict[str, dict] = {tag: {"uplink": 0, "downlink": 0} for tag in traffic_tags(state)}
+    by_node: dict[str, dict] = {tag: {"uplink": 0, "downlink": 0} for tag in tags}
     uplink = downlink = 0
     for item in data.get("stat", []):
         name = item.get("name", "")
@@ -653,17 +664,13 @@ def _read_xray_stats(state: dict) -> Optional[dict]:
             uplink += value
         else:
             downlink += value
-    result = {
+    return {
         "uplink": uplink,
         "downlink": downlink,
         "total": uplink + downlink,
         "by_node": by_node,
         "available": True,
     }
-    # 写缓存
-    _stats_cache[cache_key] = {"data": result, "ts": now}
-    
-    return result
 
 
 # ---------------------------------------------------------------- 自检 / 诊断
