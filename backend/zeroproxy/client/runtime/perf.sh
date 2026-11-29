@@ -97,75 +97,110 @@ _zp_perf_tls_warn() {
 # 与内核 / 分流数据那条协议完全一样。返回 0 = 拿到了 200。
 # 第 5 个参数可选: 请求头 (新面板用 `Authorization: Bearer` 认设备凭据, 旧面板不认头时
 # 自动退回 URL 里带的 ?k=)。
-zp_perf_get() {  # $1=url $2=目标 $3=超时 $4=最多试几次 [$5=请求头] [$6=旧面板回退 query]
+zp_perf_get() {  # URL 目标 单次超时 最大尝试数 [认证头] [旧面板 query] [允许续传的总时限]
     _url="$1"; _dst="$2"; _tmo="${3:-60}"; _tries="${4:-10}"; _hdr="${5:-}"; _fb="${6:-}"; _i=0
+    _deadline=0; _failures=0
+    [ -z "${7:-}" ] || _deadline=$(($(date +%s) + $7))
+    ZP_PERF_GET_ERROR="面板未返回文件"
     while [ "$_i" -lt "$_tries" ]; do
+        _request_tmo="$_tmo"
+        if [ "$_deadline" -gt 0 ]; then
+            _left=$((_deadline - $(date +%s)))
+            [ "$_left" -gt 0 ] || break
+            [ "$_request_tmo" -le "$_left" ] || _request_tmo="$_left"
+        fi
         _i=$((_i + 1))
         _code=""; _rc=0
+        rm -f "$_dst.hdr"
         _perf_request_url="$_url"; _perf_request_hdr="$_hdr"
+        # 大文件可续传；带凭据的配置每次都重新取。
+        set --
+        if [ "$_deadline" -gt 0 ] && [ -s "$_dst" ]; then
+            set -- -C -
+        else
+            rm -f "$_dst"
+        fi
         if command -v curl >/dev/null 2>&1; then
             if [ -n "$_hdr" ]; then
-                _code="$(curl -fsSL -D "$_dst.hdr" -H "$_hdr" -m "$_tmo" -o "$_dst" \
+                _code="$(curl -fsSL -D "$_dst.hdr" -H "$_hdr" -m "$_request_tmo" -o "$_dst" \
                     -w '%{http_code}' "$_url" 2>/dev/null)" || _rc=$?
                 # 旧面板不认 Bearer → 去掉头、把 secret 拼回 URL 再来一次 (回退, 不是主路径)
                 if { [ "${_code:-000}" = "403" ] || [ "${_code:-000}" = "401" ]; } && [ -n "$_fb" ]; then
                     _perf_request_url="${_url}${_fb}"; _perf_request_hdr=""; _rc=0
-                    _code="$(curl -fsSL -D "$_dst.hdr" -m "$_tmo" -o "$_dst" \
+                    _code="$(curl -fsSL -D "$_dst.hdr" -m "$_request_tmo" -o "$_dst" \
                         -w '%{http_code}' "$_perf_request_url" 2>/dev/null)" || _rc=$?
                 fi
             else
-                _code="$(curl -fsSL -D "$_dst.hdr" -m "$_tmo" -o "$_dst" \
+                _code="$(curl -fsSL "$@" -D "$_dst.hdr" -H 'Accept-Encoding: identity' -m "$_request_tmo" -o "$_dst" \
                     -w '%{http_code}' "$_url" 2>/dev/null)" || _rc=$?
             fi
             # 证书错误: 只降级这一次
             if [ "$_rc" != "0" ] && _zp_perf_tls_rc "$_rc"; then
                 _zp_perf_tls_warn "$_url" "curl $_rc"
+                _rc=0
                 if [ -n "$_perf_request_hdr" ]; then
-                    _code="$(curl -fsSkL -D "$_dst.hdr" -H "$_perf_request_hdr" -m "$_tmo" -o "$_dst" \
-                        -w '%{http_code}' "$_perf_request_url" 2>/dev/null || true)"
+                    _code="$(curl -fsSkL -D "$_dst.hdr" -H "$_perf_request_hdr" -m "$_request_tmo" -o "$_dst" \
+                        -w '%{http_code}' "$_perf_request_url" 2>/dev/null)" || _rc=$?
                 else
-                    _code="$(curl -fsSkL -D "$_dst.hdr" -m "$_tmo" -o "$_dst" \
-                        -w '%{http_code}' "$_perf_request_url" 2>/dev/null || true)"
+                    _code="$(curl -fsSkL "$@" -D "$_dst.hdr" -H 'Accept-Encoding: identity' -m "$_request_tmo" -o "$_dst" \
+                        -w '%{http_code}' "$_perf_request_url" 2>/dev/null)" || _rc=$?
                 fi
             fi
         else
+            rm -f "$_dst"
             _errf="$(mktemp /tmp/.zp-perf-tls.XXXXXX 2>/dev/null || echo /tmp/.zp-perf-tls.$$)"
             for _tool in uclient-fetch wget; do
                 command -v "$_tool" >/dev/null 2>&1 || continue
-                if "$_tool" -q -T "$_tmo" -O "$_dst" "$_url" 2>"$_errf"; then _code=200
+                if "$_tool" -T "$_request_tmo" -O "$_dst" "$_url" 2>"$_errf"; then _code=200
                 elif grep -Eqi 'certificate verify failed|certificate verification failed|certificate validation failed|cannot verify.*certificate|invalid (ssl |tls )?certificate|self.?signed certificate|certificate.*(not trusted|untrusted|expired|not yet valid|does not match)|unable to (get local issuer|verify).*certificate|x509:.*(unknown authority|expired|not yet valid|valid for)' "$_errf" 2>/dev/null; then
                     _zp_perf_tls_warn "$_url" "$_tool 证书校验失败"
-                    "$_tool" -q --no-check-certificate -T "$_tmo" -O "$_dst" "$_url" >/dev/null 2>&1 || true
-                    [ -s "$_dst" ] && _code=200
+                    if "$_tool" --no-check-certificate -T "$_request_tmo" -O "$_dst" "$_url" 2>"$_errf"; then _code=200; fi
                 fi
+                [ -n "$_code" ] || _code="$(sed -n 's/.*HTTP error \([45][0-9][0-9]\).*/\1/p; s/.*returned error: \([45][0-9][0-9]\).*/\1/p' "$_errf" | tail -n1)"
                 break
             done
             rm -f "$_errf"
         fi
-        case "$_code" in
-            200)
+        case "$_code:$_rc" in
+            200:0|206:0)
                 # 面板下发的 X-ZP-Sha256 必须比对 (拿不到响应头的旧面板只告警, 不静默)。
                 _want="$( [ -s "$_dst.hdr" ] && tr -d '\r' < "$_dst.hdr" \
-                    | grep -i '^[[:space:]]*X-ZP-Sha256[[:space:]]*:' | head -n1 \
-                    | sed 's/^[^:]*:[[:space:]]*//' )"
+                    | awk '/^HTTP\// { digest="" } tolower($0) ~ /^x-zp-sha256:/ { digest=$2 } END { print digest }')"
                 if [ -n "$_want" ]; then
                     if command -v sha256sum >/dev/null 2>&1; then
                         _have="$(sha256sum "$_dst" 2>/dev/null | cut -d' ' -f1)"
                     else
                         _have="$(shasum -a 256 "$_dst" 2>/dev/null | cut -d' ' -f1)"
                     fi
-                    if [ -n "$_have" ] && [ "$_have" != "$_want" ]; then
-                        printf '  ! 下载到的内容 sha256 与面板下发值不一致 (%s != %s) —— 丢弃\n' "$_have" "$_want"
-                        rm -f "$_dst" "$_dst.hdr"
-                        return 1
-                    fi
                 fi
-                rm -f "$_dst.hdr"
-                return 0 ;;
-            503) printf '  · 面板正在准备这一档 (第 %s 次)…\n' "$_i"; sleep 5 ;;
-            *)   return 1 ;;
+                if { [ "$_code" = 200 ] && [ "$#" -eq 0 ] && [ -z "$_want" ]; } ||
+                   { [ -n "$_want" ] && [ "$_have" = "$_want" ]; }; then
+                    rm -f "$_dst.hdr"
+                    return 0
+                fi
+                ZP_PERF_GET_ERROR="下载文件的 SHA-256 与面板不一致或面板未提供续传摘要"
+                printf '  · SHA-256 校验未通过，重新请求完整文件\n'
+                rm -f "$_dst"
+                ;;
+            503:*)
+                ZP_PERF_GET_ERROR="等待面板准备文件超时（HTTP 503）"
+                printf '  · 面板正在准备这一档 (第 %s 次)…\n' "$_i"
+                _failures=0
+                sleep 5
+                continue ;;
+            200:33|200:36|416:*)
+                ZP_PERF_GET_ERROR="面板不支持当前断点，重新下载"
+                rm -f "$_dst" ;;
+            200:*|206:*|000:*|:*|502:*|504:*)
+                ZP_PERF_GET_ERROR="传输未完成（HTTP ${_code:-000}，下载状态 ${_rc}）"
+                printf '  · %s\n' "$ZP_PERF_GET_ERROR" ;;
+            *) ZP_PERF_GET_ERROR="面板返回 HTTP $_code"; break ;;
         esac
+        _failures=$((_failures + 1))
+        [ "$_deadline" -gt 0 ] && [ "$_failures" -lt 6 ] || break
+        sleep 2
     done
+    rm -f "$_dst" "$_dst.hdr"
     return 1
 }
 
@@ -258,23 +293,30 @@ zp_perf_prepare() {
     fi
 
     # 1) dae 二进制 (点按钮时才取 —— 用不到的人不该为它占 30 MB 闪存)
-    if [ ! -x "$ZP_PERF_BIN" ]; then
+    if [ ! -x "$ZP_PERF_BIN" ] || ! "$ZP_PERF_BIN" --version >/dev/null 2>&1; then
         _arch="$(sed -n '1p' "$ZP_DIR/arch" 2>/dev/null | tr -d '\r\n')"
         [ -n "$_arch" ] || _arch=arm64
         printf '  · 取性能模式内核 (dae · %s)…\n' "$_arch"
-        if zp_perf_get "$_base/c/perf/$_arch" "$ZP_PERF_DIR/dae.gz" 300 12; then
-            # 判定"是不是 gzip"只用 gzip -t (busybox 一定有) —— 与内核那一步同一条路
-            if gzip -t "$ZP_PERF_DIR/dae.gz" >/dev/null 2>&1; then
-                gzip -dc "$ZP_PERF_DIR/dae.gz" > "$ZP_PERF_BIN" 2>/dev/null || true
+        (
+            _work="$(mktemp -d "$ZP_PERF_DIR/.dae.XXXXXX")" || { printf '取 dae 失败：无法创建临时目录\n'; exit 1; }
+            trap 'rm -rf "$_work"' EXIT
+            # 面板默认可准备 300 秒，另留时间传输最后几段。
+            if ! zp_perf_get "$_base/c/perf/$_arch" "$_work/dae.gz" 75 76 "" "" 375; then
+                printf '取 dae 失败：%s\n' "$ZP_PERF_GET_ERROR"; exit 1
             fi
-            rm -f "$ZP_PERF_DIR/dae.gz"
-            chmod 755 "$ZP_PERF_BIN" 2>/dev/null || true
-        fi
-        if [ ! -x "$ZP_PERF_BIN" ]; then
-            printf '  面板没能给出性能模式内核 (dae) —— 到面板上确认它取得到上游\n'
-            printf '%s\n' "取 dae 失败"
-            return 1
-        fi
+            if ! gzip -t "$_work/dae.gz" >/dev/null 2>&1; then
+                printf '取 dae 失败：压缩包损坏\n'; exit 1
+            fi
+            if ! gzip -dc "$_work/dae.gz" > "$_work/dae" || ! chmod 755 "$_work/dae"; then
+                printf '取 dae 失败：无法解压或写入路由器存储\n'; exit 1
+            fi
+            if ! "$_work/dae" --version >/dev/null 2>&1; then
+                printf '取 dae 失败：内核无法在本机执行（%s）\n' "$_arch"; exit 1
+            fi
+            if ! mv -f "$_work/dae" "$ZP_PERF_BIN"; then
+                printf '取 dae 失败：无法安装已校验的内核\n'; exit 1
+            fi
+        ) || return 1
     fi
 
     # 2) 分流数据 (v2ray 格式的 geoip.dat / geosite.dat)。取不到不是失败: 退回一份不含 geo
@@ -283,12 +325,16 @@ zp_perf_prepare() {
     for _g in geoip.dat geosite.dat; do
         if [ ! -s "$ZP_PERF_DIR/$_g" ]; then
             printf '  · 取分流数据 (%s)…\n' "$_g"
-            zp_perf_get "$_base/c/perf/geo/$_g" "$ZP_PERF_DIR/$_g" 180 4 || _geo=0
+            (
+                _geo_tmp="$(mktemp "$ZP_PERF_DIR/.${_g}.XXXXXX")" || exit 1
+                trap 'rm -f "$_geo_tmp" "$_geo_tmp.hdr"' EXIT
+                zp_perf_get "$_base/c/perf/geo/$_g" "$_geo_tmp" 20 12 "" "" 55 &&
+                    [ -s "$_geo_tmp" ] && mv -f "$_geo_tmp" "$ZP_PERF_DIR/$_g"
+            ) || _geo=0
         fi
         [ -s "$ZP_PERF_DIR/$_g" ] || _geo=0
     done
     if [ "$_geo" != "1" ]; then
-        rm -f "$ZP_PERF_DIR/geoip.dat" "$ZP_PERF_DIR/geosite.dat"
         printf '  · 面板还没有分流数据 —— 用降级配置 (国内直连与广告拦截这一档先不要)\n'
     fi
 

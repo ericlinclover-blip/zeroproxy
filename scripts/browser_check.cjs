@@ -480,6 +480,18 @@ async function main() {
     const afterPreview = await (await page.request.get(`${base}/api/dashboard`)).json();
     check("选择和预览都不写入模板", beforePreview.routing.template === "smart"
       && afterPreview.settings_revision === beforePreview.settings_revision);
+    await page.click("#btn-toggle-custom-rules");
+    await page.fill("#cr-block", "chatgpt.com");
+    check("编辑规则后收起过期的预览结果", await page.locator("#route-test-result").isHidden());
+    await page.click("#btn-route-test");
+    await page.locator("#route-test-result").waitFor({ state: "visible" });
+    const draftPreview = await page.locator(".routing-preview-row").first().innerText();
+    const afterDraftPreview = await (await page.request.get(`${base}/api/dashboard`)).json();
+    check("所选模板和规则草稿一起预览，保存状态不变", draftPreview.includes("所选模板与规则草稿")
+      && /DOMAIN-SUFFIX,chatgpt\.com.*第/.test(draftPreview)
+      && afterDraftPreview.settings_revision === beforePreview.settings_revision);
+    await page.fill("#cr-block", "");
+    await page.click("#btn-toggle-custom-rules");
     await page.click("#btn-save-template");
     await page.locator("#confirm-cancel").click();
     check("取消确认保留原模板", (await page.evaluate(() => window.dash.routing.template)) === "smart");

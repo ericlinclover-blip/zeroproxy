@@ -7,15 +7,9 @@ MAX_RULES = 2048
 MAX_DETAILS = 200
 
 
-def analyze(raw: dict, current: dict, normalize) -> dict:
+def parse_draft(raw: dict, normalize) -> tuple[dict, list]:
     if set(raw) - set(ORDER):
         raise ValueError("存在未知的规则分组")
-    def canonical(target):
-        target = normalize(str(target))
-        try:
-            return str(ipaddress.ip_network(target, strict=False))
-        except ValueError:
-            return target
     rows = []
     cleaned = {key: [] for key in ORDER}
     for group in ORDER:
@@ -38,6 +32,19 @@ def analyze(raw: dict, current: dict, normalize) -> dict:
                 cleaned[group].append(target)
             if len(rows) > MAX_RULES:
                 raise ValueError(f'单次分析最多 {MAX_RULES} 条规则，请分批整理')
+    return cleaned, rows
+
+
+def analyze(raw: dict, current: dict, normalize) -> dict:
+    cleaned, rows = parse_draft(raw, normalize)
+
+    def canonical(target):
+        target = normalize(str(target))
+        try:
+            return str(ipaddress.ip_network(target, strict=False))
+        except ValueError:
+            return target
+
     details, counts = [], {'duplicate': 0, 'shadowed': 0, 'overlap': 0}
     for i, later in enumerate(rows):
         for earlier in rows[:i]:

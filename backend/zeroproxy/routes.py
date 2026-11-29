@@ -1940,6 +1940,7 @@ class RoutingPreviewIn(BaseModel):
     targets: list[str]
     tpl: str = ""
     scope: str = "clash"
+    custom_rules: dict[str, list[str]] | None = None
 
 
 @router.post("/api/routing/preview")
@@ -1957,18 +1958,33 @@ def routing_preview(request: Request, payload: RoutingPreviewIn):
     baseline = share_links.template_of(effective)
     candidate = tpl or baseline
     base = share_links.panel_base_url(request, effective) if scope.startswith("router") else ""
-    templates = dict.fromkeys((baseline, candidate))
+    profiles = {"current": (effective, baseline)}
+    rules_changed = False
+    if payload.custom_rules is not None:
+        try:
+            rules, _ = rule_analysis.parse_draft(payload.custom_rules, share_links.normalize_target)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        rules_changed = rules != share_links.custom_rules_of(effective)
+    if rules_changed:
+        candidate_state = {**effective, "routing": {**(effective.get("routing") or {}), "custom_rules": rules}}
+        profiles["candidate"] = (candidate_state, candidate)
+    elif candidate != baseline:
+        profiles["candidate"] = (effective, candidate)
+
     if scope == "singbox":
-        compiled = {key: json.loads(share_links.singbox_profile(effective, key))["route"] for key in templates}
+        compiled = {side: json.loads(share_links.singbox_profile(config_state, template))["route"]
+                    for side, (config_state, template) in profiles.items()}
 
-        def match(target: str, key: str) -> dict:
-            return share_links.simulate_singbox_match(target, key, compiled[key])
+        def match(target: str, side: str) -> dict:
+            return share_links.simulate_singbox_match(target, profiles[side][1], compiled[side])
     else:
-        compiled = {key: share_links.clash_rules(effective, key, base=base, geo=scope != "router-lite")
-                    for key in templates}
+        compiled = {side: share_links.clash_rules(config_state, template, base=base, geo=scope != "router-lite")
+                    for side, (config_state, template) in profiles.items()}
 
-        def match(target: str, key: str) -> dict:
-            return share_links.simulate_match(target, effective, key, base=base, rules=compiled[key])
+        def match(target: str, side: str) -> dict:
+            config_state, template = profiles[side]
+            return share_links.simulate_match(target, config_state, template, base=base, rules=compiled[side])
 
     rows = []
     for raw in targets:
@@ -1976,10 +1992,11 @@ def routing_preview(request: Request, payload: RoutingPreviewIn):
         if not target or "/" in target:
             rows.append({"target": raw, "error": "请输入单个合法域名或 IP 地址"})
             continue
-        current = match(target, baseline)
-        selected = match(target, candidate) if candidate != baseline else current
+        current = match(target, "current")
+        selected = match(target, "candidate") if "candidate" in profiles else current
         rows.append({"target": target, "current": current, "candidate": selected})
-    return {"current": baseline, "candidate": candidate, "scope": scope, "rows": rows}
+    return {"current": baseline, "candidate": candidate, "scope": scope, "rows": rows,
+            "rules_changed": rules_changed}
 
 
 # ---------------------------------------------------------------- 链式代理

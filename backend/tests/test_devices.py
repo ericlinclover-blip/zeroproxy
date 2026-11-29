@@ -936,6 +936,9 @@ def test_perf_binary_endpoint_answers_instead_of_hanging(client, configured, mon
         fh.write(blob)
     ok = client.get("/c/perf/arm64")
     assert ok.status_code == 200 and ok.content == blob
+    resumed = client.get("/c/perf/arm64", headers={"Range": "bytes=256-"})
+    assert resumed.status_code == 206 and resumed.content == blob[256:]
+    assert resumed.headers["x-zp-sha256"] == ok.headers["x-zp-sha256"]
 
 
 def test_perf_geo_endpoint_whitelists_and_degrades_honestly(client, configured):

@@ -51,10 +51,34 @@ def test_singbox_preview_uses_generated_order_for_block_and_local_rules(client, 
     assert "rule-set:ads" in result[2]["current"]["unresolved_rules"]
 
 
+@pytest.mark.parametrize("scope", ["clash", "router", "router-lite", "singbox"])
+def test_rule_draft_replaces_saved_rules_only_in_candidate(client, configured, scope):
+    from zeroproxy import config
+
+    assert client.post("/api/settings", json={"custom_rules": {"block": ["old.example.com"]}}).status_code == 200
+    before = config.load_state()["routing"]
+    result = preview(client, "old.example.com", "chatgpt.com", scope=scope,
+                     custom_rules={"block": ["CHATGPT.COM"], "direct": ["chatgpt.com"]})
+    removed, added = result["rows"]
+    assert result["current"] == result["candidate"] == "smart"
+    assert result["rules_changed"]
+    assert removed["current"]["action"] == "reject"
+    assert removed["candidate"]["action"] != "reject"
+    assert added["current"]["group"] == links.G_AI
+    assert added["candidate"]["action"] == "reject"
+    assert config.load_state()["routing"] == before
+    assert preview(client, "old.example.com", scope=scope, custom_rules={})["rules_changed"]
+    assert not preview(client, "old.example.com", scope=scope,
+                       custom_rules={"block": ["OLD.EXAMPLE.COM"]})["rules_changed"]
+
+
 @pytest.mark.parametrize("payload", [
     {"targets": ["example.com"] * 13},
     {"targets": ["example.com"], "tpl": "unknown"},
     {"targets": ["example.com"], "scope": "unknown"},
+    {"targets": ["example.com"], "custom_rules": {"unknown": ["example.com"]}},
+    {"targets": ["example.com"], "custom_rules": {"block": ["bad domain"]}},
+    {"targets": ["example.com"], "custom_rules": {"block": ["example.com"] * 2049}},
 ])
 def test_rejects_invalid_batch_options(client, configured, payload):
     assert client.post("/api/routing/preview", json=payload).status_code == 400

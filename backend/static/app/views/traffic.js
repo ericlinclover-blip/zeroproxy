@@ -278,10 +278,17 @@ function renderRouting(d) {
   };
   for (const [id, list] of Object.entries(mapIds)) {
     const el = $("#" + id);
-    if (el && !el.dataset.dirty) {
-      el.value = (list || []).join("\n");
-      el.oninput = () => { el.dataset.dirty = "1"; };
-    }
+    if (!el.dataset.dirty) el.value = (list || []).join("\n");
+    el.oninput = () => {
+      el.dataset.dirty = "1";
+      invalidateRoutingPreview();
+    };
+  }
+
+  function readCustomRules() {
+    return Object.fromEntries(Object.keys(mapIds).map((id) => [
+      id.slice(3), $("#" + id).value.split("\n").map((line) => line.trim()).filter(Boolean),
+    ]));
   }
 
   const btnToggleCr = $("#btn-toggle-custom-rules");
@@ -297,21 +304,7 @@ function renderRouting(d) {
   if (btnSaveCr && !btnSaveCr.dataset.bound) {
     btnSaveCr.dataset.bound = "1";
     btnSaveCr.onclick = async () => {
-      const getLines = (id) =>
-        ($("#" + id)?.value || "")
-          .split("\n")
-          .map((s) => s.trim())
-          .filter(Boolean);
-      const payload = {
-        custom_rules: {
-          direct: getLines("cr-direct"),
-          block: getLines("cr-block"),
-          ai: getLines("cr-ai"),
-          streaming: getLines("cr-streaming"),
-          landing: getLines("cr-landing"),
-          proxy: getLines("cr-proxy"),
-        },
-      };
+      const payload = { custom_rules: readCustomRules() };
       btnSaveCr.disabled = true;
       let analysis;
       try {
@@ -366,17 +359,23 @@ function renderRouting(d) {
       status.textContent = "正在生成规则预览…";
       btnTest.disabled = true;
       try {
+        const payload = { scope: scope.value, tpl: sel.value, targets };
+        if (Object.keys(mapIds).some((key) => $("#" + key).dataset.dirty)) {
+          payload.custom_rules = readCustomRules();
+        }
         const result = await api("/api/routing/preview", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ scope: scope.value, tpl: sel.value, targets }),
+          body: JSON.stringify(payload),
         });
         if (id !== previewSequence) return;
-        const compare = result.current !== result.candidate;
+        const templateChanged = result.current !== result.candidate;
+        const compare = templateChanged || result.rules_changed;
+        const candidateLabel = result.rules_changed ? (templateChanged ? "所选模板与规则草稿" : "规则草稿") : "所选模板";
         resBox.innerHTML = result.rows.map((row) => `<div class="routing-preview-row"><strong>${esc(row.target)}</strong>
           ${row.error ? `<p>${esc(row.error)}</p>` : `<div class="routing-preview-outcomes">
             <div><span class="muted">${compare ? "已保存" : "预览结果"}</span>${describe(row.current)}</div>
-            ${compare ? `<div><span class="muted">所选模板</span>${describe(row.candidate)}</div>` : ""}
+            ${compare ? `<div><span class="muted">${candidateLabel}</span>${describe(row.candidate)}</div>` : ""}
           </div>`}</div>`).join("");
         resBox.classList.remove("hidden");
         status.textContent = `已检查 ${result.rows.length} 个目标。预览显示配置里的策略组，实际出口取决于设备当前配置和选组。`;

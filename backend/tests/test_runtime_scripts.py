@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -49,6 +50,71 @@ def _toolchain(bindir, *names: str) -> None:
         target = shutil.which(name)
         assert target, f"宿主机没有 {name}"
         os.symlink(target, bindir / name)
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ("delayed", "配置已校验通过"),
+    ("interrupted", "配置已校验通过"),
+    ("wrong-digest", "取 dae 失败：下载文件的 SHA-256"),
+    ("corrupt", "取 dae 失败：压缩包损坏"),
+])
+def test_perf_prepare_installs_only_a_complete_core(tmp_path, payload, expected):
+    root = tmp_path / "router"
+    root.mkdir()
+    archive = tmp_path / "upstream.gz"
+    archive.write_bytes(b"broken" if payload == "corrupt" else gzip.compress(b"#!/bin/sh\nexit 0\n"))
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if payload == "wrong-digest":
+        digest = "0" * 64
+    client = f"""
+. '{PERF}'
+ZP_DIR='{root}'
+ZP_PERF_DIR="$ZP_DIR/perf"
+ZP_PERF_BIN="$ZP_PERF_DIR/dae"
+ZP_PERF_CONF="$ZP_PERF_DIR/dae.dae"
+zp_perf_panel() {{ echo 'http://panel.test device secret'; }}
+sleep() {{ :; }}
+curl() {{
+    resume=0
+    while [ "$#" -gt 1 ]; do
+        case "$1" in
+            -o) destination="$2"; shift ;;
+            -D) headers="$2"; shift ;;
+            -C) resume=1; shift ;;
+            -H|-m|-w) shift ;;
+        esac
+        shift
+    done
+    case "$1" in
+        */arm64)
+            count=$(cat "$ZP_DIR/attempts" 2>/dev/null || echo 0)
+            echo "$((count + 1))" > "$ZP_DIR/attempts"
+            if [ '{payload}' = delayed ] && [ "$count" -lt 13 ]; then echo 503; return 22; fi
+            if [ '{payload}' = interrupted ]; then
+                if [ "$count" = 0 ]; then
+                    head -c 12 '{archive}' > "$destination"
+                    echo 200; return 28
+                fi
+                [ "$resume" = 1 ] && [ "$(wc -c < "$destination" | tr -d ' ')" = 12 ] || exit 99
+                tail -c +13 '{archive}' >> "$destination"
+                printf 'HTTP/1.1 206 Partial Content\\r\\nX-ZP-Sha256: {digest}\\r\\n\\r\\n' > "$headers"
+                echo 206; return 0
+            fi
+            printf 'HTTP/1.1 200 OK\\r\\nX-ZP-Sha256: {digest}\\r\\n\\r\\n' > "$headers"
+            cp '{archive}' "$destination" ;;
+        */geo/*) echo geo > "$destination" ;;
+        */config\\?*) echo 'global {{' > "$destination" ;;
+        *) exit 99 ;;
+    esac
+    echo 200
+}}
+zp_perf_prepare
+"""
+    result = subprocess.run(["sh", "-c", client], capture_output=True, text=True, timeout=10)
+    installed = (root / "perf" / "dae").exists()
+    assert expected in result.stdout, result.stdout + result.stderr
+    assert (result.returncode == 0) == installed == (payload in {"delayed", "interrupted"})
+    assert not list((root / "perf").glob(".dae.*"))
 
 
 def test_apply_config_rejects_failed_validator_without_timeout_command(tmp_path):
