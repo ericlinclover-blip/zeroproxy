@@ -60,6 +60,19 @@ const check = (name, ok, detail='') => { console.log(`${ok?'✓':'✗'} ${name}$
   await page.waitForFunction(()=>[...document.querySelectorAll('[data-device-diagnostic]')].some(e=>e.textContent.includes('设备已回报')),{},{timeout:15000});
   check('诊断展示阶段结果及范围',(await page.locator('[data-device-diagnostic]').innerText()).includes('LAN 终端')&&(await page.locator('[data-device-diagnostic]').innerText()).includes('固定 HTTPS 目标'));
   check('诊断结果标注执行时间',(await page.locator('[data-device-diagnostic]').innerText()).includes(new Date().getFullYear().toString()));
+  await page.click('[data-workspace="diagnostics"]');
+  const now = Math.floor(Date.now() / 1000);
+  await page.route('**/api/diagnose',route=>route.fulfill({json:{ok:true,summary:'1/1 项通过',checked_at:now,checks:[]}}));
+  await page.route('**/api/probe?**',route=>route.fulfill({json:{checked_at:now,nodes:[
+    {node:'vless-reality',kind:'deep',scope:'panel-protocol',address_family:'IPv4',ok:true,detail:'本机测试通过'},
+    {node:'hysteria2',kind:'udp',scope:'server-listener',address_family:null,ok:true,detail:'UDP 30001 监听中'},
+  ]}}));
+  await page.locator('#btn-diag').click();
+  await page.waitForFunction(()=>document.querySelector('#diag-list').textContent.includes('VPS 本机检查'));
+  await page.locator('#btn-diag-probe').click();
+  await page.waitForFunction(()=>document.querySelector('#diag-probe-list').textContent.includes('服务器 UDP 监听'));
+  check('面板侧协议结果标记地址族，UDP 仅为服务器监听', (await page.locator('#diag-probe-list').innerText()).includes('面板侧协议探测 · IPv4 · 通过'));
+  check('设备的 HTTPS 失败与服务器通过并列展示',(await page.locator('#diag-device-list').innerText()).includes('HTTPS 目标 失败'));
   await page.click('[data-workspace="maintenance"]');
   await page.evaluate(()=>{
     window.dash.system.xray={state:'active',version:'Xray 26.7.28 (build details linux/amd64)'};

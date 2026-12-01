@@ -983,3 +983,37 @@ sleep() { printf 'DELAY=%s\\n' "$1"; [ "$ROUND" -lt 5 ] || exit 0; }
     result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     assert re.findall(r'DELAY=(\d+)', result.stdout) == ['5', '10', '5', '5', '10']
+
+
+@pytest.mark.parametrize("state, sockets, expected, inherited", [
+    (None, 'tcp LISTEN 0 128 0.0.0.0:80 *:* users:(("nginx",pid=8,fd=3))\n'
+           'udp UNCONN 0 0 0.0.0.0:8443 *:*', 0, "32001/udp [public]"),
+    (None, 'tcp LISTEN 0 128 0.0.0.0:8443 *:* users:(("other",pid=8,fd=3))', 1, "other"),
+    ({"nodes": {"vless-xhttp": False}, "ports": {"hysteria": 32000}, "hysteria_hopping": False},
+     "", 0, "32000/udp [public]"),
+])
+def test_server_deployment_preflight_plan(tmp_path, state, sockets, expected, inherited):
+    with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as source:
+        installer = source.read()
+    if state is not None:
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "state.json").write_text(json.dumps(state))
+    scripts = [_function(installer, name) for name in ("deployment_ports", "deployment_preflight")]
+    result = subprocess.run(
+        ["bash", "-c", "\n".join(scripts) + """
+        info() { printf '%s\\n' "$*"; }
+        ss() { printf '%s\\n' "$SOCKETS"; }
+        ufw() { [ "$1" = status ] || exit 125; printf '%s\\n' 'Status: active'; }
+        PORT_PLAN="$(deployment_ports)" && deployment_preflight
+        """],
+        env={**os.environ, "ZP_HOME": str(tmp_path), "PANEL_PORT": "8899",
+             "BIND_PORT": "9900", "SOCKETS": sockets},
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == expected, result.stdout + result.stderr
+    assert inherited in result.stdout
+    assert "云安全组: 未检查" in result.stdout
+    assert "51820/udp" not in result.stdout
+    if state is not None:
+        assert "8445/tcp" not in result.stdout
+        assert "31001/udp" not in result.stdout

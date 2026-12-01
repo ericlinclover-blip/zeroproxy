@@ -788,20 +788,20 @@ def _save_merged(state: dict, baseline: dict) -> None:
         save_state(fresh)
 
 
-def reapply(state: dict, timeout: int = 0, progress=None) -> list[dict]:
+def reapply(state: dict, timeout: int = 0, progress=None, *, restart_cores: bool = False) -> list[dict]:
     try:
         with wireguard.operation():
             # 后台任务的快照可能早于一次已完成的 peer 修改。
             if not config.lock_held_here():
                 with config.locked():
                     state["wireguard"] = copy.deepcopy(load_state().get("wireguard") or {})
-            return _reapply_locked(state, timeout, progress)
+            return _reapply_locked(state, timeout, progress, restart_cores=restart_cores)
     except wireguard.OperationBusy as exc:
         return [{"name": "等待 WireGuard 配置事务", "ok": False,
                  "detail": str(exc), "ms": 0}]
 
 
-def _reapply_locked(state: dict, timeout: int = 0, progress=None) -> list[dict]:
+def _reapply_locked(state: dict, timeout: int = 0, progress=None, *, restart_cores: bool = False) -> list[dict]:
     """完整闭环: 重新生成配置 → 校验 → 重载服务 → 验证端口。
 
     `progress` 可选, 形如 `fn(index, total, name)`: 每进入一步回调一次 ——
@@ -819,6 +819,9 @@ def _reapply_locked(state: dict, timeout: int = 0, progress=None) -> list[dict]:
     def restart_step(current: dict, t: int = 0) -> tuple[bool, str]:
         after = _config_digests()
         changed = {key for key, digest in after.items() if before.get(key) != digest}
+        if restart_cores:
+            # Reinstall can replace binaries without changing either config file.
+            changed.update(("xray", "hysteria"))
         return restart_services(current, t, changed=changed)
 
     plan = (
@@ -925,7 +928,7 @@ def _main(argv: list[str] | None = None) -> int:
         if not state.get("configured"):
             print("[zeroproxy-apply] 面板尚未初始化, 没有可落地的配置", file=sys.stderr)
             return 2
-        steps = reapply(state)
+        steps = reapply(state, restart_cores="--restart-cores" in argv)
     failed = failures(steps)
     if not quiet:
         for step in steps:

@@ -2868,6 +2868,7 @@ def diagnose(request: Request):
     return {
         "ok": all(c["ok"] for c in checks),
         "checks": checks,
+        "checked_at": int(time.time()),
         "summary": f"{sum(1 for c in checks if c['ok'])}/{len(checks)} 项通过",
     }
 
@@ -3041,6 +3042,15 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = ""):
                 "nodes": [result], "deep": want_deep, "scope": node}
     else:
         body = services.probe_all(state, deep=want_deep)
+    for result in body["nodes"]:
+        node_id, kind = result["node"], result["kind"]
+        result["scope"] = ("panel-protocol" if kind == "deep" else "server-listener"
+                           if kind == "udp" else "panel-connectivity")
+        result["address_family"] = (
+            "IPv4" if kind in ("tcp", "tls") or
+            (kind == "deep" and node_id not in ("vless-ws", "trojan"))
+            else None
+        )
     with _PROBE_LOCK:
         _PROBE_CACHE[key] = {"at": time.time(), "body": body}
     return body

@@ -464,7 +464,14 @@
     <section class="card reveal" id="diag-card">
       <div class="tile-head"><h2>诊断</h2><span class="hint">服务 / 配置 / 证书 / 端口 / 链式落地端</span></div>
       <div class="note">点击右上角「一键诊断」检查服务状态、配置合法性、证书与端口。</div>
-      <div id="diag-list" class="mt-3"></div>
+      <div id="diag-list" class="mt-3" aria-live="polite"></div>
+      <div class="tile-head mt-4">
+        <h3>面板侧节点探测</h3>
+        <button class="btn ghost small" id="btn-diag-probe">运行节点探测</button>
+      </div>
+      <div id="diag-probe-list" aria-live="polite" class="note">未测试</div>
+      <div class="tile-head mt-4"><h3>外部设备证据</h3></div>
+      <div id="diag-device-list" class="note">到「设备」运行已配对路由器的分阶段诊断。</div>
       <div class="row mt-3"><button class="btn ghost small" id="btn-export-diag">导出脱敏诊断</button><button class="btn ghost small" id="btn-restore-runtime" disabled>恢复最近成功配置</button></div>
       <div class="row hidden mt-4" id="diag-actions">
         <button class="btn small" id="btn-repair">一键修复 (重新生成 + 重启)</button>

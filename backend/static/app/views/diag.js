@@ -20,6 +20,8 @@ $("#btn-diag").onclick = async () => {
   try {
     const res = await api("/api/diagnose", { timeoutMs: 90000 });
     renderChecks(res);
+    renderDeviceEvidence();
+    await reloadDash(true).then(renderDeviceEvidence).catch(() => {});
   } catch (e) {
     toast("诊断失败: " + e.message);
     $("#diag-list").innerHTML = "";
@@ -31,7 +33,7 @@ export function renderChecks(res) {
   S.diagRes = res;
   $("#btn-restore-runtime").disabled = !S.dash?.runtime?.can_restore;
   $("#diag-list").innerHTML =
-    `<div class="muted fs-sm mb-1">${esc(res.summary)} · 面板服务器检查</div><p class="note">设备证据请到「设备」点击「分阶段诊断」（需升级客户端）；以下检查服务器入口、配置与链式落地。LAN 终端接管仍需现场验证。</p>` +
+    `<div class="muted fs-sm mb-1">${esc(res.summary)} · VPS 本机检查 · ${esc(checkedAt(res.checked_at))}</div>` +
     (res.checks || [])
       .map(
         (c) => `<div class="check">
@@ -43,6 +45,57 @@ export function renderChecks(res) {
   $("#diag-actions").classList.toggle("hidden", !!res.ok);
   renderSidebar();
 }
+function checkedAt(timestamp) {
+  return timestamp ? new Date(timestamp * 1000).toLocaleString() : "时间未知";
+}
+
+const evidenceLabels = {
+  "server-listener": "服务器 UDP 监听",
+  "panel-connectivity": "面板侧连通性",
+  "panel-protocol": "面板侧协议探测",
+};
+const resultLabels = { passed: "通过", failed: "失败", unknown: "未测试" };
+function resultStatus(ok) {
+  if (ok === true) return "passed";
+  if (ok === false) return "failed";
+  return "unknown";
+}
+
+function renderDeviceEvidence() {
+  const results = (S.dash?.devices?.items || []).filter((device) => device.diagnostic);
+  const status = { passed: "通过", failed: "失败", observed: "有观测证据", unknown: "未测试" };
+  $("#diag-device-list").innerHTML =
+    '<p>到「设备」运行已配对路由器的分阶段诊断。路由器代理结果仅覆盖该路由器，LAN 终端实测与地址族需要单独确认。</p>' +
+    (results.length ? results.map((device, index) => {
+      const item = device.diagnostic;
+      const report = item.state === "completed"
+        ? `本机代理响应 ${status[item.stages?.exit] || "未测试"} · HTTPS 目标 ${status[item.stages?.target] || "未测试"} · ${checkedAt(item.checked_at)}${item.stale ? " · 已过期" : ""}`
+        : item.state === "queued" ? "等待设备执行" : "未测试（已超时）";
+      return `<p>${esc(device.name || `设备 ${index + 1}`)} · ${esc(report)}</p>`;
+    }).join("") : "<p>未测试</p>");
+}
+
+$("#btn-diag-probe").onclick = async () => {
+  const button = $("#btn-diag-probe");
+  const list = $("#diag-probe-list");
+  button.disabled = true;
+  list.textContent = "正在从面板服务器探测节点…";
+  try {
+    const result = await api("/api/probe?deep=1&force=1", { timeoutMs: 90000 });
+    S.diagProbes = result;
+    list.innerHTML = `<p>${esc(checkedAt(result.checked_at))}</p>` +
+      (result.nodes || []).filter((node) => node.kind !== "off").map((node) => {
+        const family = node.address_family || "地址族未确认";
+        return `<p>${esc(node.node)} · ${esc(evidenceLabels[node.scope] || "探测")} · ${esc(family)} · ${resultLabels[resultStatus(node.ok)]} · ${esc(node.detail)}</p>`;
+      }).join("");
+    renderDeviceEvidence();
+  } catch (e) {
+    list.textContent = "探测请求失败：" + e.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
 $("#btn-repair").onclick = () => openConfirm({
   title: "确认修复计划", okLabel: "执行并复检",
   html: "将按当前期望配置重新生成并校验 Xray、Hysteria、nginx 与启用的 WireGuard 配置，重载有变化的服务，再运行诊断。可能短暂中断代理连接；不会主动轮换账号或节点凭据。DNS、设备接管和目标服务问题可能仍需分别处理。",
@@ -81,7 +134,7 @@ $("#btn-export-diag").onclick = () => {
   if (!S.diagRes) return toast("请先运行诊断");
   // Explicit allowlist: never export raw dashboard, check details, hostnames,
   // share links, credentials or backend exception text.
-  const payload = { format: "zeroproxy-diagnostic-summary", checked_at: new Date().toISOString(),
+  const payload = { format: "zeroproxy-diagnostic-summary", checked_at: S.diagRes.checked_at ? new Date(S.diagRes.checked_at * 1000).toISOString() : null,
     version: S.pageVersion || "unknown", scope: "server-checks",
     counts: { total: (S.diagRes.checks || []).length, passed: (S.diagRes.checks || []).filter((c) => c.ok).length },
     checks: (S.diagRes.checks || []).map((c, index) => ({ index: index + 1, stage: c.stage || "server", passed: !!c.ok, fixable: !!c.fixable })),
@@ -91,7 +144,12 @@ $("#btn-export-diag").onclick = () => {
       stages: Object.fromEntries(["device", "dns", "takeover", "entry", "exit", "target"].map((key) => [key,
         ["passed", "failed", "observed", "unknown"].includes(d.diagnostic.stages?.[key]) ? d.diagnostic.stages[key] : "unknown"])),
     })),
-    boundaries: ["lan-egress-unverified", "protocol-handshake-unverified"] };
+    panel_probes: (S.diagProbes?.nodes || []).filter((node) => node.kind !== "off").map((node, index) => ({
+      index: index + 1, checked_at: S.diagProbes.checked_at, status: resultStatus(node.ok),
+      scope: Object.hasOwn(evidenceLabels, node.scope) ? node.scope : "unknown",
+      address_family: ["IPv4", "IPv6"].includes(node.address_family) ? node.address_family : null,
+    })),
+    boundaries: ["lan-egress-unverified", "external-protocol-handshake-unverified"] };
   const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
   const a = document.createElement("a"); a.href = url; a.download = "zeroproxy-diagnostic-summary.json"; a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);

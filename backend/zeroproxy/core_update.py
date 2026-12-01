@@ -16,6 +16,8 @@ import time
 import urllib.request
 import zipfile
 
+import yaml
+
 from . import config, services, update, wireguard
 
 CORES = {
@@ -25,7 +27,7 @@ CORES = {
 _VERSION = re.compile(r"\bv?(\d+\.\d+\.\d+)(?:[-+][^\s]+)?\b")
 _STABLE = re.compile(r"\d+\.\d+\.\d+")
 MAX_ASSET = 128 * 1024 * 1024
-PLAN = ["下载并校验发行包", "验证候选核心", "替换并重启核心", "确认服务正在运行"]
+PLAN = ["下载并校验发行包", "验证候选核心", "替换并重启核心", "验证服务和监听端口"]
 
 
 def version_number(output: str) -> str:
@@ -154,17 +156,56 @@ def _running_binary(core: str, binary: Path) -> bool:
         return False
 
 
-def _restart_and_verify(core: str, binary: Path) -> None:
+def _required_listeners(core: str) -> set[tuple[str, int]]:
+    path = Path(config.paths()["xray_config" if core == "xray" else "hysteria_config"])
+    try:
+        data = path.read_text(encoding="utf-8")
+        if core == "xray":
+            return {("tcp", int(inbound["port"])) for inbound in json.loads(data)["inbounds"]}
+        # Hysteria 2 binds the first UDP port; later entries are redirects.
+        listen = yaml.safe_load(data)["listen"]
+        return {("udp", int(listen.rsplit(":", 1)[1].split(",", 1)[0]))}
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, yaml.YAMLError):
+        raise RuntimeError(f"无法读取 {core} 当前配置的监听端口") from None
+
+
+def _missing_listeners(core: str, expected: set[tuple[str, int]]) -> set[tuple[str, int]]:
+    if not expected:
+        return set()
+    pid_ok, pid = services.run(["systemctl", "show", "--property=MainPID", "--value", core], timeout=6)
+    ok, output = services.run(["ss", "-H", "-lntup"], timeout=6)
+    if not ok or not pid_ok or not pid.strip().isdigit() or int(pid) <= 1:
+        return expected
+    observed = set()
+    for line in output.splitlines():
+        fields = line.split(maxsplit=6)
+        if len(fields) < 7 or not re.search(rf"\bpid={int(pid)}(?:,|\))", fields[6]):
+            continue
+        port = fields[4].rsplit(":", 1)[-1]
+        if port.isdecimal():
+            observed.add((fields[0], int(port)))
+    return expected - observed
+
+
+def _restart_and_verify(core: str, binary: Path, expected: set[tuple[str, int]]) -> str:
     ok, detail = services.restart_service(core, timeout=45)
     if not ok:
         raise RuntimeError(detail)
     consecutive = 0
+    running = False
+    missing = expected
     for _ in range(8):
         time.sleep(0.75)
-        consecutive = consecutive + 1 if _running_binary(core, binary) else 0
+        running = _running_binary(core, binary)
+        if running:
+            missing = _missing_listeners(core, expected)
+        consecutive = consecutive + 1 if running and not missing else 0
         if consecutive >= 3:
-            return
-    raise RuntimeError("未确认目标二进制正在运行，请查看服务日志")
+            return f"已核对目标进程和 {len(expected)} 个配置监听"
+    if running and missing:
+        ports = "、".join(f"{port}/{proto}" for proto, port in sorted(missing))
+        raise RuntimeError(f"未确认目标进程监听 {ports}，请查看服务日志")
+    raise RuntimeError("未确认目标进程稳定运行，请查看服务日志")
 
 
 def run(core: str, version: str, job_id: str) -> bool:
@@ -217,6 +258,9 @@ def run(core: str, version: str, job_id: str) -> bool:
                     if not ok:
                         raise RuntimeError("候选核心未通过现有配置检查：" + output[-200:])
                 done(f"候选版本 v{version}" + ("，配置检查通过" if core == "xray" else ""))
+                expected = _required_listeners(core)
+                if expected and not shutil.which("ss"):
+                    raise RuntimeError("无法验证监听端口，请先安装 iproute2")
                 step(2)
                 backup = binary.with_name(f".{binary.name}.zp-previous-{job_id}")
                 os.link(binary, backup)
@@ -228,18 +272,19 @@ def run(core: str, version: str, job_id: str) -> bool:
                 try:
                     done("已替换二进制，正在重启并核对服务")
                     step(3)
-                    _restart_and_verify(core, binary)
+                    evidence = _restart_and_verify(core, binary, expected)
                 except Exception:
                     try:
                         os.replace(backup, binary)
-                        _restart_and_verify(core, binary)
+                        rollback_evidence = _restart_and_verify(core, binary, expected)
                         job["rolled_back"] = True
+                        job["steps"].append({"name": "回滚验收", "ok": True, "detail": rollback_evidence})
                     except (OSError, RuntimeError) as exc:
                         job["rollback_error"] = f"未确认旧服务恢复：{exc}"
                         if backup.exists():
                             job["rollback_error"] += f"。旧二进制备份：{backup}"
                     raise
-                done(f"{CORES[core][0]} v{version} 正在运行")
+                done(f"{CORES[core][0]} v{version} · {evidence}")
                 with contextlib.suppress(OSError):
                     backup.unlink(missing_ok=True)
         job["state"] = "success"

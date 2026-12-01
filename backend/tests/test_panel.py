@@ -1383,6 +1383,21 @@ def test_apply_reapply_leaves_valid_targets_alone(client, home, configured):
     assert "非已知问题值" in detail
 
 
+def test_reinstall_restarts_unchanged_cores_after_configuration_checks(client, configured, monkeypatch):
+    from zeroproxy import apply
+
+    calls = []
+    monkeypatch.setattr(apply, "_config_digests", lambda: {"xray": "same", "hysteria": "same"})
+    monkeypatch.setattr(apply, "restart_services",
+                        lambda state, timeout, *, changed: (calls.append(changed) is None, "ok"))
+    assert not apply.failures(apply.reapply(config.load_state(), restart_cores=True))
+    assert calls == [{"xray", "hysteria"}]
+
+    monkeypatch.setattr(apply, "gen_xray", lambda *args, **kwargs: (False, "bad config"))
+    assert apply.failures(apply.reapply(config.load_state(), restart_cores=True))
+    assert len(calls) == 1
+
+
 def test_apply_restores_missing_cert_files(client, home, configured):
     """证书文件丢了要能自己补回来 —— 否则 nginx -t 必失败 (换机恢复备份的典型场景)。"""
     from zeroproxy import apply

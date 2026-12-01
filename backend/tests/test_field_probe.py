@@ -14,6 +14,8 @@ def test_field_check_only_starts_selected_client(client, configured, monkeypatch
         assert body["scope"] == node
         assert [p["node"] for p in body["nodes"]] == [node]
         assert body["checked_at"] and body["chain_revision"]
+        assert body["nodes"][0]["scope"] == "panel-protocol"
+        assert body["nodes"][0]["address_family"] == ("IPv4" if node == "vless-reality" else None)
     assert calls == ["vless-reality", "trojan"]
 
 
@@ -29,6 +31,8 @@ def test_field_udp_check_does_not_claim_deep_proof(client, configured, monkeypat
     monkeypatch.setattr(services, "deep_probe_node", lambda *a: (_ for _ in ()).throw(AssertionError("unsupported")))
     body = client.get("/api/probe?node=hysteria2&deep=1&force=1").json()
     assert body["nodes"][0]["kind"] == "udp"
+    assert body["nodes"][0]["scope"] == "server-listener"
+    assert body["nodes"][0]["address_family"] is None
 
 
 def test_field_missing_core_remains_unknown(client, configured, monkeypatch):

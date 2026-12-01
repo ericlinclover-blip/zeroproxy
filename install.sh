@@ -8,6 +8,7 @@
 #
 #  用法 (服务器上, root):
 #    curl -fsSL https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/install.sh | bash
+#    bash install.sh --preflight   # 只检查部署计划
 #  受限网络上,**拿脚本这第一跳**也会被卡 —— 用自建反代把原始地址整个拼在后面:
 #    curl -fsSL https://github.i3.pub/https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/install.sh | bash
 #
@@ -38,6 +39,7 @@ ZP_HOME="${ZP_HOME:-/opt/zeroproxy}"
 SYSTEMD_DIR="${ZP_SYSTEMD_DIR:-/etc/systemd/system}"
 LETSENCRYPT_DIR="${ZP_LETSENCRYPT_DIR:-/etc/letsencrypt}"
 PANEL_PORT="${ZP_PORT:-8899}"
+BIND_PORT="${ZP_BIND_PORT:-9900}"
 XRAY_BIN="/usr/local/bin/xray"
 HYSTERIA_BIN="/usr/local/bin/hysteria"
 #: 代码包校验的总开关。默认严格: 取不到 / 对不上清单就中止。只有镜像临时没有清单、
@@ -200,7 +202,6 @@ zp_tmp_cleanup() {
   [ -n "${ZP_SELF:-}" ] && rm -f "$ZP_SELF" 2>/dev/null || true
   return 0
 }
-trap zp_tmp_cleanup EXIT
 
 ZP_REPO="${ZP_REPO:-ericlinclover-blip/zeroproxy}"
 ZP_DEFAULT_REF="${ZP_DEFAULT_REF:-main}"
@@ -211,7 +212,148 @@ ok()   { printf '\033[1;32m[ZeroProxy]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ZeroProxy]\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[ZeroProxy]\033[0m %s\n' "$*"; exit 1; }
 
+# 在清理钩子、SSH 脱离和任何系统写入前运行。端口计划同时用于安装后的放行。
+deployment_ports() {
+  printf '%s\n' 'tcp 80 nginx public HTTP/ACME' 'tcp 443 nginx public HTTPS' \
+    "tcp $PANEL_PORT nginx public 面板兼容入口" "tcp $BIND_PORT zeroproxy local 面板后端"
+  local state="$ZP_HOME/data/state.json"
+  if [ ! -f "$state" ]; then
+    printf '%s\n' 'tcp 8443 xray public VLESS-Reality' 'tcp 8444 xray public Trojan' \
+      'tcp 8445 xray public VLESS-XHTTP' 'tcp 6000 xray local WebSocket' \
+      'tcp 10085 xray local Xray-Stats' 'udp 30001 hysteria2 public Hysteria2' \
+      'udp 31001 redirect public Hysteria2-跳跃' 'udp 32001 redirect public Hysteria2-跳跃'
+    return
+  fi
+  local python=python3
+  [ ! -x "$ZP_HOME/venv/bin/python" ] || python="$ZP_HOME/venv/bin/python"
+  "$python" - "$state" <<'PLAN'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    state = json.load(source)
+nodes, ports = state.get("nodes", {}), state.get("ports", {})
+
+def add(proto, port, unit, exposure, label):
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("无效端口: " + label)
+    print(proto, port, unit, exposure, label)
+
+xray_enabled = False
+for node, key, default in (("vless-reality", "reality", 8443), ("trojan", "trojan", 8444),
+                           ("vless-xhttp", "xhttp", 8445), ("vless-ws", "ws_internal", 6000)):
+    if nodes.get(node, True):
+        xray_enabled = True
+        add("tcp", ports.get(key, default), "xray", "local" if key == "ws_internal" else "public", node)
+hy_port = ports.get("hysteria", 30001)
+if nodes.get("hysteria2", True):
+    hopping = state.get("hysteria_ports") if state.get("hysteria_hopping", True) else None
+    main, *redirects = list(dict.fromkeys(hopping or [hy_port]))
+    add("udp", main, "hysteria2", "public", "Hysteria2")
+    for port in redirects:
+        add("udp", port, "redirect", "public", "Hysteria2-跳跃")
+else:
+    add("udp", hy_port, "hysteria2", "local", "Hysteria2-回环")
+wg = state.get("wireguard") or {}
+if wg.get("enabled"):
+    add("udp", wg.get("port", 51820), "wireguard", "public", "WireGuard")
+chain = state.get("chain") or {}
+exit_node = chain.get("exit") or {}
+if exit_node.get("enabled") and exit_node.get("uuid"):
+    xray_enabled = True
+    add("tcp", exit_node["port"], "xray", "public", "链式落地")
+    if exit_node.get("hy_enabled"):
+        add("udp", exit_node.get("hy_port") or 8448, "chain-quic", "public", "链式落地-QUIC")
+for entry in chain.get("entries") or []:
+    if entry.get("enabled", True) and entry.get("local_port"):
+        xray_enabled = True
+        add("tcp", entry["local_port"], "xray", "public", "链式中转")
+if xray_enabled:
+    add("tcp", ports.get("api", 10085), "xray", "local", "Xray-Stats")
+PLAN
+}
+
+deployment_preflight() {
+  local proto port unit exposure purpose listeners="" listing_ok=0 conflicts=0 occupied owner verdict pid
+  local seen=" " ufw_status="" exec_start expected_path
+  if command -v ss >/dev/null && listeners="$(ss -H -lntup 2>/dev/null)"; then
+    listing_ok=1
+  fi
+  if command -v ufw >/dev/null; then
+    ufw_status="$(LC_ALL=C ufw status 2>/dev/null)" || ufw_status=""
+  fi
+  if [[ "$ufw_status" == 'Status: active'* ]]; then
+    info "主机防火墙: UFW 已启用，安装将按以下公网计划放行"
+  elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    info "主机防火墙: firewalld 已启用，需手动核对规则"
+  else
+    info "主机防火墙: 未确认有活动的 UFW 或 firewalld，另行核对 nftables/iptables"
+  fi
+  info "云安全组: 未检查，请单独确认下列标记为 public 的 TCP/UDP 规则"
+  while read -r proto port unit exposure purpose; do
+    verdict="未发现监听"
+    occupied="$(awk -v proto="$proto" -v suffix=":$port" '$1 == proto && substr($5, length($5)-length(suffix)+1) == suffix' <<<"$listeners")"
+    if [[ "$seen" == *" $proto/$port "* ]]; then
+      verdict="计划内端口重复"
+      conflicts=1
+    elif [ "$listing_ok" = 0 ]; then
+      verdict="监听状态未知 (ss 不可用)"
+    elif [ -n "$occupied" ]; then
+      owner="$(awk '{print $5, substr($0, index($0, $6))}' <<<"$occupied" | cut -c1-512)"
+      verdict="已占用: $owner"
+      if [ "$unit" = nginx ] && { [ "$port" = 80 ] || [ "$port" = 443 ]; }; then
+        if ! awk 'index($0, "((\"nginx\",") == 0 {exit 1}' <<<"$occupied"; then
+          conflicts=1
+        fi
+      else
+        expected_path=""
+        case "$unit" in
+          xray) expected_path="$ZP_HOME/xray/config.json" ;;
+          hysteria2) expected_path="$ZP_HOME/hysteria/config.yaml" ;;
+          zeroproxy) expected_path="$ZP_HOME/venv/bin/python" ;;
+          nginx) [ -f /etc/nginx/conf.d/zeroproxy.conf ] && expected_path="nginx" ;;
+        esac
+        if [ -n "$expected_path" ]; then
+          exec_start="$(systemctl show -p ExecStart --value "$unit" 2>/dev/null)" || exec_start=""
+          pid="$(systemctl show -p MainPID --value "$unit" 2>/dev/null)" || pid=""
+          if [[ "$exec_start" == *"$expected_path"* && "$pid" =~ ^[1-9][0-9]*$ ]] &&
+              awk -v pid="$pid" 'index($0, "pid=" pid ",") == 0 {exit 1}' <<<"$occupied"; then
+            verdict="现有 $unit 监听: $owner"
+          else
+            conflicts=1
+          fi
+        elif [ "$unit" = wireguard ] && ip link show wg0 >/dev/null 2>&1; then
+          verdict="现有 wg0，需核对实际监听归属: $owner"
+        elif [[ "$unit" == chain-quic && -f "$ZP_HOME/data/state.json" && "$owner" == *'("hysteria",'* ]]; then
+          verdict="现有链式 QUIC，需核对实际监听归属: $owner"
+        else
+          conflicts=1
+        fi
+      fi
+    fi
+    seen+="$proto/$port "
+    printf '  %s/%s [%s] %s — %s\n' "$port" "$proto" "$exposure" "$purpose" "$verdict"
+  done <<<"$PORT_PLAN"
+  [ "$conflicts" = 0 ]
+}
+
+case "${1:-}" in
+  ""|--preflight) ;;
+  *) fail "用法: bash install.sh [--preflight]" ;;
+esac
+[ "$#" -le 1 ] || fail "用法: bash install.sh [--preflight]"
 [ "$(id -u)" -eq 0 ] || fail "请以 root 运行 (sudo bash install.sh)"
+[ -r /etc/os-release ] || fail "未识别到 Linux 发行版；服务器端支持 Ubuntu / Debian"
+[[ "$PANEL_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$PANEL_PORT" -le 65535 ] || fail "ZP_PORT 必须为 1–65535 的整数"
+[[ "$BIND_PORT" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$BIND_PORT" -le 65535 ] || fail "ZP_BIND_PORT 必须为 1–65535 的整数"
+command -v apt-get >/dev/null && command -v systemctl >/dev/null || fail "服务器端需要 apt 和 systemd，请使用 Debian 或 Ubuntu"
+PORT_PLAN="$(deployment_ports)" || fail "无法生成端口计划，请检查现有 state.json"
+info "部署预检 ($(uname -m))"
+sed -n 's/^PRETTY_NAME=/系统: /p' /etc/os-release
+df -h / 2>/dev/null || true
+deployment_preflight || fail "端口计划存在冲突，请根据上面的协议与监听进程处理后重试"
+[ "${1:-}" != --preflight ] || exit 0
+trap zp_tmp_cleanup EXIT
 
 # --- ZP_SESSION_GUARD (断线自保; 下面 ---- 之间的两行标记给回归脚本取这一段) ---
 # 真机反馈: 在 SSH 里跑 `curl … | bash`, 走到"创建 Python 虚拟环境并安装依赖"那一步会话
@@ -379,7 +521,7 @@ fi
 info "安装依赖 (nginx / certbot / python3) ..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y >/dev/null
-apt-get install -y curl wget unzip git nginx openssl python3 python3-pip python3-venv cron >/dev/null
+apt-get install -y curl wget unzip git nginx iproute2 openssl python3 python3-pip python3-venv cron >/dev/null
 # 原生 WireGuard / AmneziaWG 节点需要 wg / awg；装不上不让整个部署失败 (面板会显示缺少工具)
 apt-get install -y wireguard-tools iptables >/dev/null 2>&1 \
   || warn "wireguard-tools 安装失败 (WireGuard 节点需手动安装; 其余协议不受影响)"
@@ -785,7 +927,7 @@ fi
 if [ "$PANEL_INITIALIZED" = "1" ]; then
   info "已初始化部署: 保留面板现有的 nginx 配置 (稍后由 zeroproxy.apply 重新落地)"
 else
-NGINX_PANEL_BIND="${ZP_BIND_PORT:-9900}"
+NGINX_PANEL_BIND="$BIND_PORT"
 info "配置 nginx 面板反向代理 (:$PANEL_PORT → 127.0.0.1:$NGINX_PANEL_BIND) ..."
 
 # 引导期"面板还没起来"时返回的那一页 (下面两个 server 块共用这一份)。
@@ -861,7 +1003,7 @@ if nginx -t >/dev/null 2>&1; then
   systemctl reload nginx 2>/dev/null || systemctl restart nginx
   ok "初始化页已就绪 (http://<IP>/ 与 https://<IP>:$PANEL_PORT)"
 else
-  warn "nginx 引导配置校验失败, 请检查 /etc/nginx/conf.d/zeroproxy.conf"
+  fail "nginx 引导配置校验失败，请运行 nginx -t 查看冲突"
 fi
 fi
 
@@ -873,14 +1015,17 @@ if [ "$PANEL_INITIALIZED" = "1" ]; then
   # 顺带校验端口真的在监听 (避免"服务活着但节点不通")。
   APPLY_LOG="$ZP_HOME/data/install-apply.log"
   info "按现有 state.json 重新落地配置并热重载 ..."
-  if env ZP_HOME="$ZP_HOME" PYTHONPATH="$ZP_HOME" "$ZP_HOME/venv/bin/python" -m zeroproxy.apply --quiet >>"$APPLY_LOG" 2>&1; then
+  if env ZP_HOME="$ZP_HOME" PYTHONPATH="$ZP_HOME" "$ZP_HOME/venv/bin/python" -m zeroproxy.apply --quiet --restart-cores >>"$APPLY_LOG" 2>&1; then
     ok "配置已重新落地 (密钥 / 节点 / 订阅令牌均未改动)"
   else
     warn "重新落地有步骤失败 — 打开面板「程序更新」或点「一键诊断」查看; 日志: $APPLY_LOG"
     tail -n 5 "$APPLY_LOG" 2>/dev/null | sed 's/^/    /' >&2 || true
+    fail "重新应用失败，请查看上面的日志"
   fi
+  systemctl restart zeroproxy
+else
+  systemctl restart xray hysteria2 zeroproxy
 fi
-systemctl restart xray hysteria2 zeroproxy || true
 systemctl enable certbot.timer 2>/dev/null || true
 
 # 证书续期钩子 (P2-1): certbot 用 --webroot 签发, 自动续期**不会**自己 reload ——
@@ -893,28 +1038,16 @@ else
 fi
 
 # ---------------- 9. 防火墙 ----------------
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-  ufw allow 80/tcp >/dev/null
-  ufw allow 443/tcp >/dev/null
-  ufw allow "$PANEL_PORT/tcp" >/dev/null
-  ufw allow 8443/tcp >/dev/null
-  ufw allow 8444/tcp >/dev/null
-  ufw allow 8445/tcp >/dev/null          # VLESS XHTTP + Reality
-  ufw allow 30001:32001/udp >/dev/null   # Hysteria 2 + 端口跳跃
-  ufw allow 51820/udp >/dev/null         # 原生 WireGuard
-  ok "防火墙已放行 80/443/$PANEL_PORT/8443/8444/8445/tcp, 30001-32001/udp, 51820/udp"
-elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
-  # firewalld 不在本脚本的自动处理范围内, 但至少把**可执行的命令**给出来 (F-10)
-  warn "检测到 firewalld (本脚本只自动配置 ufw)。请执行以下命令放行:"
-  printf '    firewall-cmd --permanent --add-port=80/tcp --add-port=443/tcp --add-port=%s/tcp\n' "$PANEL_PORT"
-  printf '    firewall-cmd --permanent --add-port=8443/tcp --add-port=8444/tcp --add-port=8445/tcp\n'
-  printf '    firewall-cmd --permanent --add-port=30001-32001/udp --add-port=51820/udp\n'
-  printf '    firewall-cmd --reload\n'
-  warn "云厂商安全组也要放行同样的 TCP/UDP 端口"
+if command -v ufw >/dev/null && [[ "$(LC_ALL=C ufw status 2>/dev/null)" == 'Status: active'* ]]; then
+  while read -r proto port unit exposure purpose; do
+    [ "$exposure" = public ] || continue
+    ufw allow "$port/$proto" >/dev/null
+  done <<<"$PORT_PLAN"
+  ok "UFW 已按端口计划放行公网入口"
 else
-  warn "请确认防火墙/安全组放行: 80,443,$PANEL_PORT,8443,8444,8445 (TCP) 与 30001-32001,51820 (UDP)"
-  warn "(nftables / iptables 用户请用 nft/iptables 自行放行; 面板侧的自动放行只覆盖 ufw)"
+  info "如有主机防火墙，请按端口计划放行公网入口"
 fi
+warn "请在云安全组单独核对端口计划中的公网入口"
 
 # ---------------- 9b. 第一跳自检 (链接现在就通吗) ----------------
 # 打印链接之前先确认**那条链接此刻真的通**。以前这里 `systemctl restart` 完就直接打印 ——
