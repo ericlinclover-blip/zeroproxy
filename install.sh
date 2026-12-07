@@ -530,7 +530,7 @@ apt-get install -y amneziawg-tools amneziawg >/dev/null 2>&1 || true
 # 用户态回退 (容器 / 内核没有 WireGuard 模块时)。装不上不影响内核模式。
 apt-get install -y wireguard-go >/dev/null 2>&1 \
   || warn "wireguard-go 安装失败 (内核没有 WireGuard 模块的容器将无法启用 WireGuard)"
-apt-get install -y certbot 2>/dev/null || warn "certbot 安装失败 (面板将回退自签证书)"
+apt-get install -y certbot 2>/dev/null || warn "certbot 安装失败 (使用域名初始化前需安装 certbot)"
 systemctl enable --now nginx
 
 # ---------------- 3a. Python 版本闸门 ----------------
@@ -1008,6 +1008,12 @@ fi
 fi
 
 # ---------------- 8. systemd ----------------
+# 在启动面板的挂载命名空间之前创建 /etc/letsencrypt，供面板内的 Certbot 写入。
+if install_le_hook; then
+  ok "证书续期钩子已就位 ($LETSENCRYPT_DIR/renewal-hooks/deploy/zeroproxy-reload.sh)"
+else
+  warn "证书续期钩子写入失败 ($LETSENCRYPT_DIR)"
+fi
 systemctl daemon-reload
 systemctl enable xray hysteria2 zeroproxy
 if [ "$PANEL_INITIALIZED" = "1" ]; then
@@ -1027,15 +1033,6 @@ else
   systemctl restart xray hysteria2 zeroproxy
 fi
 systemctl enable certbot.timer 2>/dev/null || true
-
-# 证书续期钩子 (P2-1): certbot 用 --webroot 签发, 自动续期**不会**自己 reload ——
-# 没有这个钩子, 90 天后续期成功而 nginx / Xray 仍用旧证书, 客户端报证书过期。
-# 内容与 upgrade.sh / 面板 services.install_cert 落的那份保持一致。
-if install_le_hook; then
-  ok "证书续期钩子已就位 ($LETSENCRYPT_DIR/renewal-hooks/deploy/zeroproxy-reload.sh)"
-else
-  warn "证书续期钩子写入失败 ($LETSENCRYPT_DIR) —— 续期后请手动: systemctl reload nginx && systemctl restart xray"
-fi
 
 # ---------------- 9. 防火墙 ----------------
 if command -v ufw >/dev/null && [[ "$(LC_ALL=C ufw status 2>/dev/null)" == 'Status: active'* ]]; then
@@ -1107,13 +1104,16 @@ if [ -n "$ZP_TOKEN" ] && [ ! -t 1 ]; then
   PANEL_URL_TLS="https://${SERVER_IP}:$PANEL_PORT/?token=***"
 fi
 ok "=============================================="
-ok "  ZeroProxy 部署完成!"
-ok "  初始化页:  $PANEL_URL"
-ok "  (80 端口明文 HTTP —— 打开就是初始化页, 没有证书警告, 也不需要额外放行端口)"
-ok "  备用地址:  $PANEL_URL_TLS"
-ok "  (面板自签证书, 浏览器会提示不安全, 点「继续访问」; 80 被占用 / 被拦时用它)"
-ok "  打开链接 → 输入 域名/用户名/密码 → 一键生成"
-ok "  完成后请改用 https://<你的域名>/panel/ 访问面板 (标准 443, 真实证书, 无警告)"
+if [ -n "$ZP_TOKEN" ]; then
+  ok "  ZeroProxy 已安装，等待面板初始化"
+  ok "  初始化页:  $PANEL_URL"
+  ok "  备用地址:  $PANEL_URL_TLS (IP 自签证书)"
+  ok "  打开初始化页并输入域名、用户名和密码"
+  ok "  域名证书签发并通过验证后，面板会提示前往 https://<你的域名>/panel/"
+else
+  ok "  ZeroProxy 已重新安装，现有配置已重新应用"
+  ok "  IP 备用面板:  $PANEL_URL_TLS (自签证书)"
+fi
 ok "=============================================="
 if [ -n "$ZP_TOKEN" ] && [ -f "$ZP_HOME/data/bootstrap_urls" ]; then
   echo "  日志里的 token 已打码; 完整初始化链接在 $ZP_HOME/data/bootstrap_urls (0600),"
@@ -1124,8 +1124,6 @@ if [ -n "$ZP_TOKEN" ]; then
   echo "    请勿转发给他人 — 拿到它的人可以先完成初始化。"
   echo "    令牌文件: $ZP_HOME/data/bootstrap_token (初始化成功后自动删除)"
 fi
-echo "  之后: 浏览器打开上面链接, 输入你的域名 (已 A 记录解析到本服务器),"
-echo "  管理用户名与密码, 点击「一键生成」, 即可得到全部节点 + 订阅 + 二维码。"
 echo "  链式代理 (两台机器接成一条链) 在面板「链式代理」里配置: 落地端生成配对码, 入口端粘贴即用;"
 echo "  它用到的额外端口 (默认 8447/tcp 与自动分配的入站端口) 会在面板里自动 ufw 放行,"
 echo "  云厂商安全组需自行放行 —— 云端没放行是链式连不通最常见的原因。"

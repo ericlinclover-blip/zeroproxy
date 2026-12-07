@@ -96,11 +96,17 @@ def probe_public_panel(domain: str, port: int = 443, timeout: float = 10.0) -> t
     )
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 — 固定 https
-            if not resp.read(64):
-                return False, f"{url} 无响应内容"
+            if resp.geturl() != url or resp.status != 200:
+                return False, f"{url} 未直接返回面板信息 (HTTP {resp.status})"
+            try:
+                info = json.loads(resp.read(4096))
+            except (ValueError, UnicodeError):
+                return False, f"{url} 未返回 ZeroProxy 面板信息"
+            if not isinstance(info, dict) or info.get("name") != "ZeroProxy":
+                return False, f"{url} 未返回 ZeroProxy 面板信息"
         return True, f"{url} 可达且证书受信任"
-    except urllib.error.HTTPError as exc:  # 有证书但接口报错: 面板是活的
-        return True, f"{url} 可达 (HTTP {exc.code})"
+    except urllib.error.HTTPError as exc:
+        return False, f"{url} 未返回面板信息 (HTTP {exc.code})"
     except urllib.error.URLError as exc:
         return False, f"{url} 不可达: {getattr(exc, 'reason', exc)}"
     except (OSError, ValueError) as exc:
@@ -478,7 +484,7 @@ def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
     os.makedirs(webroot, exist_ok=True)
     detail = ""
 
-    if is_domain(host) and is_prod() and shutil.which("certbot") and host != "":
+    if host and is_domain(host) and is_prod() and shutil.which("certbot"):
         # 先落 deploy hook: 否则 certbot 续期成功后没有任何服务 reload (P2-1)
         hook_ok, hook_path, hook_detail = ensure_renew_hook()
         cmd = [
@@ -497,7 +503,7 @@ def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
         ok, out = run(cmd, timeout=timeout)
         if ok:
             live = f"/etc/letsencrypt/live/{host}"
-            if os.path.exists(f"{live}/fullchain.pem"):
+            if all(os.path.isfile(f"{live}/{name}") for name in ("fullchain.pem", "privkey.pem")):
                 run(["systemctl", "enable", "certbot.timer"], timeout=60)  # 自动续期
                 not_after = _cert_not_after(f"{live}/fullchain.pem")
                 hook_note = "" if hook_ok else f" (续期钩子未就绪: {hook_detail})"
@@ -508,7 +514,11 @@ def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
                     "key_file": f"{live}/privkey.pem",
                     "not_after": not_after,
                 }
-        detail = "Let's Encrypt 申请失败 (域名未解析? 80 端口未开放?)"
+            out = f"Certbot 完成，但找不到 {live} 下完整的证书和私钥"
+        reason = " ".join(out.split())[:700] or "Certbot 未返回错误详情"
+        detail = f"Let's Encrypt 申请失败：{reason}。日志：/var/log/letsencrypt/letsencrypt.log"
+    elif host and is_domain(host) and is_prod():
+        detail = "Let's Encrypt 申请失败：Certbot 未安装，请安装 certbot 后重试"
 
     ok, detail2 = generate_self_signed(host, p["cert_file"], p["cert_key"])
     if ok:

@@ -370,6 +370,8 @@ class SetupIn(BaseModel):
 def _install_cert(state: dict, timeout: int = 0) -> tuple[bool, str]:
     ok, detail, cert_state = services.install_cert(state["domain"], timeout=timeout or 300)
     state["cert"] = cert_state
+    if ok and services.is_prod() and services.is_domain(state["domain"]) and cert_state["type"] != "letsencrypt":
+        return False, f"{detail}。域名部署需要受信任证书，请留在当前初始化页重试"
     return ok, detail
 
 
@@ -842,7 +844,7 @@ def setup(payload: SetupIn, request: Request):
         if not steps[-1]["ok"]:
             return abort(f"提交面板状态失败: {steps[-1]['detail']}")
 
-        _add_step(steps, "生成 Nginx 配置 (真实证书)", apply.gen_nginx, state)
+        _add_step(steps, "生成正式 Nginx 配置", apply.gen_nginx, state)
         if not steps[-1]["ok"]:
             # 正式配置写坏了时把状态与初始化入口恢复, 保证同一令牌还能重试。
             with config.locked():
@@ -1077,23 +1079,15 @@ def _post_setup_redirect(state: dict, request: Request) -> dict:
     """
     domain = (state.get("domain") or "").strip()
     url = share_links.panel_base_url(request, state)
-    # 用户在 80 端口的 HTTP 页面上初始化时, 配置一落到 nginx, 那一页就不再提供面板
-    # (80 只剩 ACME 与跳转) —— 前端据此把人送到 HTTPS 入口。域名面板就绪时前端会
-    # 优先用上面的 url, 这个只是"证书/域名还没就绪"时的兜底 (自签证书 + IP)。
-    # 只在**生产 + 从 80 端口明文进场**时给: 本地开发 (dev.sh / 回归脚本) 的面板本身就是
-    # 那个明文端口, 一直听在那儿, 用户不需要换地址 —— 别把开发验证赶去根本没人听的 https。
-    # 判据是"请求进在默认 HTTP 端口上" (Host 头不带端口, 或就是 :80), 这只有引导期的
-    # nginx 才会出现 —— 面板自己那个对外端口是 8899, 绝不会落在这一支。
+    # 80 端口在配置完成后只提供 ACME 与跳转。从 IP 引导时，可以给出原 IP 的
+    # 备用面板地址。域名受 HSTS 约束，未通过验证时不能把它当成自签备用入口。
     fwd_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     scheme = fwd_proto or request.url.scheme
-    raw_host = request.headers.get("host") or request.url.netloc or ""
-    host, _, host_port = raw_host.partition(":")
-    standard_host = domain if services.is_domain(domain) else host
-    secure_url = (
-        f"https://{standard_host}/panel/"
-        if (standard_host and scheme == "http" and host_port in ("", "80") and services.is_prod())
-        else ""
-    )
+    host = request.url.hostname or ""
+    secure_url = ""
+    if services.is_prod() and scheme == "http" and request.url.port in (None, 80) and _is_ip(host):
+        address = f"[{host}]" if ":" in host else host
+        secure_url = f"https://{address}:{config.PANEL_PORT}/"
     if not services.is_domain(domain):
         return {"ready": False, "url": url, "secure_url": secure_url,
                 "reason": "填写的是 IP, 没有域名面板可切"}

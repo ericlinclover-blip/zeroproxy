@@ -24,7 +24,13 @@ LimitNOFILE=65536
 #     WireGuard 缺系统包时用 install.sh 或手工 apt-get 安装 (见 README 安全模型)。
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/opt/zeroproxy -/etc/nginx -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/etc/letsencrypt -/var/lib/letsencrypt -/var/log/letsencrypt -/etc/ufw -/var/lib/ufw -/run
+ReadWritePaths=/opt/zeroproxy -/etc/nginx -/var/log/nginx -/var/lib/nginx -/var/cache/nginx -/etc/letsencrypt -/etc/ufw -/var/lib/ufw -/run
+# Certbot 首次运行前可能还没有这两个目录。由 systemd 创建并允许写入，
+# 避免 ProtectSystem=strict 下 Certbot 无法创建工作目录及日志。
+StateDirectory=letsencrypt
+StateDirectoryMode=0700
+LogsDirectory=letsencrypt
+LogsDirectoryMode=0700
 PrivateTmp=yes
 ProtectHome=read-only
 # 注意: 不能开 ProtectKernelTunables —— WireGuard 的 NAT 脚本要写

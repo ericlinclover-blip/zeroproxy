@@ -65,32 +65,27 @@ $("#setup-form").onsubmit = async (event) => {
       errBox.classList.remove("hidden");
       toast(`部署完成但有 ${failed.length} 步失败`);
     } else {
-      btn.textContent = "完成 ✓";
-      // 初始化是在 **HTTP** 页面上做的 (引导阶段面板同时挂在 80 端口, 这样点开
-      // 终端给的链接就是初始化页, 不用先跟"您的连接不是私密连接"打交道)。而配置
-      // 一落进 nginx, 80 端口就只剩 ACME 与跳转 —— 这一页的后续请求会立刻失效
-      // (拿到的是伪装主页), 所以主动把人送到 HTTPS 面板。域名面板就绪就跳域名,
-      // 否则回到 IP 的 HTTPS 入口 (那一次证书提示躲不掉, 但已经初始化完了)。
+      btn.textContent = dest.ready ? "完成 ✓" : "配置已保存";
+    }
+    if (!dest.ready && dest.reason) {
+      const hint = $("#setup-hint");
+      hint.textContent = dest.reason;
       if (dest.secure_url && location.protocol === "http:") {
-        showSetupHandoff({ url: dest.secure_url }, payload.username, 0, {
-          stay: false,
-          note: "面板已切到 HTTPS。IP 地址用的是自签证书, 浏览器会提示一次\"不安全\", " +
-            "点「继续访问」即可; 之后请改用你的域名访问面板 (真实证书, 无警告)。",
-        });
-        return;
+        const link = document.createElement("a");
+        link.href = dest.secure_url;
+        link.textContent = "打开服务器 IP 的备用面板";
+        hint.append("。备用入口使用自签证书，浏览器会显示证书警告。", link);
       }
-      if (dest.url && !dest.ready) {
-        // 证书/域名这一步没成: 说清原因, 别让用户以为该用域名却打不开
-        const hint = $("#setup-hint");
-        hint.textContent =
-          `本页面走的是 IP + 自签证书 (浏览器会提示"不安全")。域名面板暂时还不可用: ` +
-          `${dest.reason}。修好 DNS / 证书后到「高级设置 → 重新应用」重试, 或直接点下面的「重新应用配置」。`;
-        hint.classList.remove("hidden");
-      }
+      hint.classList.remove("hidden");
+      if (location.protocol === "http:" && ["", "80"].includes(location.port)) return;
     }
     setTimeout(() => { reloadDash(); }, 1400);
   } catch (e) {
     $("#setup-bar").classList.add("hidden");
+    if (e.body?.steps?.length) {
+      renderSteps(e.body.steps, prog);
+      prog.classList.remove("hidden");
+    }
     errBox.textContent = "部署失败: " + e.message;
     errBox.classList.remove("hidden");
     btn.disabled = false;

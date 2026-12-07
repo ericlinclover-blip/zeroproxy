@@ -106,6 +106,37 @@ def test_setup_certificate_wait_keeps_requests_and_bootstrap_entrypoint_alive(cl
     assert config.load_state()["configured"] is True
 
 
+def test_setup_rejects_untrusted_domain_certificate_in_production(client, token, home, monkeypatch):
+    from zeroproxy import apply, config, routes, services
+
+    monkeypatch.setattr(services, "is_prod", lambda: True)
+    monkeypatch.setattr(services, "renew_hook_dir", lambda: str(home / "renew-hooks"))
+    monkeypatch.setattr(services.shutil, "which", lambda name: name if name == "certbot" else None)
+    monkeypatch.setattr(apply, "gen_setup_nginx", lambda *a, **kw: (True, "测试引导配置"))
+    monkeypatch.setattr(apply, "gen_nginx", lambda *a, **kw: (True, "测试正式配置"))
+    monkeypatch.setattr(apply, "restart_services", lambda *a, **kw: (True, "测试启动"))
+    monkeypatch.setattr(apply, "verify_listeners", lambda *a, **kw: (True, "测试监听"))
+    monkeypatch.setattr(routes, "_reload_nginx", lambda *a, **kw: (True, "测试重载"))
+    failure = "The following error was encountered: Read-only file system: '/var/lib/letsencrypt'"
+
+    def fail_certbot(cmd, timeout=120, env=None):
+        if cmd[0] == "certbot":
+            return False, failure
+        return run(cmd, timeout, env)
+
+    run = services.run
+    monkeypatch.setattr(services, "run", fail_certbot)
+    payload = {"domain": DOMAIN, "username": USERNAME, "password": PASSWORD, "token": token}
+    response = client.post("/api/setup", json=payload, headers={"Host": "192.0.2.10"})
+
+    assert response.status_code == 500
+    assert response.json()["retryable"] is True
+    assert "Read-only file system" in response.json()["error"]
+    assert response.json()["steps"][-1]["ok"] is False
+    assert config.load_state()["configured"] is False
+    assert config.bootstrap_token() == token
+
+
 def test_setup_certificate_failure_keeps_bootstrap_token_retryable(client, token, home, monkeypatch):
     """证书步骤异常时不能谎报初始化成功, 也不能消耗一次性引导令牌。"""
     from zeroproxy import config, services
@@ -191,7 +222,7 @@ def test_setup_offers_handoff_when_cert_and_domain_are_ready(client, token, home
     assert calls and calls[0][0] == DOMAIN          # 真的按域名探过一次, 不是无脑跳
 
 
-def test_setup_hands_off_to_https_when_the_bootstrap_page_was_plain_http(client, token, home, monkeypatch):
+def test_setup_offers_ip_fallback_when_the_bootstrap_page_was_plain_http(client, token, home, monkeypatch):
     """初始化是在 **80 端口的明文 HTTP 页**上做的 (见 install.sh), 而配置一落进 nginx,
     那一页就不再提供面板 (80 只剩 ACME 与跳转)。
 
@@ -207,11 +238,13 @@ def test_setup_hands_off_to_https_when_the_bootstrap_page_was_plain_http(client,
     monkeypatch.setattr(apply, "gen_setup_nginx", lambda *a, **kw: (True, "测试引导配置"))
     monkeypatch.setattr(apply, "gen_nginx", lambda *a, **kw: (True, "测试正式配置"))
     monkeypatch.setattr(routes, "_reload_nginx", lambda *a, **kw: (True, "测试重载"))
-    payload = {"domain": DOMAIN, "username": USERNAME, "password": PASSWORD, "token": token}
+    ip = "192.0.2.10"
+    payload = {"domain": ip, "username": USERNAME, "password": PASSWORD, "token": token}
 
     # (a) 80 端口进来 (Host 不带端口): 给 HTTPS 入口
-    body = client.post("/api/setup", json=payload).json()
-    assert body["redirect"]["secure_url"] == f"https://{DOMAIN}/panel/", body["redirect"]
+    body = client.post("/api/setup", json=payload, headers={"host": ip}).json()
+    assert body["redirect"]["ready"] is False
+    assert body["redirect"]["secure_url"] == f"https://{ip}:{config.PANEL_PORT}/", body["redirect"]
 
 
 def test_setup_does_not_force_https_on_the_panels_own_port(client, token, home, monkeypatch):
@@ -223,34 +256,57 @@ def test_setup_does_not_force_https_on_the_panels_own_port(client, token, home, 
     monkeypatch.setattr(apply, "gen_setup_nginx", lambda *a, **kw: (True, "测试引导配置"))
     monkeypatch.setattr(apply, "gen_nginx", lambda *a, **kw: (True, "测试正式配置"))
     monkeypatch.setattr(routes, "_reload_nginx", lambda *a, **kw: (True, "测试重载"))
-    payload = {"domain": DOMAIN, "username": USERNAME, "password": PASSWORD, "token": token}
+    payload = {"domain": "192.0.2.10", "username": USERNAME, "password": PASSWORD, "token": token}
     body = client.post(
         "/api/setup", json=payload, headers={"host": f"127.0.0.1:{config.PANEL_PORT}"}
     ).json()
     assert body["redirect"]["secure_url"] == "", body["redirect"]
 
 
-def test_panel_url_on_the_panel_port_is_https_even_when_initialized_from_port_80(
+def test_unverified_domain_is_never_the_ip_fallback(
     client, token, home, monkeypatch
 ):
-    """初始化是在 80 端口的**明文**页面上做的 (引导块设 `X-Forwarded-Proto: http`),
-    而"初始化完成后把人送到域名面板"走标准的 443 `/panel/`: 80/443 本来就为
-    ACME 与普通 Web 打开, 不要求用户再去云安全组额外放行 8899。
-
-    两个可能被前端用到的字段 (`url` / `secure_url`) 一起钉住。
-    """
+    """域名的 TLS 探测失败后，自动切换关闭，备用入口只用原 IP。"""
     from zeroproxy import apply, routes, services
 
     monkeypatch.setattr(services, "is_prod", lambda: True)
     monkeypatch.setattr(apply, "gen_setup_nginx", lambda *a, **kw: (True, "测试引导配置"))
     monkeypatch.setattr(apply, "gen_nginx", lambda *a, **kw: (True, "测试正式配置"))
     monkeypatch.setattr(routes, "_reload_nginx", lambda *a, **kw: (True, "测试重载"))
+    monkeypatch.setattr(
+        services, "install_cert",
+        lambda *a, **kw: (True, "已签发", {**config.DEFAULTS["cert"], "type": "letsencrypt"}),
+    )
+    monkeypatch.setattr(services, "probe_public_panel", lambda *a: (False, "443 TLS 验证失败"))
     payload = {"domain": DOMAIN, "username": USERNAME, "password": PASSWORD, "token": token}
-    body = client.post("/api/setup", json=payload, headers={"x-forwarded-proto": "http"}).json()
+    ip = "192.0.2.10"
+    body = client.post("/api/setup", json=payload, headers={"host": ip, "x-forwarded-proto": "http"}).json()
+    assert body["redirect"]["ready"] is False
     assert body["redirect"]["url"] == f"https://{DOMAIN}/panel", body["redirect"]
-    assert (
-        body["redirect"]["secure_url"] == f"https://{DOMAIN}/panel/"
-    ), body["redirect"]
+    assert body["redirect"]["secure_url"] == f"https://{ip}:{config.PANEL_PORT}/"
+
+
+@pytest.mark.parametrize("payload, status, ready", [
+    (b'{"name":"ZeroProxy","version":"test"}', 200, True),
+    (b"<html>Other service</html>", 200, False),
+    (b"", 502, False),
+])
+def test_public_panel_probe_requires_the_panel_response(monkeypatch, payload, status, ready):
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from zeroproxy import services
+
+    def open_url(url, timeout):
+        if status != 200:
+            raise HTTPError(url, status, "Bad Gateway", None, None)
+        response = BytesIO(payload)
+        response.geturl = lambda: url
+        response.status = status
+        return response
+
+    monkeypatch.setattr(services.urllib.request, "urlopen", open_url)
+    assert services.probe_public_panel(DOMAIN)[0] is ready
 
 
 def test_panel_url_stays_https_when_the_page_itself_is_https(client, token, home):
