@@ -149,7 +149,152 @@ function renderRate() {
   }
 }
 
+const NETWORK_PRESETS = [
+  {
+    id: "balanced",
+    title: "日常极速均衡",
+    desc: "低延迟直连，XHTTP 自动协商 + XMUX 均衡连接池，适合日常浏览与 AI 对话。",
+    tags: ["BBR 协商", "XMUX 均衡", "零额外开销"],
+    settings: {
+      hysteria_congestion: "negotiated",
+      hysteria_obfs_enabled: false,
+      xhttp_mode: "auto",
+      xhttp_xmux: "balanced",
+      xhttp_padding: false,
+      mptcp: false,
+    },
+  },
+  {
+    id: "anti-qos",
+    title: "晚高峰抗限速",
+    desc: "开启 Hysteria 2 Salamander 混淆与服务端 BBR，叠加 XHTTP 随机包长填充对抗 QoS。",
+    tags: ["Salamander", "BBR 标准", "随机填充"],
+    settings: {
+      hysteria_congestion: "standard",
+      hysteria_obfs_enabled: true,
+      xhttp_mode: "auto",
+      xhttp_xmux: "balanced",
+      xhttp_padding: true,
+      mptcp: false,
+    },
+  },
+  {
+    id: "stealth",
+    title: "高审查强穿透",
+    desc: "XHTTP 分片上行 + 随机填充 + 混淆 + 保守拥塞，最大化弱网与严苛防火墙环境稳定性。",
+    tags: ["packet-up", "100–1000B 填充", "强隐蔽"],
+    settings: {
+      hysteria_congestion: "conservative",
+      hysteria_obfs_enabled: true,
+      xhttp_mode: "packet-up",
+      xhttp_xmux: "balanced",
+      xhttp_padding: true,
+      mptcp: false,
+    },
+  },
+  {
+    id: "multi-ha",
+    title: "多线高可用",
+    desc: "启用全栈 MPTCP 与 XHTTP 高吞吐池，多落地自动按最低延迟故障转移。",
+    tags: ["MPTCP", "XMUX 高吞吐", "leastPing"],
+    settings: {
+      hysteria_congestion: "standard",
+      xhttp_mode: "auto",
+      xhttp_xmux: "aggressive",
+      xhttp_padding: false,
+      mptcp: true,
+      chain_failover: "leastPing",
+    },
+  },
+];
+
+function presetMatches(d, preset) {
+  const s = preset.settings;
+  const curCong = d.hysteria_congestion || "negotiated";
+  const curObfs = Boolean(d.hysteria_obfs && d.hysteria_obfs.enabled);
+  const curMode = (d.xhttp && d.xhttp.mode) || "auto";
+  const curXmux = (d.xhttp && d.xhttp.xmux) || "off";
+  const curPad = Boolean(d.xhttp && d.xhttp.padding);
+  const curMptcp = Boolean(d.mptcp);
+  const curFo = (d.chain && d.chain.failover) || "off";
+  if (s.hysteria_congestion !== undefined && s.hysteria_congestion !== curCong) return false;
+  if (s.hysteria_obfs_enabled !== undefined && s.hysteria_obfs_enabled !== curObfs) return false;
+  if (s.xhttp_mode !== undefined && s.xhttp_mode !== curMode) return false;
+  if (s.xhttp_xmux !== undefined && s.xhttp_xmux !== curXmux) return false;
+  if (s.xhttp_padding !== undefined && s.xhttp_padding !== curPad) return false;
+  if (s.mptcp !== undefined && s.mptcp !== curMptcp) return false;
+  if (s.chain_failover !== undefined && s.chain_failover !== curFo) return false;
+  return true;
+}
+
+function applyNetworkPreset(preset) {
+  if (!S.dash) return;
+  const d = S.dash;
+  const payload = {};
+  const s = preset.settings;
+  if (s.hysteria_congestion !== undefined && s.hysteria_congestion !== (d.hysteria_congestion || "negotiated")) {
+    payload.hysteria_congestion = s.hysteria_congestion;
+  }
+  if (s.hysteria_obfs_enabled !== undefined && s.hysteria_obfs_enabled !== Boolean(d.hysteria_obfs && d.hysteria_obfs.enabled)) {
+    payload.hysteria_obfs_enabled = s.hysteria_obfs_enabled;
+  }
+  if (s.xhttp_mode !== undefined && s.xhttp_mode !== ((d.xhttp && d.xhttp.mode) || "auto")) {
+    payload.xhttp_mode = s.xhttp_mode;
+  }
+  if (s.xhttp_xmux !== undefined && s.xhttp_xmux !== ((d.xhttp && d.xhttp.xmux) || "off")) {
+    payload.xhttp_xmux = s.xhttp_xmux;
+  }
+  if (s.xhttp_padding !== undefined && s.xhttp_padding !== Boolean(d.xhttp && d.xhttp.padding)) {
+    payload.xhttp_padding = s.xhttp_padding;
+  }
+  if (s.mptcp !== undefined && s.mptcp !== Boolean(d.mptcp)) {
+    payload.mptcp = s.mptcp;
+  }
+  if (s.chain_failover !== undefined && s.chain_failover !== ((d.chain && d.chain.failover) || "off")) {
+    payload.chain_failover = s.chain_failover;
+  }
+  if (!Object.keys(payload).length) {
+    toast(`当前已处于「${preset.title}」配置`);
+    return;
+  }
+  payload.expected_revision = d.configuration_revision || "";
+  payload.expected_settings_revision = d.settings_revision || "";
+  payload.require_confirmation = true;
+  payload.confirmation_timeout = 90;
+  openConfirm({
+    title: `应用「${preset.title}」场景预设`,
+    okLabel: "应用并验证 (90s 保护)",
+    html: `<p>${esc(preset.desc)}</p>
+      <p>将自动调整：${esc(preset.tags.join(" · "))}。</p>
+      <p>应用后请在顶部 90 秒倒计时内测试并点击「保留变更」，超时将自动回滚至原配置；客户端需刷新订阅以同步新参数。</p>`,
+    onOk: () => commitAdvanced(payload),
+  });
+}
+
+function renderPresets(d) {
+  const wrap = $("#adv-presets");
+  if (!wrap) return;
+  wrap.innerHTML = NETWORK_PRESETS.map((p) => {
+    const active = presetMatches(d, p);
+    return `<button type="button" class="preset-card${active ? " on" : ""}" data-preset="${escAttr(p.id)}" aria-pressed="${active ? "true" : "false"}">
+      <div class="preset-top">
+        <span class="preset-title">${esc(p.title)}</span>
+        <span class="preset-badge">${active ? "当前生效" : "一键应用"}</span>
+      </div>
+      <p class="preset-desc">${esc(p.desc)}</p>
+      <div class="preset-tags">${p.tags.map((t) => `<span class="preset-tag">${esc(t)}</span>`).join("")}</div>
+    </button>`;
+  }).join("");
+  wrap.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.onclick = () => {
+      const preset = NETWORK_PRESETS.find((p) => p.id === btn.dataset.preset);
+      if (preset) applyNetworkPreset(preset);
+    };
+  });
+}
+
 export function renderAdvanced(d) {
+  renderPresets(d);
   $("#adv-sni").value = d.reality.server_name || "";
   $("#adv-masq").value = (d.hysteria_masquerade && d.hysteria_masquerade.url) || "";
   $("#adv-hy-congestion").value = d.hysteria_congestion || "negotiated";

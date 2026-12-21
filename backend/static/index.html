@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ZeroProxy · 连接场域</title>
+<title>ZeroProxy · 网络总览</title>
 <!-- 内联图标: 避免浏览器请求 /favicon.ico 造成 404 (面板无外部资源依赖) -->
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2320261d'/%3E%3Ctext x='32' y='44' font-family='-apple-system,Segoe UI,sans-serif' font-size='38' font-weight='700' fill='%23d4f56a' text-anchor='middle'%3EZ%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Ctext x='32' y='44' font-family='-apple-system,Segoe UI,sans-serif' font-size='38' font-weight='700' fill='%2360a5fa' text-anchor='middle'%3EZ%3C/text%3E%3C/svg%3E">
 <!-- 基础令牌与组件保留兼容; field.css 定义连接场域主题、工作区与响应式布局。 -->
 <link rel="stylesheet" href="/static/app/style/tokens.css">
 <link rel="stylesheet" href="/static/app/style/base.css">
@@ -110,8 +110,8 @@
 
       <main class="main" id="workspace-main">
     <div class="workspace-heading">
-      <div><span class="eyebrow">ZEROPROXY / CONTROL SPACE</span><h1 id="workspace-title" tabindex="-1">你的连接，尽在此处。</h1><p id="workspace-description">从入口到出口，沿着路径管理你的网络。</p></div>
-      <button class="btn field-search" id="btn-find">查找功能 <kbd>⌘ K</kbd></button>
+      <div><span class="eyebrow">ZEROPROXY / CONSOLE</span><h1 id="workspace-title" tabindex="-1">网络总览</h1><p id="workspace-description">实时链路状态、节点启停、流量趋势与链式出口管理。</p></div>
+      <button class="btn field-search" id="btn-find">快捷指令与搜索 <kbd>⌘ K</kbd></button>
     </div>
     <div class="head-card reveal">
       <div>
@@ -136,6 +136,7 @@
     </div>
     <div id="network-change-panel" class="note hidden" role="region" aria-label="网络变更确认"></div>
     <div id="apply-strip" class="hidden" aria-live="polite"></div>
+    <div id="smart-triage" class="smart-triage" role="region" aria-label="智能状态建议"></div>
     <section class="network-summary" id="network-summary" aria-label="网络概况与下一步">
       <div><span class="muted fs-sm">路线检查</span><b id="summary-health">等待检查</b><small id="summary-proof">尚无验证证据</small></div>
       <div><span class="muted fs-sm">设备状态</span><b id="summary-devices">正在读取</b><small id="summary-device-note"></small></div>
@@ -425,7 +426,14 @@
     </section>
 
     <section class="card reveal" id="sec-adv">
-      <div class="tile-head"><h2>服务器连接设置</h2><span class="hint">端口与传输变更可能重载服务</span></div>
+      <div class="tile-head"><h2>服务器连接设置</h2><span class="hint">一键场景预设或自定义底层参数（带 90 秒自动回滚保护）</span></div>
+      <div class="preset-head">
+        <span class="sub-title">场景智能预设</span>
+        <span class="muted fs-xs">点选卡片即可一键组合拥塞控制、混淆、XHTTP 与 MPTCP 参数</span>
+      </div>
+      <div class="preset-grid" id="adv-presets" role="group" aria-label="网络传输智能预设"></div>
+      <details class="adv-expert" id="adv-expert-details" open>
+        <summary><span>专家参数微调</span><span class="muted">展开 / 收起全部协议、端口与传输细节</span></summary>
       <div class="adv-grid">
         <div class="field">
           <label for="adv-sni">Reality 伪装 SNI</label>
@@ -505,6 +513,7 @@
         <button class="btn small" id="btn-save-adv">保存并应用</button>
         <span class="muted fs-sm">改动会重新生成配置并热重载, 订阅内容自动更新</span>
       </div>
+      </details>
     </section>
 
     <section class="card reveal" id="diag-card">
@@ -593,13 +602,16 @@
     </div>
   </section>
 
-  <footer class="footer"><span>ZeroProxy / 连接场域</span><span id="side-user">—</span><span id="side-os">—</span><span id="side-uptime">—</span><span id="side-ver">—</span></footer>
+  <footer class="footer"><span>ZeroProxy Console</span><span id="side-user">—</span><span id="side-os">—</span><span id="side-uptime">—</span><span id="side-ver">—</span></footer>
 </div>
 
 <dialog class="modal-mask hidden" id="find-mask" aria-labelledby="find-title">
-  <div class="modal find-modal"><div class="row-between"><h3 id="find-title">查找功能</h3><button class="btn ghost small" id="find-close">关闭 Esc</button></div>
-    <label for="find-input">搜索节点、设备或设置</label><input id="find-input" type="search" placeholder="例如：WireGuard、分流、备份" autocomplete="off">
+  <div class="modal find-modal">
+    <div class="find-head"><h3 id="find-title">快捷指令与搜索</h3><button class="btn ghost small" id="find-close">关闭 Esc</button></div>
+    <label for="find-input">执行常用操作，或搜索节点、设备与设置项</label>
+    <input id="find-input" type="search" placeholder="输入指令或关键词：测速、Clash、深色、WireGuard、分流…" autocomplete="off">
     <div id="find-results"></div>
+    <div class="find-foot"><span>↑↓ 选择 · ↵ 执行 / 跳转</span><span>Esc 关闭</span></div>
   </div>
 </dialog>
 <!-- 原生 <dialog>: 焦点陷阱 / Esc 关闭 / 关闭后焦点回到原处 / 背景 inert 全部由浏览器给,

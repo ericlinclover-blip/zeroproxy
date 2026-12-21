@@ -1,6 +1,8 @@
 # ZeroProxy
 
-当前面板版本：**v2.25.0**。面向客户端传输层与端到端建联速度进一步跃升：全面解放 **VLESS XHTTP** 的传输模式切换（`auto` / `packet-up` / `stream-up` / `stream-one`）、**XMUX 智能连接池**（`balanced` / `aggressive`，同步输出 XTLS `extra.xmux` 与 Mihomo `xhttp-opts.reuse-settings`）及 **100–1000B 抗 DPI 随机填充**；为桌面/手机 **Clash (Mihomo)** 订阅补齐并发建连（`tcp-concurrent`）、真实握手测速（`unified-delay`）、`keep-alive-idle` 与 SNI 嗅探，并将 **sing-box** 节点健康探测周期从 5 分钟提速 5 倍至 1 分钟（带 50ms 防抖阈值）；新增可选 **多路径 TCP (MPTCP)** 全栈开关（覆盖 Xray 服务端、Clash/Mihomo、sing-box 与 Linux 6.x sysctl），并在「系统」卡片直接展示 VPS 内核实时拥塞控制与低延迟调优状态。详见 [传输层与全端加速升级](docs/TRANSPORT-ACCELERATION-2.25.0.md)。
+当前面板版本：**v3.0.0**。面向 AI 时代的**现代控制台界面与交互全面重构**：采用统一的 **Linear / Vercel 极简高对比度设计系统**（修复旧版双套色彩割裂与暗黑模式对比度故障，实现 0ms 无闪烁深浅色切换）；桌面端升级为 **220px 左侧边栏 App Shell + 紧凑连接拓扑**（首屏直达核心节点表），移动端升级为**原生磨砂底部 5-Tab 导航栏**，Toast 通知迁至右上角不再遮挡按钮；新增首页**智能状态巡检条（Smart Triage）**、传输层 **4 套一键场景智能预设**（日常极速均衡 / 晚高峰抗限速 / 高审查强穿透 / 多线高可用，均受 90 秒自动回滚保护）与支持键盘导航和一键执行高频操作的 **可执行 `⌘K` 指令面板**。详见 [v3.0.0 现代控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。
+
+上一版（v2.25.0）：全面解放 **VLESS XHTTP** 的传输模式切换（`auto` / `packet-up` / `stream-up` / `stream-one`）、**XMUX 智能连接池**（`balanced` / `aggressive`，同步输出 XTLS `extra.xmux` 与 Mihomo `xhttp-opts.reuse-settings`）及 **100–1000B 抗 DPI 随机填充**；为桌面/手机 **Clash (Mihomo)** 订阅补齐并发建连（`tcp-concurrent`）、真实握手测速（`unified-delay`）、`keep-alive-idle` 与 SNI 嗅探，并将 **sing-box** 节点健康探测周期从 5 分钟提速 5 倍至 1 分钟（带 50ms 防抖阈值）；新增可选 **多路径 TCP (MPTCP)** 全栈开关，并在「系统」卡片直接展示 VPS 内核实时拥塞控制与低延迟调优状态。详见 [传输层与全端加速升级](docs/TRANSPORT-ACCELERATION-2.25.0.md)。
 
 上一版（v2.24.0）：VPS 内核补齐低延迟防缓冲膨胀参数（`tcp_slow_start_after_idle=0`、`tcp_notsent_lowat=16384`、`netdev_max_backlog=16384`、`somaxconn=8192`、256KB UDP 默认缓冲与 BBRv3 自动探测）；Hysteria 2 与链式 QUIC 内层全面开启 2:5 大流控窗口、PMTU 探测与可选 **Salamander UDP 混淆**；链式代理新增服务端多落地高可用（Xray `observatory` + `balancer`）；路由器 eBPF 性能模式（`dae`）启用独立 `landing` 策略组。详见 [网络速度与稳定性升级](docs/NETWORK-PERFORMANCE-2.24.0.md)。
 
@@ -6469,3 +6471,11 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 补齐桌面与手机端 **Clash (Mihomo)** 订阅此前缺失的 `tcp-concurrent`（并发建连）、`unified-delay`（真实握手延迟）、`keep-alive-idle: 15`、`global-client-fingerprint: chrome` 与 SNI 嗅探；将 **sing-box** 自动测速组 `urltest` 周期从 5 分钟收紧至 1 分钟并增加 50ms 容忍阈值，弱网故障切换快 5 倍且不抖动。
 
 新增可选 **多路径 TCP (MPTCP)** 全栈开关（默认关闭，Linux 6.x 服务端自动开启 `net.mptcp.enabled=1`，并同步写入 Xray `tcpMptcp`、Mihomo `mptcp` 与 sing-box `tcp_multi_path`），并在「系统」卡片实时回显 VPS 拥塞控制算法（BBR/BBRv3）与低延迟防膨胀生效状态。`state.json` 升至 v10，老版本自动无损迁移。详见 [v2.25.0 升级说明](docs/TRANSPORT-ACCELERATION-2.25.0.md)。
+
+### 8.165 v3.0.0：现代控制台界面与交互全面重构（2026-12-21）
+
+全面重构面板视觉体系与交互体验：废除旧版橄榄绿/米白覆盖层，统一为 **Linear / Vercel 极简高对比度设计系统 v4**（浅色 `#F7F8FA`/`#FFFFFF` 与深色 `#090B10`/`#11141D` 语义令牌，彻底消除深浅色切换闪烁与暗黑模式对比度故障）；同步翻新登录与初始化双栏页及图标。
+
+桌面端升级为 **220px 固定左侧边栏 App Shell + 52px 磨砂顶栏**，精简标题留白与连接场域拓扑高度，使节点表与核心指标在桌面首屏直接可见；移动端（`≤ 600px`）自动切换为适配安全区的**原生固定底部 5-Tab 导航栏**；Toast 提示条迁至右上角，不再遮挡底部按钮。
+
+交互层面引入三大核心升级：首页顶部新增零额外接口开销的**智能状态巡检条（Smart Triage）**，针对节点异常、证书临期/自签、2FA 未开启、多落地未启用故障转移及新版本给出直达建议；「服务器连接设置」新增 **4 套一键场景智能预设**（日常极速均衡 / 晚高峰抗限速 / 高审查强穿透 / 多线高可用），自动组合拥塞控制、Salamander 混淆、XHTTP XMUX/填充、MPTCP 与多落地策略并完整受 90 秒自动回滚保护，底层专家参数收敛进可折叠披露面板；`⌘K` 弹窗升级为**可执行指令面板**（支持 `↑↓`/`Enter`/`Esc` 键盘导航与直接触发测速、诊断、复制三格式订阅、切换主题、重载配置与 Reality 自动寻优）。详见 [v3.0.0 现代控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。

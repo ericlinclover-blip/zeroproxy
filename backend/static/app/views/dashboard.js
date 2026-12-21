@@ -21,6 +21,7 @@ import { renderClients } from "./clients.js";
 import { renderWireguard } from "./wireguard.js";
 import { loadUpdate, renderUpdate } from "./update.js";
 import { renderPanel } from "./panel.js";
+import { renderTriage } from "./triage.js";
 
 /* ---------------- 仪表盘 ---------------- */
 let loading = false;
@@ -122,6 +123,7 @@ export function renderDash(quiet) {
   if (visible("sec-audit")) renderAudit(S.dash.audit, S.dash.audit_facets, S.dash.audit_stats, S.dash.audit_more);
   renderKpis();
   renderDashboardBanner();
+  renderTriage();
   renderNetworkSummary();
   renderChangePanel();
   renderTaskHistory(S.dash.recent_jobs, S.dash.runtime);
@@ -235,7 +237,10 @@ export async function boot() {
 
 setDashRenderers(renderDash, loadDash);
 
-document.addEventListener("zp:proof-updated", renderNetworkSummary);
+document.addEventListener("zp:proof-updated", () => {
+  renderNetworkSummary();
+  renderTriage();
+});
 
 // Refresh a newly revealed workspace from the latest snapshot before interaction.
 document.addEventListener("zp:workspace-changed", () => renderDash(true));
