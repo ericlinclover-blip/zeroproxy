@@ -46,19 +46,22 @@ def test_floating_glass_dock_gliding_lens_and_bento_symmetry():
     main_js = (STATIC / "app" / "main.js").read_text(encoding="utf-8")
     dom_js = (LIB / "dom.js").read_text(encoding="utf-8")
 
-    # Floating centered glass capsule dock + gliding lens + prismatic theme sweep
+    # Floating centered glass capsule dock + gliding lens + WebGL2 liquid prism wave
     assert 'import "./lib/glass.js";' in main_js
     assert 'mountLens("#dash-nav"' in glass_js
     assert 'mountLens("#client-tabs"' in glass_js
-    assert "initSpecularTracking" in glass_js
+    assert "initSpecularAndTilt" in glass_js
     assert "initDropletSwitches" in glass_js
     assert "initLiquidRipples" in glass_js
     assert "initMetricRoll" in glass_js
     theme_js = (LIB / "theme.js").read_text(encoding="utf-8")
     assert "startViewTransition" in theme_js
-    assert "runPrismaticWave" in theme_js
-    assert "cubicBezierY" in theme_js
-    assert "zp-vt-expand" in field
+    assert "initWebGLWave" in theme_js
+    assert "#version 300 es" in theme_js
+    assert "easeSweep" in theme_js
+    assert "zp-vt-peel" in field
+    assert "zp-wave-band" in field
+    assert "@property --vt-p" in field
     assert "zp-aurora-drift" in field
     assert "zp-num-roll" in field
     assert "zp-ripple-out" in field

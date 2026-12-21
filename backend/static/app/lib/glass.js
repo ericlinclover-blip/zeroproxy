@@ -1,9 +1,9 @@
 /** Liquid Glass tactile physics engine (zero deps, strict CSP CSSOM only).
  *  1. Gliding refractive glass lens across pill tabs (#dash-nav & #client-tabs)
- *  2. Real-time cursor-tracking specular rim highlight (--gx / --gy) on glass surfaces
- *  3. Liquid droplet stretch animation on toggle switches
- *  4. Tactile liquid click ripple bursts on buttons & preset cards
- *  5. Optical blur-roll micro-animation when KPI metrics refresh
+ *  2. 3D weighted glass tilt + real-time cursor specular rim highlight (--gx / --gy / --rx3d / --ry3d)
+ *  3. Magnetic spring pull on floating glass droplets & primary pills
+ *  4. Liquid droplet stretch animation on toggle switches
+ *  5. Tactile liquid click ripple bursts & optical KPI metric roll
  *  Zero idle work: only runs during active pointer movement or transitions. */
 
 const REDUCED = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -49,7 +49,7 @@ function mountLens(containerSelector, itemSelector) {
     if (moved && animate && !REDUCED()) {
       lens.classList.add("traveling");
       clearTimeout(stretchTimer);
-      stretchTimer = setTimeout(() => lens.classList.remove("traveling"), 300);
+      stretchTimer = setTimeout(() => lens.classList.remove("traveling"), 340);
     }
     prevLeft = left;
   };
@@ -69,29 +69,74 @@ function mountLens(containerSelector, itemSelector) {
   setTimeout(() => sync(false), 120);
 }
 
-function initSpecularTracking() {
+function initSpecularAndTilt() {
   let raf = 0;
   let lastEvent = null;
   let activeSurface = null;
+  let activeMagnet = null;
 
-  const SELECTOR = ".kpi .k, .preset-card, .btn.primary, .triage-row";
+  const SURFACE_SEL = ".kpi .k, .preset-card, .triage-row";
+  const MAGNET_SEL = ".theme-btn, .field-search, .btn.primary";
+
+  const clearSurface = (el) => {
+    if (!el) return;
+    el.classList.remove("glass-lit");
+    el.style.removeProperty("--tilt-x");
+    el.style.removeProperty("--tilt-y");
+  };
+
+  const clearMagnet = (el) => {
+    if (!el) return;
+    el.classList.remove("glass-mag");
+    el.style.removeProperty("--mag-x");
+    el.style.removeProperty("--mag-y");
+  };
 
   const update = () => {
     raf = 0;
     const e = lastEvent;
     if (!e || REDUCED()) return;
-    const target = e.target instanceof Element ? e.target.closest(SELECTOR) : null;
-    if (activeSurface && activeSurface !== target) {
-      activeSurface.classList.remove("glass-lit");
+
+    const surface = e.target instanceof Element ? e.target.closest(SURFACE_SEL) : null;
+    if (activeSurface && activeSurface !== surface) {
+      clearSurface(activeSurface);
       activeSurface = null;
     }
-    if (!target) return;
-    const rect = target.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    target.style.setProperty("--gx", `${(e.clientX - rect.left).toFixed(1)}px`);
-    target.style.setProperty("--gy", `${(e.clientY - rect.top).toFixed(1)}px`);
-    target.classList.add("glass-lit");
-    activeSurface = target;
+    if (surface) {
+      const rect = surface.getBoundingClientRect();
+      if (rect.width && rect.height) {
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+        const nx = (px / rect.width - 0.5) * 2;
+        const ny = (py / rect.height - 0.5) * 2;
+        surface.style.setProperty("--gx", `${px.toFixed(1)}px`);
+        surface.style.setProperty("--gy", `${py.toFixed(1)}px`);
+        // Subtle weighted glass 3D tilt (max +/-2.8 deg) on KPI & Preset cards
+        if (surface.matches(".kpi .k, .preset-card")) {
+          surface.style.setProperty("--tilt-x", `${(-ny * 2.8).toFixed(2)}deg`);
+          surface.style.setProperty("--tilt-y", `${(nx * 2.8).toFixed(2)}deg`);
+        }
+        surface.classList.add("glass-lit");
+        activeSurface = surface;
+      }
+    }
+
+    const magnet = e.target instanceof Element ? e.target.closest(MAGNET_SEL) : null;
+    if (activeMagnet && activeMagnet !== magnet) {
+      clearMagnet(activeMagnet);
+      activeMagnet = null;
+    }
+    if (magnet) {
+      const rect = magnet.getBoundingClientRect();
+      if (rect.width && rect.height) {
+        const mx = ((e.clientX - (rect.left + rect.width / 2)) / (rect.width / 2)) * 4.5;
+        const my = ((e.clientY - (rect.top + rect.height / 2)) / (rect.height / 2)) * 3.5;
+        magnet.style.setProperty("--mag-x", `${mx.toFixed(1)}px`);
+        magnet.style.setProperty("--mag-y", `${my.toFixed(1)}px`);
+        magnet.classList.add("glass-mag");
+        activeMagnet = magnet;
+      }
+    }
   };
 
   document.addEventListener(
@@ -107,10 +152,10 @@ function initSpecularTracking() {
   document.addEventListener(
     "pointerleave",
     () => {
-      if (activeSurface) {
-        activeSurface.classList.remove("glass-lit");
-        activeSurface = null;
-      }
+      clearSurface(activeSurface);
+      clearMagnet(activeMagnet);
+      activeSurface = null;
+      activeMagnet = null;
     },
     { passive: true }
   );
@@ -147,7 +192,7 @@ function initLiquidRipples() {
     ripple.style.setProperty("--ry", `${(e.clientY - rect.top).toFixed(1)}px`);
     ripple.style.setProperty("--rs", `${Math.ceil(Math.max(rect.width, rect.height) * 1.4)}px`);
     target.appendChild(ripple);
-    setTimeout(() => ripple.remove(), 520);
+    setTimeout(() => ripple.remove(), 540);
   });
 }
 
@@ -172,7 +217,7 @@ function initMetricRoll() {
 function bootGlass() {
   mountLens("#dash-nav", "a[data-workspace]");
   mountLens("#client-tabs", "button.tab");
-  initSpecularTracking();
+  initSpecularAndTilt();
   initDropletSwitches();
   initLiquidRipples();
   initMetricRoll();
