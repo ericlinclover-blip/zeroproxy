@@ -476,7 +476,7 @@ def clean_ui_url(
 #: `updated_at` / `sessions` / `audit` / `devices` 之类的心跳字段**不**在内 ——
 #: 否则每 15 秒一次的心跳都会让所有设备以为配置变了, 无限重载。
 REV_FIELDS = (
-    "domain", "uuid", "ports", "reality", "xhttp", "nodes", "chain",
+    "domain", "uuid", "ports", "reality", "xhttp", "mptcp", "nodes", "chain",
     "trojan_password", "hysteria_password", "hysteria_hopping", "hysteria_ports",
     "hysteria_masquerade", "hysteria_obfs", "routing", "geodata",
 )

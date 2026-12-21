@@ -1284,6 +1284,10 @@ def _dash_fingerprint(state: dict) -> str:
         state.get("hysteria_hopping", False),
         bool((state.get("hysteria_obfs") or {}).get("enabled")),
         xray_config.chain_failover_mode(state),
+        bool(state.get("mptcp")),
+        str((state.get("xhttp") or {}).get("mode") or "auto"),
+        str((state.get("xhttp") or {}).get("xmux") or "off"),
+        bool((state.get("xhttp") or {}).get("padding")),
         geo_state,
         (state.get("cert") or {}).get("type", ""),
         totp.enabled(state),
@@ -1370,6 +1374,7 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
             "update_command": _install_command(base, "", _panel_tls_skip_verify(state, base)),
         },
         "xhttp": state.get("xhttp", {}),
+        "mptcp": bool(state.get("mptcp")),
         "ports": state.get("ports", {}),
         "traffic": traffic,
         "audit": audit["entries"],
@@ -1597,6 +1602,10 @@ class SettingsIn(BaseModel):
     hysteria_congestion: str | None = None
     hysteria_obfs_enabled: bool | None = None
     chain_failover: str | None = None
+    xhttp_mode: str | None = None
+    xhttp_xmux: str | None = None
+    xhttp_padding: bool | None = None
+    mptcp: bool | None = None
     ports: dict[str, int] | None = None
     # 客户端分流模板 (只影响订阅生成, 不动服务端配置)
     template: str | None = None
@@ -1639,7 +1648,21 @@ def update_settings(payload: SettingsIn, request: Request):
         obfs_changed = payload.hysteria_obfs_enabled is not None and bool(payload.hysteria_obfs_enabled) != obfs_cur
         failover_cur = xray_config.chain_failover_mode(state)
         failover_changed = payload.chain_failover is not None and payload.chain_failover != failover_cur
-        require_confirmation = payload.require_confirmation or congestion_changed or obfs_changed or failover_changed
+        x_cur = state.get("xhttp") or {}
+        xmode_changed = payload.xhttp_mode is not None and payload.xhttp_mode != str(x_cur.get("mode") or "auto")
+        xxmux_changed = payload.xhttp_xmux is not None and payload.xhttp_xmux != str(x_cur.get("xmux") or "off")
+        xpad_changed = payload.xhttp_padding is not None and bool(payload.xhttp_padding) != bool(x_cur.get("padding"))
+        mptcp_changed = payload.mptcp is not None and bool(payload.mptcp) != bool(state.get("mptcp"))
+        require_confirmation = (
+            payload.require_confirmation
+            or congestion_changed
+            or obfs_changed
+            or failover_changed
+            or xmode_changed
+            or xxmux_changed
+            or xpad_changed
+            or mptcp_changed
+        )
         if require_confirmation and not 30 <= payload.confirmation_timeout <= 300:
             return _err("确认时限应在 30–300 秒之间", 400)
         if congestion_changed:
@@ -1650,6 +1673,10 @@ def update_settings(payload: SettingsIn, request: Request):
                 return _err(error)
         if failover_changed and payload.chain_failover not in xray_config.CHAIN_FAILOVER_MODES:
             return _err("链式多落地高可用模式只能是 off / leastPing / leastLoad")
+        if xmode_changed and payload.xhttp_mode not in xray_config.XHTTP_MODES:
+            return _err("XHTTP 传输模式只能是 auto / packet-up / stream-up / stream-one")
+        if xxmux_changed and payload.xhttp_xmux not in xray_config.XHTTP_XMUX_PROFILES:
+            return _err("XHTTP XMUX 连接池档位只能是 off / balanced / aggressive")
         before = copy.deepcopy(state)
 
         if payload.reality_sni is not None:
@@ -1751,6 +1778,22 @@ def update_settings(payload: SettingsIn, request: Request):
         if failover_changed:
             state.setdefault("chain", {})["failover"] = payload.chain_failover
             changed.append(f"chain_failover={payload.chain_failover}")
+
+        if xmode_changed or xxmux_changed or xpad_changed:
+            xcfg = state.setdefault("xhttp", {"path": config.XHTTP_PATH, "mode": "auto", "host": "", "xmux": "off", "padding": False})
+            if xmode_changed:
+                xcfg["mode"] = payload.xhttp_mode
+                changed.append(f"xhttp_mode={payload.xhttp_mode}")
+            if xxmux_changed:
+                xcfg["xmux"] = payload.xhttp_xmux
+                changed.append(f"xhttp_xmux={payload.xhttp_xmux}")
+            if xpad_changed:
+                xcfg["padding"] = bool(payload.xhttp_padding)
+                changed.append(f"xhttp_padding={'on' if xcfg['padding'] else 'off'}")
+
+        if mptcp_changed:
+            state["mptcp"] = bool(payload.mptcp)
+            changed.append(f"mptcp={'on' if state['mptcp'] else 'off'}")
 
         if new_template and new_template != state.get("routing", {}).get("template"):
             state.setdefault("routing", {})["template"] = new_template
@@ -1872,7 +1915,7 @@ def update_settings(payload: SettingsIn, request: Request):
         callback = None
         if require_confirmation:
             identity = change_guard.begin(state, before, "settings",
-                ["ports", "reality", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing"],
+                ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing"],
                 payload.confirmation_timeout)
             def callback(steps, error):
                 change_guard.finish(identity, steps, error)

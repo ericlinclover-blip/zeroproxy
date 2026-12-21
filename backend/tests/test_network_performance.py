@@ -227,9 +227,13 @@ def test_dae_config_multi_group_landing_routing_with_chain_exits(client, configu
 def test_state_v8_to_v9_migration_and_kernel_tuning_scripts():
     v8 = {"version": 8, "configured": True, "domain": "p.example.com"}
     migrated = config.state_from(v8)
-    assert migrated["version"] == config.STATE_VERSION == 9
+    assert migrated["version"] == config.STATE_VERSION
+    assert config.STATE_VERSION >= 10
     assert migrated["hysteria_obfs"] == {"enabled": False, "password": ""}
     assert migrated["chain"]["failover"] == "off"
+    assert migrated["xhttp"]["xmux"] == "off"
+    assert migrated["xhttp"]["padding"] is False
+    assert migrated["mptcp"] is False
 
     for script_name in ("install.sh", "upgrade.sh"):
         path = REPO_ROOT / script_name
@@ -238,8 +242,105 @@ def test_state_v8_to_v9_migration_and_kernel_tuning_scripts():
         assert "tcp_notsent_lowat = 16384" in text
         assert "net.core.netdev_max_backlog = 16384" in text
         assert "net.core.somaxconn = 8192" in text
+        assert "net.mptcp.enabled=1" in text
         assert "bbr3" in text
         assert "HyNetworks/hysteria" in text
         assert "apernet/hysteria" not in text
         proc = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr
+
+
+def test_xhttp_mode_xmux_padding_guarded_settings_and_subscriptions(client, configured):
+    # Invalid XHTTP values rejected before mutating state
+    assert client.post("/api/settings", json={"xhttp_mode": "bogus"}).status_code == 400
+    assert client.post("/api/settings", json={"xhttp_xmux": "turbo"}).status_code == 400
+
+    res = client.post(
+        "/api/settings",
+        json={"xhttp_mode": "packet-up", "xhttp_xmux": "balanced", "xhttp_padding": True},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["pending_change"]["state"] == "awaiting_confirmation"
+    assert body["xhttp"]["mode"] == "packet-up"
+    assert body["xhttp"]["xmux"] == "balanced"
+    assert body["xhttp"]["padding"] is True
+
+    state = config.load_state()
+    # Xray server inbound reflects mode + xPaddingBytes
+    xcfg = xray_config.build_xray_config(state)
+    xin = next(i for i in xcfg["inbounds"] if i["tag"] == "vless-xhttp")
+    xs = xin["streamSettings"]["xhttpSettings"]
+    assert xs["mode"] == "packet-up"
+    assert xs["xPaddingBytes"] == "100-1000"
+
+    # vless:// share link carries standard XTLS extra JSON
+    uri = share_links.share_links(state)["vless-xhttp"]
+    qs = parse_qs(urlsplit(uri).query)
+    assert qs["mode"] == ["packet-up"]
+    extra = json.loads(qs["extra"][0])
+    assert extra["xPaddingBytes"] == "100-1000"
+    assert extra["xmux"]["maxConcurrency"] == "16-32"
+
+    # Clash/Mihomo carries x-padding-bytes + reuse-settings
+    clash = yaml.safe_load(share_links.clash_profile(state, base="https://proxy.example.com"))
+    xclash = next(p for p in clash["proxies"] if p.get("network") == "xhttp")
+    assert xclash["xhttp-opts"]["mode"] == "packet-up"
+    assert xclash["xhttp-opts"]["x-padding-bytes"] == "100-1000"
+    assert xclash["xhttp-opts"]["reuse-settings"]["max-concurrency"] == "16-32"
+
+    # Rollback restores defaults cleanly
+    rb = client.post(f"/api/changes/{body['pending_change']['id']}/rollback")
+    assert rb.status_code == 200
+    assert rb.json()["xhttp"]["mode"] == "auto"
+    assert rb.json()["xhttp"]["xmux"] == "off"
+    assert rb.json()["xhttp"]["padding"] is False
+
+
+def test_desktop_clash_and_singbox_acceleration_and_mptcp_toggle(client, configured):
+    state = config.load_state()
+    # Desktop/mobile Clash profile now includes concurrency, unified-delay, keep-alive, sniffer
+    clash = yaml.safe_load(share_links.clash_profile(state, router=False))
+    assert clash["tcp-concurrent"] is True
+    assert clash["unified-delay"] is True
+    assert clash["keep-alive-interval"] == 30
+    assert clash["keep-alive-idle"] == 15
+    assert clash["global-client-fingerprint"] == "chrome"
+    assert clash["sniffer"]["enable"] is True
+    assert all("mptcp" not in p for p in clash["proxies"])
+
+    # sing-box urltest uses 1m interval + 50ms tolerance
+    sb = json.loads(share_links.singbox_profile(state))
+    urltest = next(o for o in sb["outbounds"] if o["type"] == "urltest")
+    assert urltest["interval"] == "1m"
+    assert urltest["tolerance"] == 50
+    assert urltest["idle_timeout"] == "30m"
+
+    # Enable MPTCP via guarded setting
+    res = client.post("/api/settings", json={"mptcp": True})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["pending_change"]["state"] == "awaiting_confirmation"
+    assert body["mptcp"] is True
+
+    st_on = config.load_state()
+    xcfg = xray_config.build_xray_config(st_on)
+    reality_in = next(i for i in xcfg["inbounds"] if i["tag"] == "vless-reality")
+    assert reality_in["streamSettings"]["sockopt"]["tcpMptcp"] is True
+
+    clash_on = yaml.safe_load(share_links.clash_profile(st_on, router=False))
+    tcp_proxies = [p for p in clash_on["proxies"] if p["type"] != "hysteria2"]
+    hy_proxy = next(p for p in clash_on["proxies"] if p["type"] == "hysteria2")
+    assert all(p.get("mptcp") is True for p in tcp_proxies)
+    assert "mptcp" not in hy_proxy
+
+    sb_on = json.loads(share_links.singbox_profile(st_on))
+    sb_tcp = [o for o in sb_on["outbounds"] if o["type"] in ("vless", "trojan")]
+    sb_hy = next(o for o in sb_on["outbounds"] if o["type"] == "hysteria2")
+    assert all(o.get("tcp_multi_path") is True for o in sb_tcp)
+    assert "tcp_multi_path" not in sb_hy
+
+    # Rollback turns MPTCP back off
+    rb = client.post(f"/api/changes/{body['pending_change']['id']}/rollback")
+    assert rb.status_code == 200
+    assert rb.json()["mptcp"] is False

@@ -464,6 +464,34 @@
           </select>
           <p class="note mt-1" id="adv-chain-failover-note">当已启用 2 条以上链式落地并设置默认出口时，Xray 每 30 秒后台并发探测各落地健康状态，主落地故障自动切流、客户端无感知。</p>
         </div>
+        <div class="field">
+          <label for="adv-xhttp-mode">XHTTP 传输模式</label>
+          <select id="adv-xhttp-mode" data-draft-select aria-describedby="adv-xhttp-mode-note">
+            <option value="auto">自动协商 (auto，推荐)</option>
+            <option value="packet-up">分片上行 (packet-up，过 CDN/反代更稳)</option>
+            <option value="stream-up">流式上行 (stream-up，大流量低开销)</option>
+            <option value="stream-one">单流复用 (stream-one)</option>
+          </select>
+          <p class="note mt-1" id="adv-xhttp-mode-note">仅作用于 VLESS XHTTP Reality 节点，客户端刷新订阅后自动同步。</p>
+        </div>
+        <div class="field">
+          <label for="adv-xhttp-xmux">XHTTP XMUX 连接池与抗 DPI 填充</label>
+          <select id="adv-xhttp-xmux" data-draft-select aria-describedby="adv-xhttp-xmux-note">
+            <option value="off">关闭（兼容老客户端）</option>
+            <option value="balanced">均衡连接池 (balanced，网页/AI 提速)</option>
+            <option value="aggressive">高吞吐连接池 (aggressive，大并发)</option>
+          </select>
+          <label class="chk mt-2"><input type="checkbox" id="adv-xhttp-padding"> 开启 XHTTP 随机填充 (100–1000B 抗包长指纹)</label>
+          <p class="note mt-1" id="adv-xhttp-xmux-note">XMUX 复用底层 HTTP 连接并自动轮换寿命，同时减少握手延迟与单连接限速风险（Xray 25+ / Mihomo / v2rayN 支持）。</p>
+        </div>
+        <div class="field">
+          <label for="adv-mptcp">多路径 TCP (MPTCP)</label>
+          <select id="adv-mptcp" data-draft-select aria-describedby="adv-mptcp-note">
+            <option value="off">关闭（默认，单路径标准 TCP）</option>
+            <option value="on">开启 MPTCP（双宽带 / Wi-Fi+5G 并发与热备）</option>
+          </select>
+          <p class="note mt-1" id="adv-mptcp-note">要求服务端为 Linux 5.15+/6.x 内核；开启后自动写入 Xray 服务端、Clash/Mihomo 与 sing-box 客户端配置。</p>
+        </div>
       </div>
       <label class="mt-4">对外端口</label>
       <div class="adv-grid" id="port-grid"></div>

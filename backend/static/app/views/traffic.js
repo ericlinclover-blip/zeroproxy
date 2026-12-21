@@ -161,6 +161,22 @@ export function renderAdvanced(d) {
   if (chainFo && chainFo.dataset.draft !== "1") {
     chainFo.value = (d.chain && d.chain.failover) || "off";
   }
+  const xMode = $("#adv-xhttp-mode");
+  if (xMode && xMode.dataset.draft !== "1") {
+    xMode.value = (d.xhttp && d.xhttp.mode) || "auto";
+  }
+  const xXmux = $("#adv-xhttp-xmux");
+  if (xXmux && xXmux.dataset.draft !== "1") {
+    xXmux.value = (d.xhttp && d.xhttp.xmux) || "off";
+  }
+  const xPad = $("#adv-xhttp-padding");
+  if (xPad && xPad.dataset.draft !== "1") {
+    xPad.checked = Boolean(d.xhttp && d.xhttp.padding);
+  }
+  const mptcpEl = $("#adv-mptcp");
+  if (mptcpEl && mptcpEl.dataset.draft !== "1") {
+    mptcpEl.value = d.mptcp ? "on" : "off";
+  }
   // 端口这一格只在"节点集合变了"时重建 DOM: 每 20s 整块重画会把正在输入的数字
   // 连同光标一起冲掉 (草稿保护能救回值, 但没必要每次都重画)
   const portNodes = d.nodes.filter((n) => n.editable_port);
@@ -637,6 +653,26 @@ async function saveAdvanced() {
   if (chainFo && chainFo.value !== curFo) {
     payload.chain_failover = chainFo.value;
   }
+  const xMode = $("#adv-xhttp-mode");
+  const curXMode = (S.dash.xhttp && S.dash.xhttp.mode) || "auto";
+  if (xMode && xMode.value !== curXMode) {
+    payload.xhttp_mode = xMode.value;
+  }
+  const xXmux = $("#adv-xhttp-xmux");
+  const curXXmux = (S.dash.xhttp && S.dash.xhttp.xmux) || "off";
+  if (xXmux && xXmux.value !== curXXmux) {
+    payload.xhttp_xmux = xXmux.value;
+  }
+  const xPad = $("#adv-xhttp-padding");
+  const curXPad = Boolean(S.dash.xhttp && S.dash.xhttp.padding);
+  if (xPad && Boolean(xPad.checked) !== curXPad) {
+    payload.xhttp_padding = Boolean(xPad.checked);
+  }
+  const mptcpEl = $("#adv-mptcp");
+  const curMptcp = Boolean(S.dash.mptcp);
+  if (mptcpEl && (mptcpEl.value === "on") !== curMptcp) {
+    payload.mptcp = mptcpEl.value === "on";
+  }
   if (Object.keys(ports).length) payload.ports = ports;
   if (!Object.keys(payload).length) {
     toast("没有需要修改的内容");
@@ -652,7 +688,11 @@ async function saveAdvanced() {
       ${payload.hysteria_congestion ? `<p>Hysteria 2 拥塞控制将切换为「${esc(congestion.selectedOptions[0].textContent)}」。</p>` : ""}
       ${payload.hysteria_obfs_enabled !== undefined ? `<p>Hysteria 2 Salamander 混淆将${payload.hysteria_obfs_enabled ? "开启（客户端需刷新订阅）" : "关闭"}。</p>` : ""}
       ${payload.chain_failover ? `<p>链式多落地策略将切换为「${esc(chainFo.selectedOptions[0].textContent)}」。</p>` : ""}
-      <p>应用后请在 90 秒内测试并点击「保留变更」，超时自动回滚。${payload.ports || payload.hysteria_obfs_enabled !== undefined ? "客户端需要更新订阅才能使用新配置。" : ""}</p>`,
+      ${payload.xhttp_mode ? `<p>XHTTP 传输模式将切换为「${esc(xMode.selectedOptions[0].textContent)}」。</p>` : ""}
+      ${payload.xhttp_xmux ? `<p>XHTTP XMUX 连接池将切换为「${esc(xXmux.selectedOptions[0].textContent)}」。</p>` : ""}
+      ${payload.xhttp_padding !== undefined ? `<p>XHTTP 随机填充将${payload.xhttp_padding ? "开启 (100–1000B)" : "关闭"}。</p>` : ""}
+      ${payload.mptcp !== undefined ? `<p>多路径 TCP (MPTCP) 将${payload.mptcp ? "开启" : "关闭"}。</p>` : ""}
+      <p>应用后请在 90 秒内测试并点击「保留变更」，超时自动回滚。${payload.ports || payload.hysteria_obfs_enabled !== undefined || payload.xhttp_mode || payload.xhttp_xmux || payload.xhttp_padding !== undefined || payload.mptcp !== undefined ? "客户端需要更新订阅才能使用新配置。" : ""}</p>`,
     onOk: () => commitAdvanced(payload),
   });
 }
@@ -670,7 +710,7 @@ async function commitAdvanced(payload) {
       })
     );
     // 提交成功 → 解除草稿保护, 让服务器值 (含后端规范化, 如 SNI 转小写) 正常回灌
-    clearDraft("#adv-sni, #adv-masq, #adv-hy-congestion, #adv-hy-obfs, #adv-chain-failover, [data-port-node]");
+    clearDraft("#adv-sni, #adv-masq, #adv-hy-congestion, #adv-hy-obfs, #adv-chain-failover, #adv-xhttp-mode, #adv-xhttp-xmux, #adv-xhttp-padding, #adv-mptcp, [data-port-node]");
     const failed = steps.filter((s) => !s.ok);
     toast(failed.length ? `已应用, 但 ${failed.length} 步告警: ${failed[0].name}`
                         : "临时设置已应用，请在顶部倒计时内确认保留");
@@ -729,6 +769,7 @@ export function renderSystem(d) {
       ${d.wireguard ? `<div class="kv"><span class="k">WireGuard</span><span><span class="dot ${d.wireguard.enabled ? stateClass(sys.wireguard.state) : "other"}"></span> ${d.wireguard.enabled ? (STATE_TXT[sys.wireguard.state] || esc(sys.wireguard.state)) : "未启用"}</span></div>` : ""}
       <div class="kv"><span class="k">Nginx</span><span><span class="dot ${stateClass(sys.nginx.state)}"></span> ${STATE_TXT[sys.nginx.state] || esc(sys.nginx.state)}</span></div>
       <div class="kv"><span class="k">服务器</span><span>${esc(sys.server.os)} · ${esc(sys.server.arch)} · 在线 ${fmtUptime(sys.server.uptime_s)}</span></div>
+      ${sys.server.tcp_cc ? `<div class="kv"><span class="k">内核调优</span><span>${esc(sys.server.tcp_cc.toUpperCase())}${sys.server.tcp_slow_start_after_idle === false && Number(sys.server.tcp_notsent_lowat || 0) > 0 ? " · 低延迟防膨胀已生效" : ""}</span></div>` : ""}
       <div class="kv"><span class="k">端口跳跃</span><span>${d.hysteria_hopping ? "已启用 (" + d.hysteria_ports.join(" / ") + ")" : "未启用"}</span></div>
       <div class="kv"><span class="k">面板版本</span><span>v${esc(sys.server.panel_version)}</span></div>
     </div>

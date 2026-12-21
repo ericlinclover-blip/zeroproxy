@@ -864,6 +864,60 @@ def _hysteria_hop_span(state: dict) -> str:
 
 # ---------------------------------------------------------------- 单节点链接
 
+#: XHTTP XMUX 连接池预设 (Xray extra.xmux 与 Mihomo xhttp-opts.reuse-settings 共用语义)
+XHTTP_XMUX_PRESETS = {
+    "balanced": {
+        "xray": {
+            "maxConcurrency": "16-32",
+            "maxConnections": 0,
+            "cMaxReuseTimes": "64-128",
+            "hMaxRequestTimes": "600-900",
+            "hMaxReusableSecs": "1800-3000",
+            "hKeepAlivePeriod": 0,
+        },
+        "clash": {
+            "max-concurrency": "16-32",
+            "max-connections": 0,
+            "c-max-reuse-times": "64-128",
+            "h-max-request-times": "600-900",
+            "h-max-reusable-secs": "1800-3000",
+            "h-keep-alive-period": 0,
+        },
+    },
+    "aggressive": {
+        "xray": {
+            "maxConcurrency": "32-64",
+            "maxConnections": 0,
+            "cMaxReuseTimes": "128-256",
+            "hMaxRequestTimes": "800-1200",
+            "hMaxReusableSecs": "1800-3000",
+            "hKeepAlivePeriod": 0,
+        },
+        "clash": {
+            "max-concurrency": "32-64",
+            "max-connections": 0,
+            "c-max-reuse-times": "128-256",
+            "h-max-request-times": "800-1200",
+            "h-max-reusable-secs": "1800-3000",
+            "h-keep-alive-period": 0,
+        },
+    },
+}
+
+
+def _xhttp_extra_query(x: dict) -> str:
+    """按 XTLS 规范拼出 XHTTP 的 &extra=<url-encoded JSON> 参数 (仅开启 XMUX 或填充时输出)。"""
+    extra: dict = {}
+    if x.get("padding"):
+        extra["xPaddingBytes"] = "100-1000"
+    xmux_mode = str(x.get("xmux") or "off").strip()
+    if xmux_mode in XHTTP_XMUX_PRESETS:
+        extra["xmux"] = XHTTP_XMUX_PRESETS[xmux_mode]["xray"]
+    if not extra:
+        return ""
+    return "&extra=" + _q(json.dumps(extra, separators=(",", ":")))
+
+
 def share_links(state: dict) -> dict[str, str]:
     host = state["domain"]
     ports = state["ports"]
@@ -885,10 +939,12 @@ def share_links(state: dict) -> dict[str, str]:
         f"#{_q(_node_name('vless-reality'))}"
     )
 
+    xhttp_extra = _xhttp_extra_query(x)
     links["vless-xhttp"] = (
         f"vless://{uuid}@{host}:{ports['xhttp']}"
         f"?encryption=none&security=reality&type=xhttp"
         f"&path={_q(xhttp_path)}&host={_q(xhttp_host)}&mode={_q(x.get('mode') or 'auto')}"
+        f"{xhttp_extra}"
         f"&pbk={_pbk(r['public_key'])}&sid={r['short_id']}"
         f"&sni={_q(r['server_name'])}&fp=chrome"
         f"#{_q(_node_name('vless-xhttp'))}"
@@ -969,11 +1025,18 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
     r = state["reality"]
     x = state.get("xhttp") or {}
 
+    use_mptcp = bool(state.get("mptcp"))
+
+    def _with_mptcp(p: dict) -> dict:
+        if use_mptcp:
+            p["mptcp"] = True
+        return p
+
     entry = chain_entry_of(state, node_id)
     if entry is not None:
         # 链式中转节点: 客户端连本机 (Reality), 出网走落地端
         # 链式中转入站必须使用 flow: "" (无 Vision): 避免向代理出站二次 splice 导致握手冲突超时
-        return {
+        return _with_mptcp({
             "name": chain_node_name(entry),
             "type": "vless",
             "server": host,
@@ -991,9 +1054,9 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
                 "short-id": r["short_id"],
                 "support-x25519mlkem768": r.get("support_x25519mlkem768", True),
             },
-        }
+        })
     if node_id == "vless-reality":
-        return {
+        return _with_mptcp({
             "name": _node_name(node_id),
             "type": "vless",
             "server": host,
@@ -1013,11 +1076,21 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
                 # 老服务端可显式关闭，不能把产品版本号当作握手兼容性的证明。
                 "support-x25519mlkem768": r.get("support_x25519mlkem768", True),
             },
-        }
+        })
     if node_id == "vless-xhttp":
         if not CLASH_XHTTP:
             return None
-        return {
+        xhttp_opts: dict = {
+            "path": x.get("path") or XHTTP_PATH,
+            "host": (x.get("host") or "").strip() or r["server_name"],
+            "mode": x.get("mode") or "auto",
+        }
+        if x.get("padding"):
+            xhttp_opts["x-padding-bytes"] = "100-1000"
+        xmux_mode = str(x.get("xmux") or "off").strip()
+        if xmux_mode in XHTTP_XMUX_PRESETS:
+            xhttp_opts["reuse-settings"] = dict(XHTTP_XMUX_PRESETS[xmux_mode]["clash"])
+        return _with_mptcp({
             "name": _node_name(node_id),
             "type": "vless",
             "server": host,
@@ -1029,19 +1102,15 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
             "client-fingerprint": "chrome",
             "network": "xhttp",
             "packet-encoding": "xudp",
-            "xhttp-opts": {
-                "path": x.get("path") or XHTTP_PATH,
-                "host": (x.get("host") or "").strip() or r["server_name"],
-                "mode": x.get("mode") or "auto",
-            },
+            "xhttp-opts": xhttp_opts,
             "reality-opts": {
                 "public-key": _pbk(r["public_key"]),
                 "short-id": r["short_id"],
                 "support-x25519mlkem768": r.get("support_x25519mlkem768", True),
             },
-        }
+        })
     if node_id == "vless-ws":
-        return {
+        return _with_mptcp({
             "name": _node_name(node_id),
             "type": "vless",
             "server": host,
@@ -1055,9 +1124,9 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
             "network": "ws",
             "packet-encoding": "xudp",
             "ws-opts": {"path": WS_PATH, "headers": {"Host": host}},
-        }
+        })
     if node_id == "trojan":
-        return {
+        return _with_mptcp({
             "name": _node_name(node_id),
             "type": "trojan",
             "server": host,
@@ -1067,7 +1136,7 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
             "sni": host,
             "skip-cert-verify": _insecure(state),
             "client-fingerprint": "chrome",
-        }
+        })
     if node_id == "hysteria2":
         proxy = {
             "name": _node_name(node_id),
@@ -1403,7 +1472,9 @@ def clash_profile(
             "unified-delay": True,
             # 路由器没有进程匹配能力, 关掉省 CPU
             "find-process-mode": "off",
+            "global-client-fingerprint": "chrome",
             "keep-alive-interval": 30,
+            "keep-alive-idle": 15,
             # 本机控制口: 安装脚本用它做健康检查, 也留作以后"只重载不断连"的入口
             "external-controller": "127.0.0.1:9090",
             # store-selected 故意关掉: 面板才是开关的唯一出处, 路由器不需要记住
@@ -1439,6 +1510,22 @@ def clash_profile(
             "allow-lan": False,
             "mode": "rule",
             "log-level": "info",
+            # 桌面/手机端同步开启并发建连、统一真实握手测速与 SNI 嗅探 (此前仅路由器端启用)
+            "tcp-concurrent": True,
+            "unified-delay": True,
+            "global-client-fingerprint": "chrome",
+            "keep-alive-interval": 30,
+            "keep-alive-idle": 15,
+            "profile": {"store-selected": True, "store-fake-ip": True},
+            "sniffer": {
+                "enable": True,
+                "sniff": {
+                    "HTTP": {"ports": [80, "8080-8880"]},
+                    "TLS": {"ports": [443, 8443]},
+                    "QUIC": {"ports": [443, 8443]},
+                },
+                "skip-domain": ["Mijia Cloud", "+.push.apple.com"],
+            },
             "dns": {**router_dns(geo, False, tpl), "listen": "127.0.0.1:7874"},
             "geox-url": geox,
             "proxies": proxies,
@@ -1498,12 +1585,18 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
     r = state["reality"]
     x = state.get("xhttp") or {}
     tag = _node_name(node_id)
+    use_mptcp = bool(state.get("mptcp"))
+
+    def _with_mptcp(out: dict) -> dict:
+        if use_mptcp:
+            out["tcp_multi_path"] = True
+        return out
 
     entry = chain_entry_of(state, node_id)
     if entry is not None:
         # 链式中转节点: 客户端连本机, 落地在对方那一侧
         # 链式中转入站必须使用 flow: "" (无 Vision): 避免向代理出站二次 splice 导致握手冲突超时
-        return {
+        return _with_mptcp({
             "type": "vless",
             "tag": chain_node_name(entry),
             "server": host,
@@ -1521,9 +1614,9 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
                     "short_id": r["short_id"],
                 },
             },
-        }
+        })
     if node_id == "vless-reality":
-        return {
+        return _with_mptcp({
             "type": "vless",
             "tag": tag,
             "server": host,
@@ -1541,11 +1634,11 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
                     "short_id": r["short_id"],
                 },
             },
-        }
+        })
     if node_id == "vless-xhttp":
         if not SINGBOX_XHTTP:
             return None
-        return {
+        return _with_mptcp({
             "type": "vless",
             "tag": tag,
             "server": host,
@@ -1567,9 +1660,9 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
                     "short_id": r["short_id"],
                 },
             },
-        }
+        })
     if node_id == "vless-ws":
-        return {
+        return _with_mptcp({
             "type": "vless",
             "tag": tag,
             "server": host,
@@ -1583,9 +1676,9 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
                 "insecure": _insecure(state),
                 "utls": {"enabled": True, "fingerprint": "chrome"},
             },
-        }
+        })
     if node_id == "trojan":
-        return {
+        return _with_mptcp({
             "type": "trojan",
             "tag": tag,
             "server": host,
@@ -1597,7 +1690,7 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
                 "insecure": _insecure(state),
                 "utls": {"enabled": True, "fingerprint": "chrome"},
             },
-        }
+        })
     if node_id == "hysteria2":
         out = {
             "type": "hysteria2",
@@ -1655,7 +1748,10 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
                 "tag": G_AUTO,
                 "outbounds": tags,
                 "url": "http://www.gstatic.com/generate_204",
-                "interval": "5m",
+                # 1m 探活 + 50ms 容忍阈值: 相比原先 5m 故障切换快 5 倍, 同时避免微抖动频繁切节点
+                "interval": "1m",
+                "tolerance": 50,
+                "idle_timeout": "30m",
             }
         )
     # 同 Clash: 没有节点时 `♻️ 自动选择` 不存在, 选择组里不能引用它 (sing-box 会拒绝启动)

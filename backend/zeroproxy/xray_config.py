@@ -29,7 +29,12 @@ def _sniffing() -> dict:
     return {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": False}
 
 
-def _inbound_sockopt() -> dict:
+XHTTP_MODES = ("auto", "packet-up", "stream-up", "stream-one")
+XHTTP_XMUX_PROFILES = ("off", "balanced", "aggressive")
+XHTTP_PADDING_RANGE = "100-1000"
+
+
+def _inbound_sockopt(state: dict | None = None) -> dict:
     """公网入站 TCP 调优。
 
     注意: 绝不开启 tcpFastOpen！
@@ -37,17 +42,24 @@ def _inbound_sockopt() -> dict:
     极易出现丢包、阻断或超时，导致客户端连接超时卡死；入站 listener 必须禁用 TFO。
     - `tcpNoDelay`: 关掉 Nagle, 小包立刻发。
     - `tcpKeepAliveInterval`: 长连接定期探活。
+    - `tcpMptcp`: 显式开启多路径 TCP 时透传给 Linux 6.x 内核。
     """
-    return {"tcpNoDelay": True, "tcpKeepAliveInterval": 15}
+    opt: dict = {"tcpNoDelay": True, "tcpKeepAliveInterval": 15}
+    if state and state.get("mptcp"):
+        opt["tcpMptcp"] = True
+    return opt
 
 
-def _outbound_sockopt() -> dict:
+def _outbound_sockopt(state: dict | None = None) -> dict:
     """跨 VPS 出站 TCP 调优 (如中转端至落地端)。
 
     在受控 Linux 数据中心机房之间保持 tcpFastOpen (服务端已开启 net.ipv4.tcp_fastopen = 3),
     省去跨洋连接握手的 1 个 RTT。
     """
-    return {"tcpFastOpen": True, "tcpNoDelay": True, "tcpKeepAliveInterval": 15}
+    opt: dict = {"tcpFastOpen": True, "tcpNoDelay": True, "tcpKeepAliveInterval": 15}
+    if state and state.get("mptcp"):
+        opt["tcpMptcp"] = True
+    return opt
 
 
 def _reality_settings(state: dict) -> dict:
@@ -80,7 +92,7 @@ def _reality_inbound(state: dict) -> dict:
         "streamSettings": {
             "network": "tcp",
             "security": "reality",
-            "sockopt": _inbound_sockopt(),
+            "sockopt": _inbound_sockopt(state),
             "tcpSettings": {"header": {"type": "none"}},
             "realitySettings": _reality_settings(state),
         },
@@ -97,6 +109,16 @@ def _xhttp_inbound(state: dict) -> dict:
     r = state["reality"]
     x = state.get("xhttp", {})
     host = (x.get("host") or "").strip() or r["server_name"]
+    mode = str(x.get("mode") or "auto").strip()
+    if mode not in XHTTP_MODES:
+        mode = "auto"
+    xhttp_settings: dict = {
+        "host": host,
+        "path": x.get("path") or XHTTP_PATH,
+        "mode": mode,
+    }
+    if x.get("padding"):
+        xhttp_settings["xPaddingBytes"] = XHTTP_PADDING_RANGE
     return {
         "tag": "vless-xhttp",
         "listen": "0.0.0.0",
@@ -109,12 +131,8 @@ def _xhttp_inbound(state: dict) -> dict:
         "streamSettings": {
             "network": "xhttp",
             "security": "reality",
-            "sockopt": _inbound_sockopt(),
-            "xhttpSettings": {
-                "host": host,
-                "path": x.get("path") or XHTTP_PATH,
-                "mode": x.get("mode") or "auto",
-            },
+            "sockopt": _inbound_sockopt(state),
+            "xhttpSettings": xhttp_settings,
             "realitySettings": _reality_settings(state),
         },
         "sniffing": _sniffing(),
@@ -134,7 +152,7 @@ def _ws_inbound(state: dict) -> dict:
         "streamSettings": {
             "network": "websocket",
             "security": "none",  # TLS 由 nginx (443 + Let's Encrypt) 终结
-            "sockopt": _inbound_sockopt(),
+            "sockopt": _inbound_sockopt(state),
             "wsSettings": {"path": WS_PATH},
         },
         "sniffing": _sniffing(),
@@ -156,7 +174,7 @@ def _trojan_inbound(state: dict) -> dict:
         "streamSettings": {
             "network": "tcp",
             "security": "tls",
-            "sockopt": _inbound_sockopt(),
+            "sockopt": _inbound_sockopt(state),
             "tlsSettings": {
                 "serverName": state["domain"] if _is_domain(state["domain"]) else "",
                 # Xray 25+ 的 TLSCertConfig 里 `certificate`/`key` 已改为 []string
@@ -303,7 +321,7 @@ def _chain_entry_inbound(state: dict, entry: dict) -> dict:
     }
 
 
-def chain_entry_outbound(entry: dict) -> dict:
+def chain_entry_outbound(entry: dict, state: dict | None = None) -> dict:
     """中转端出站: 连落地端。
 
     内层传输由落地端的配对码决定 (入口端按条选):
@@ -322,7 +340,7 @@ def chain_entry_outbound(entry: dict) -> dict:
                     {"address": "127.0.0.1", "port": int(entry.get("hy_socks_port") or 0)}
                 ]
             },
-            "streamSettings": {"network": "tcp", "sockopt": _outbound_sockopt()},
+            "streamSettings": {"network": "tcp", "sockopt": _outbound_sockopt(state)},
         }
     return {
         "tag": f"chain-out-{entry['id']}",
@@ -346,7 +364,7 @@ def chain_entry_outbound(entry: dict) -> dict:
             "network": "tcp",
             "security": "reality",
             # 内层这一跳是受控数据中心直连: TFO 省掉新连接的一个 RTT (跨洋约 170ms)
-            "sockopt": _outbound_sockopt(),
+            "sockopt": _outbound_sockopt(state),
             "tcpSettings": {"header": {"type": "none"}},
             "realitySettings": {
                 "serverName": entry["sni"],
@@ -457,7 +475,7 @@ def build_xray_config(state: dict) -> dict:
         cfg["inbounds"].append(_chain_exit_inbound(state))
     for entry in entries:
         cfg["inbounds"].append(_chain_entry_inbound(state, entry))
-        cfg["outbounds"].append(chain_entry_outbound(entry))
+        cfg["outbounds"].append(chain_entry_outbound(entry, state))
 
     # API 入站始终存在: 面板靠它读流量, 但如果没有启用的 xray 节点则没必要开
     if cfg["inbounds"]:

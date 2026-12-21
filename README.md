@@ -1,6 +1,8 @@
 # ZeroProxy
 
-当前面板版本：**v2.24.0**。面向网络速度与稳定性进行全栈升级：VPS 内核补齐低延迟防缓冲膨胀参数（`tcp_slow_start_after_idle=0`、`tcp_notsent_lowat=16384`、`netdev_max_backlog=16384`、`somaxconn=8192`、256KB UDP 默认缓冲与 BBRv3 自动探测，随 `install.sh` / `upgrade.sh` 自动落地）；Hysteria 2 与链式 QUIC 内层全面开启 2:5 大流控窗口、PMTU 探测与可选 **Salamander UDP 混淆**（三格式订阅同步下发，90 秒安全确认回滚）；链式代理新增服务端多落地高可用（Xray `observatory` + `balancer` 支持 `leastPing` / `leastLoad` 自动故障切换）；路由器 eBPF 性能模式（`dae`）在接入链式落地节点时自动启用独立 `landing` 策略组，同时兼得线速性能与 AI/流媒体精细分流。详见 [网络速度与稳定性升级](docs/NETWORK-PERFORMANCE-2.24.0.md)。
+当前面板版本：**v2.25.0**。面向客户端传输层与端到端建联速度进一步跃升：全面解放 **VLESS XHTTP** 的传输模式切换（`auto` / `packet-up` / `stream-up` / `stream-one`）、**XMUX 智能连接池**（`balanced` / `aggressive`，同步输出 XTLS `extra.xmux` 与 Mihomo `xhttp-opts.reuse-settings`）及 **100–1000B 抗 DPI 随机填充**；为桌面/手机 **Clash (Mihomo)** 订阅补齐并发建连（`tcp-concurrent`）、真实握手测速（`unified-delay`）、`keep-alive-idle` 与 SNI 嗅探，并将 **sing-box** 节点健康探测周期从 5 分钟提速 5 倍至 1 分钟（带 50ms 防抖阈值）；新增可选 **多路径 TCP (MPTCP)** 全栈开关（覆盖 Xray 服务端、Clash/Mihomo、sing-box 与 Linux 6.x sysctl），并在「系统」卡片直接展示 VPS 内核实时拥塞控制与低延迟调优状态。详见 [传输层与全端加速升级](docs/TRANSPORT-ACCELERATION-2.25.0.md)。
+
+上一版（v2.24.0）：VPS 内核补齐低延迟防缓冲膨胀参数（`tcp_slow_start_after_idle=0`、`tcp_notsent_lowat=16384`、`netdev_max_backlog=16384`、`somaxconn=8192`、256KB UDP 默认缓冲与 BBRv3 自动探测）；Hysteria 2 与链式 QUIC 内层全面开启 2:5 大流控窗口、PMTU 探测与可选 **Salamander UDP 混淆**；链式代理新增服务端多落地高可用（Xray `observatory` + `balancer`）；路由器 eBPF 性能模式（`dae`）启用独立 `landing` 策略组。详见 [网络速度与稳定性升级](docs/NETWORK-PERFORMANCE-2.24.0.md)。
 
 上一版（v2.23.0）：新增管理员 RFC 6238 **TOTP 两步验证（2FA）与 8 组一次性恢复码**（支持服务器终端 `z totp-reset` 紧急恢复）、**在线登录会话可视化与单会话精确踢出**、**主订阅令牌一键轮换**（不中断已接入路由器），并升级 `install.sh` 首次安装 Xray / Hysteria 2 的**官方 GitHub Release API SHA-256 自动校验**与 `HyNetworks/hysteria` 仓库迁移（支持 `ZP_DIRECT=1` 优先直连）。
 
@@ -148,7 +150,7 @@ zeroproxy/
 │   │       └── style/             # tokens.css → base.css → components.css
 │   └── zeroproxy/
 │       ├── main.py                # FastAPI 入口 + 安全响应头中间件
-│       ├── config.py              # 状态模型 (state.json v9) / 文件锁 / 引导令牌 / 审计日志 / 备份还原
+│       ├── config.py              # 状态模型 (state.json v10) / 文件锁 / 引导令牌 / 审计日志 / 备份还原
 │       ├── totp.py                # RFC 6238 TOTP 两步验证 / 一次性恢复码 / 防重放 / 二维码
 │       ├── security_routes.py     # 安全子路由: TOTP 生命周期 / 在线会话管理 / 主订阅令牌轮换
 │       ├── crypto.py              # VLESS UUID 派生 / Reality X25519 密钥对 / PBKDF2
@@ -6459,3 +6461,11 @@ systemd 在面板启动前为 Certbot 创建工作与日志目录。新安装在
 Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口（25MB/64MB）与 PMTU 探测（链式 QUIC 客户端同步开启 `fastOpen: true` 与 15s keepalive）；高级设置新增受 90 秒确认回滚保护的 **Salamander UDP 混淆**开关，自动生成独立混淆密钥并同步输出到 `hysteria2://`、Clash/Mihomo、sing-box 三格式订阅。
 
 链式代理新增服务端多落地高可用开关（`off` / `leastPing` / `leastLoad`）：当启用 2 条以上落地且设有默认出口时，Xray 启用顶层 `observatory`（30s 并发健康探测）与 `routing.balancers`，主落地故障自动切流、客户端无感。路由器 eBPF 性能模式（`dae`）在接入链式落地节点时自动启用独立 `landing` 策略组，AI、流媒体与落地自定义规则不再降级到统一组。`state.json` 升至 v9，老版本自动无损迁移。详见 [v2.24.0 升级说明](docs/NETWORK-PERFORMANCE-2.24.0.md)。
+
+### 8.164 v2.25.0：XHTTP XMUX 连接池、全端订阅加速与多路径 TCP (MPTCP)（2026-12-21）
+
+释放 XHTTP 传输层全部潜力：高级设置新增受 90 秒确认回滚保护的 **XHTTP 传输模式**（`auto` / `packet-up` / `stream-up` / `stream-one`）、**XMUX 智能连接池**（`off` / `balanced` / `aggressive`）与 **100–1000B 抗 DPI 随机填充**，同步输出至 Xray 服务端配置、XTLS 标准 `vless://` `&extra=` 分享链接及 Clash/Mihomo `xhttp-opts.reuse-settings`。
+
+补齐桌面与手机端 **Clash (Mihomo)** 订阅此前缺失的 `tcp-concurrent`（并发建连）、`unified-delay`（真实握手延迟）、`keep-alive-idle: 15`、`global-client-fingerprint: chrome` 与 SNI 嗅探；将 **sing-box** 自动测速组 `urltest` 周期从 5 分钟收紧至 1 分钟并增加 50ms 容忍阈值，弱网故障切换快 5 倍且不抖动。
+
+新增可选 **多路径 TCP (MPTCP)** 全栈开关（默认关闭，Linux 6.x 服务端自动开启 `net.mptcp.enabled=1`，并同步写入 Xray `tcpMptcp`、Mihomo `mptcp` 与 sing-box `tcp_multi_path`），并在「系统」卡片实时回显 VPS 拥塞控制算法（BBR/BBRv3）与低延迟防膨胀生效状态。`state.json` 升至 v10，老版本自动无损迁移。详见 [v2.25.0 升级说明](docs/TRANSPORT-ACCELERATION-2.25.0.md)。

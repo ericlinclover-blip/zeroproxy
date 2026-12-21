@@ -611,6 +611,9 @@ fs.file-max = 1000000
 vm.swappiness = 10
 SYSCTL
   sysctl --system >/dev/null 2>&1 || true
+  if [ -w /proc/sys/net/mptcp/enabled ]; then
+    sysctl -w net.mptcp.enabled=1 >/dev/null 2>&1 || true
+  fi
 fi
 # 证书续期钩子 (P2-1): 老部署升级后也要有 —— 自动续期成功但 nginx / Xray 继续用旧证书
 # 是"证书突然过期"的根因。内容与 install.sh / services.install_cert 保持一致。

@@ -526,6 +526,9 @@ fs.file-max = 1000000
 vm.swappiness = 10
 SYSCTL
 sysctl --system >/dev/null 2>&1 || true
+if [ -w /proc/sys/net/mptcp/enabled ]; then
+  sysctl -w net.mptcp.enabled=1 >/dev/null 2>&1 || true
+fi
 ZP_CC_ACTIVE="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"
 if [ "$ZP_CC_ACTIVE" = "bbr" ] || [ "$ZP_CC_ACTIVE" = "bbr3" ]; then
   ok "拥塞控制已启用 (${ZP_CC_ACTIVE}, tcp_slow_start_after_idle=0, tcp_notsent_lowat=16384)"
