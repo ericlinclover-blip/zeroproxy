@@ -3921,6 +3921,62 @@ def test_renew_endpoint_reapplies_configs_when_cert_changes(client, home, config
     assert config.load_state()["cert"]["type"] == "letsencrypt"
 
 
+def test_renew_letsencrypt_refreshes_not_after_and_forces_renewal(configured, home, monkeypatch):
+    """LE 续期后 state.not_after 必须回读磁盘, 且 certbot 必须 --force-renewal。"""
+    import time
+
+    from zeroproxy import services
+
+    state = config.load_state()
+    cert_file = home / "letsencrypt" / "fullchain.pem"
+    key_file = home / "letsencrypt" / "privkey.pem"
+    cert_file.parent.mkdir(parents=True, exist_ok=True)
+    assert services.generate_self_signed(DOMAIN, str(cert_file), str(key_file))[0]
+    state["cert"] = {
+        "type": "letsencrypt", "issuer": "Let's Encrypt",
+        "cert_file": str(cert_file), "key_file": str(key_file),
+        "not_after": int(time.time()) + 5 * 86400,  # 旧值: 5 天
+    }
+    monkeypatch.setattr(services, "is_prod", lambda: True)
+    monkeypatch.setattr(services, "renew_hook_dir", lambda: str(home / "renew-hooks"))
+    monkeypatch.setattr(services.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(services, "reload_service", lambda name, timeout=60: (True, "已重载"))
+    monkeypatch.setattr(services, "restart_service", lambda name, timeout=90: (True, "已重启"))
+    calls = []
+
+    def fake_run(cmd, timeout=120, env=None):
+        calls.append(list(cmd))
+        return True, ""
+
+    monkeypatch.setattr(services, "run", fake_run)
+    ok, detail = services.renew_cert(state)
+    assert ok, detail
+    certbot = [c for c in calls if c and c[0] == "certbot"][0]
+    assert "--force-renewal" in certbot and "--cert-name" in certbot
+    # generate_self_signed 的 not_after 是 now+3650 天, 必须已回读覆盖旧的 5 天
+    assert state["cert"]["not_after"] > int(time.time()) + 300 * 86400
+
+
+def test_cert_view_reads_disk_not_after_for_letsencrypt(configured, home):
+    """certbot.timer 自动续期只写磁盘时, 仪表盘也不能显示 state 里的旧到期日。"""
+    import time
+
+    from zeroproxy import routes, services
+
+    state = config.load_state()
+    cert_file = home / "letsencrypt" / "fullchain.pem"
+    key_file = home / "letsencrypt" / "privkey.pem"
+    cert_file.parent.mkdir(parents=True, exist_ok=True)
+    assert services.generate_self_signed(DOMAIN, str(cert_file), str(key_file))[0]
+    state["cert"] = {
+        "type": "letsencrypt", "issuer": "Let's Encrypt",
+        "cert_file": str(cert_file), "key_file": str(key_file),
+        "not_after": int(time.time()) + 2 * 86400,
+    }
+    view = routes._cert_view(state)
+    assert view["days_left"] > 300
+
+
 # ---------------------------------------------------------------- 操作记录 (审计日志)
 
 def test_audit_ids_are_monotonic_and_repeats_coalesce(home):

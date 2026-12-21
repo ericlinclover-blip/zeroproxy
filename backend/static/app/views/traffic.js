@@ -948,7 +948,7 @@ export function renderSystem(d) {
   const renewBtn = $("#btn-renew");
   if (renewBtn) renewBtn.onclick = async () => {
     const label = renewBtn.textContent;
-    renewBtn.disabled = true; renewBtn.textContent = "处理中…";
+    renewBtn.disabled = true; renewBtn.textContent = "续期中…（约 1 分钟）";
     try {
       const r = await api("/api/renew", { method: "POST" });
       const failed = (await awaitJob(r)).filter((s) => !s.ok);

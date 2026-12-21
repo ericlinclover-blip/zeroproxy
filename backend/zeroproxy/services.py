@@ -571,12 +571,23 @@ def renew_cert(state: dict) -> tuple[bool, str]:
         # 手动续期也要把服务带上: certbot 只改了磁盘文件, nginx 与 Xray 的 Trojan
         # 入站不 reload/restart 就继续用旧证书 (P2-1)。
         hook_ok, hook_path, hook_detail = ensure_renew_hook()
-        cmd = ["certbot", "renew", "--non-interactive", "--quiet"]
+        # 必须 --force-renewal: 裸 `certbot renew` 只续剩余 <30 天的证书,
+        # 用户点「续期」时若实际剩余 >30 天, certbot 静默退出 0、什么都不做,
+        # 面板却报「已续期」—— 表现为点了没反应。--cert-name 只续本域名的证书,
+        # 避免误续机器上其它站点。
+        cmd = ["certbot", "renew", "--non-interactive", "--quiet", "--force-renewal"]
+        domain = (state.get("domain") or "").strip()
+        if is_domain(domain):
+            cmd += ["--cert-name", domain]
         if hook_ok:
             cmd += ["--deploy-hook", hook_path]
         ok, out = run(cmd, timeout=300)
         if not ok:
             return False, f"续期失败: {out[:200]}"
+        # 关键: certbot 只改磁盘文件, state["cert"]["not_after"] 若不回读,
+        # 仪表盘永远显示旧到期日 —— 续期成功了也像没续过 (certbot.timer
+        # 自动续期同理, 故 _cert_view 也直接读盘, 见 routes.py)。
+        refresh_cert_expiry(state)
         nginx_ok, nginx_detail = reload_service("nginx")
         xray_ok, xray_detail = restart_service("xray")
         parts = [
@@ -592,6 +603,24 @@ def renew_cert(state: dict) -> tuple[bool, str]:
     if cert_state.get("type") == "letsencrypt":
         return True, detail
     return False, detail or "Let's Encrypt 申请失败 (域名未解析? 80 端口未开放?)"
+
+
+def refresh_cert_expiry(state: dict) -> bool:
+    """从磁盘上的证书文件回读 not_after 到 state["cert"]。
+
+    certbot 续期 (手动或 certbot.timer) 只写磁盘、不写 state; 不回读的话
+    面板「剩余有效期」会永远停在旧值。返回是否更新了。
+    """
+    cert = state.get("cert") or {}
+    cert_file = cert.get("cert_file") or ""
+    if not cert_file or not os.path.isfile(cert_file):
+        return False
+    not_after = _cert_not_after(cert_file)
+    if not_after and not_after != int(cert.get("not_after") or 0):
+        cert["not_after"] = not_after
+        state["cert"] = cert
+        return True
+    return False
 
 
 def _cert_not_after(cert_file: str) -> int:

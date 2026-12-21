@@ -1102,8 +1102,16 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
 
 def _cert_view(state: dict) -> dict:
     cert = state["cert"]
-    days_left = max(0, int((cert["not_after"] - time.time()) // 86400)) if cert["not_after"] else 0
-    return {**cert, "days_left": days_left}
+    # 磁盘是权威来源: certbot.timer 自动续期只写磁盘、不写 state["cert"]["not_after"],
+    # 若只信 state, 续期后仪表盘仍显示旧到期日, 用户会以为续期没生效。
+    not_after = cert.get("not_after") or 0
+    cert_file = cert.get("cert_file") or ""
+    if cert.get("type") == "letsencrypt" and cert_file and os.path.isfile(cert_file):
+        disk_not_after = services._cert_not_after(cert_file)
+        if disk_not_after:
+            not_after = disk_not_after
+    days_left = max(0, int((not_after - time.time()) // 86400)) if not_after else 0
+    return {**cert, "not_after": not_after, "days_left": days_left}
 
 
 def _post_setup_redirect(state: dict, request: Request) -> dict:

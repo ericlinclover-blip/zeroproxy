@@ -6,7 +6,9 @@
 export async function api(path, opts = {}) {
   if (opts.method && opts.method.toUpperCase() !== "GET" && path !== "/api/routing/preview") S.dashEpoch += 1;
   const longWrite = opts.method && opts.method !== "GET" && /^\/api\/(wireguard|renew|repair)/.test(path);
-  const { timeoutMs = longWrite ? 240000 : 30000, signal, ...options } = opts;
+  // /api/renew 是同步的: certbot 300s + nginx/xray 重启最坏 450s, 240s 会在
+  // 后端还没跑完时先 abort, 按钮复位但证书其实在续 —— 表现为「点了没反应」。
+  const { timeoutMs = path === "/api/renew" ? 600000 : longWrite ? 240000 : 30000, signal, ...options } = opts;
   if (path === "/api/settings" && typeof options.body === "string" && S.dash?.configuration_revision) {
     const payload = JSON.parse(options.body);
     options.body = JSON.stringify({ expected_revision: S.dash.configuration_revision, expected_settings_revision: S.dash.settings_revision, ...payload });
