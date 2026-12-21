@@ -45,7 +45,7 @@ sha256_file() {
 list_files() {
   printf '%s\n' install.sh upgrade.sh uninstall.sh dev.sh backend/requirements.txt
   find systemd -maxdepth 1 -type f -name '*.service' 2>/dev/null || true
-  find backend/zeroproxy -maxdepth 1 -type f -name '*.py' 2>/dev/null || true
+  find backend/zeroproxy -type f -name '*.py' ! -path '*/__pycache__/*' 2>/dev/null || true
   find backend/static -type f 2>/dev/null || true
   find backend/zeroproxy/client -type f 2>/dev/null || true
 }

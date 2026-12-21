@@ -1,0 +1,46 @@
+"""ZeroProxy API 路由包。
+
+拆分自原 routes.py (5926 行): common (共享 helper) + panel / chain_routes /
+wireguard / clients 四个领域模块。`from zeroproxy import routes` 仍可用:
+本包把各模块的公开/私有名字全部再导出, 兼容 routes._APPLY_JOBS、
+routes.rollback_network_change 等既有引用。
+"""
+from . import common  # noqa: F401
+from .common import *  # noqa: F401,F403
+
+_common_all = dir(common)  # noqa: F401
+# 必须用 importlib: `from .common import *` 已把包属性 wireguard 设为
+# zeroproxy.wireguard 领域模块, `from . import wireguard` 会命中它而不再
+# 加载 routes.wireguard 子模块 (其 9 条路由就此不注册)。
+import importlib as _importlib
+
+_chain_routes = _importlib.import_module(".chain_routes", __package__)
+_clients = _importlib.import_module(".clients", __package__)
+_panel = _importlib.import_module(".panel", __package__)
+_wireguard = _importlib.import_module(".wireguard", __package__)
+
+# 收集各子模块顶层名字, 供 routes.<name> 兼容访问
+import sys as _sys
+
+for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith('__')] + [n for n in dir(_chain_routes) if not n.startswith('__')] + [n for n in dir(_wireguard) if not n.startswith('__')] + [n for n in dir(_clients) if not n.startswith('__')]:
+    for _src in (_panel, _chain_routes, _wireguard, _clients, common):
+        if hasattr(_src, _name):
+            globals()[_name] = getattr(_src, _name)
+            break
+del _name, _src
+
+# monkeypatch.setattr(routes, 'X', v) 必须同步到子模块命名空间:
+# 函数按 __globals__ (子模块 __dict__) 查名字, 只改包层会补丁落空。
+# 把包换成会向各子模块广播 __setattr__ 的模块子类。
+class _RoutesPropagatingModule(_sys.modules[__name__].__class__):
+    _subs = (_panel, _chain_routes, _wireguard, _clients, common)
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        for _sub in self._subs:
+            if hasattr(_sub, name):
+                _sub.__dict__[name] = value
+
+
+_sys.modules[__name__].__class__ = _RoutesPropagatingModule
+del _sys

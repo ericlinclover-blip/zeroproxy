@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v3.6.0**。**官方级 Liquid Glass WebGL2 DOM 折射畸变光波 + 顶栏操作区交互层级重构**：完整移植 `liquidglass.onemorethink.dev` 官方同源 **WebGL2 Distortion Waves (`sweepPage`)** 引擎（零外部构建/React 依赖，严格兼容零 `unsafe-inline` CSP）——切换昼夜主题时实时捕捉双主题真实页面纹理，通过 WebGL2 光学透镜着色器实现**真实 DOM 弯曲吸入、三通道棱镜色散、OKLab 光谱波前与星点粒子微光**，彻底消除旧版视口缩放露边问题；同步全面重构顶部操作区布局与交互层级，将原先平铺无层次的一体胶囊拆分为**「快捷指令 `⌘K`」→「蓝色主按钮 · 节点测速」→「次级磨砂图标组 · 诊断 / 应用配置 / 更新」→「物理隔离危险操作 · 退出」**，误触率清零且桌面/移动端一目了然。
+当前面板版本：**v3.7.0**。**官方级 Liquid Glass WebGL2 DOM 折射畸变光波 + 顶栏操作区交互层级重构**：完整移植 `liquidglass.onemorethink.dev` 官方同源 **WebGL2 Distortion Waves (`sweepPage`)** 引擎（零外部构建/React 依赖，严格兼容零 `unsafe-inline` CSP）——切换昼夜主题时实时捕捉双主题真实页面纹理，通过 WebGL2 光学透镜着色器实现**真实 DOM 弯曲吸入、三通道棱镜色散、OKLab 光谱波前与星点粒子微光**，彻底消除旧版视口缩放露边问题；同步全面重构顶部操作区布局与交互层级，将原先平铺无层次的一体胶囊拆分为**「快捷指令 `⌘K`」→「蓝色主按钮 · 节点测速」→「次级磨砂图标组 · 诊断 / 应用配置 / 更新」→「物理隔离危险操作 · 退出」**，误触率清零且桌面/移动端一目了然。
 
 上一版（v3.4.0 / v3.3.0 / v3.2.0）：受 Apple Liquid Glass 启发打造悬浮液态玻璃胶囊导航舱（居中 5-Tab 弹簧滑行拉伸玻璃透镜）、`1460px` 建筑感细线舞台框架、原生交互物理引擎 [`glass.js`](backend/static/app/lib/glass.js)（3D 玻璃微倾与镜面焦散高光、磁吸回弹、液滴形变开关、点击液态涟漪、KPI 光学滚动跳字、工作区景深拉焦入场）、对称 2×2 面板设置与 6+6 等高诊断 Bento 布局、iOS 26 悬浮液态玻璃底部导航栏。详见 [控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。
 
@@ -6525,3 +6525,8 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **依赖锁定**：`backend/requirements.lock`（uv `pip compile`，Python 3.10 `--universal`），CI 重新生成后与提交版本 `diff`，漂移即红。
 - **静态门禁**：`pyproject.toml` 统一 ruff（F/I）与 mypy 配置；CI 新增 `lint` job，ruff 锁全仓、mypy 锁已干净的 14 个文件（存量 74 条单独清）。
 - **发布入口**：`scripts/bump_version.py` 一条命令升 `__version__` 并重建 `SHA256SUMS`（过去两次推送都漏了一样）；证书续期修复（`not_after` 回写、`--force-renewal`、前端 600s 超时）随本版发布。
+
+### 8.172 v3.7.0：路由拆包 —— routes.py (5926 行) 拆为 common/panel/chain_routes/wireguard/clients（2026-12-22）
+
+- **纯搬运, 零行为变更**：`zeroproxy.routes` 从单文件改为包, `routes.router` / `routes.<name>` / `monkeypatch.setattr(routes, ...)` 兼容层全部保留 (包 `__setattr__` 向子模块广播补丁)。
+- **SHA256SUMS**：`scripts/gen_sha256sums.sh` 改为递归收 `backend/zeroproxy/**/*.py` (原 maxdepth 1 会漏掉 routes/ 包)。

@@ -35,6 +35,13 @@ select = ["F", "I"]
 [tool.ruff.lint.isort]
 known-first-party = ["zeroproxy"]
 
+# routes 包用 `from .common import *` 共享 helper, F405 必然误报;
+# 各子模块真正用到的名字由 pytest 兜底。
+[tool.ruff.lint.per-file-ignores]
+"backend/zeroproxy/routes/*.py" = ["F405"]
+# common 的导入大多只经 `from .common import *` 在子模块用, F401 会误删。
+"backend/zeroproxy/routes/common.py" = ["F401"]
+
 [tool.mypy]
 # 只对已干净的 14 个文件设门禁：CI 用显式文件列表调用 mypy，
 # 不能用 files= —— 它会跟随 import 把 29 个文件全带进来。
