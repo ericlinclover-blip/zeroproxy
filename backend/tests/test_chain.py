@@ -16,10 +16,9 @@ import uuid as uuid_mod
 from urllib.parse import unquote
 
 import pytest
-
 from conftest import DOMAIN
-from zeroproxy import chain, config, share_links, xray_config
 
+from zeroproxy import chain, config, share_links, xray_config
 
 # ---------------------------------------------------------------- 工具
 
@@ -454,7 +453,7 @@ def test_entry_toggle_default_and_delete(client, configured, monkeypatch):
     first = _add_entry(client, monkeypatch, label="美国")
     second = _add_entry(client, monkeypatch, label="日本")
     id1, id2 = first["id"], second["id"]
-    node1, node2 = f"chain-{id1}", f"chain-{id2}"
+    node1 = f"chain-{id1}"
 
     # 停用 → 订阅里消失, 配置里也没有它的入站
     client.post(f"/api/chain/entries/{id1}", json={"enabled": False})
@@ -1107,7 +1106,9 @@ def test_restart_step_survives_a_broken_inner_quic(configured, monkeypatch):
     并另有出口: 面板链式卡片会显示"内层 QUIC 没在跑", 「一键诊断」有独立一项。
     """
     from zeroproxy import apply as zp_apply
-    from zeroproxy import chain as chain_mod, chain_quic, config as zp_config
+    from zeroproxy import chain as chain_mod
+    from zeroproxy import chain_quic
+    from zeroproxy import config as zp_config
 
     monkeypatch.setattr(
         chain_quic, "sync",
@@ -1310,7 +1311,8 @@ def test_restart_step_skips_but_does_not_fail_on_an_enabled_unpinned_entry(confi
     仍是红项 (面板链式卡片也有 needs_repair 红条)。
     """
     from zeroproxy import apply as zp_apply
-    from zeroproxy import chain as chain_mod, chain_quic
+    from zeroproxy import chain as chain_mod
+    from zeroproxy import chain_quic
 
     state = config.load_state()
     legacy = _quic_entry(state)
@@ -1342,7 +1344,8 @@ def test_restart_step_skips_but_does_not_fail_on_an_enabled_unpinned_entry(confi
 def test_restart_step_only_warns_for_a_disabled_unpinned_quic_entry(configured, monkeypatch):
     """已停用的旧 QUIC 条目只提示, 不阻断 apply (升级回滚的代价太大)。"""
     from zeroproxy import apply as zp_apply
-    from zeroproxy import chain as chain_mod, chain_quic
+    from zeroproxy import chain as chain_mod
+    from zeroproxy import chain_quic
 
     state = config.load_state()
     _with_entries(state, _quic_entry(state, enabled=False))
@@ -1428,7 +1431,8 @@ def test_code_rejects_a_non_numeric_version_with_code_error(configured, bad_vers
 def test_restart_step_does_not_warn_about_unrelated_remote_pins(configured, monkeypatch):
     """角色混用时，不能因为本机和远端 pin 不同就报告远端证书失效。"""
     from zeroproxy import apply as zp_apply
-    from zeroproxy import chain as chain_mod, chain_quic
+    from zeroproxy import chain as chain_mod
+    from zeroproxy import chain_quic
 
     monkeypatch.setattr(chain_quic, "cert_pin", lambda: ("f" * 64, ""))   # 落地端重签后的新指纹
     state = config.load_state()

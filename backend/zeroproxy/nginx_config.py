@@ -19,7 +19,7 @@ import os
 import re
 
 from . import config
-from .config import paths, WS_PATH
+from .config import WS_PATH, paths
 
 _TEMPLATE = """\
 # 由 ZeroProxy 面板自动生成 — 修改请通过面板, 本文件会被覆盖

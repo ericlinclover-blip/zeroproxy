@@ -11,10 +11,9 @@ import time
 from urllib.parse import urlsplit
 
 import pytest
-
 from conftest import DOMAIN, PASSWORD, USERNAME
-from zeroproxy import config, crypto, share_links, xray_config
 
+from zeroproxy import config, crypto, share_links, xray_config
 
 # ---------------------------------------------------------------- 初始化
 
@@ -1525,7 +1524,8 @@ def test_probe_skips_disabled_nodes(client, configured):
 
 def test_deep_probe_client_config_covers_every_tcp_node(home):
     """深度体检用的客户端配置必须真的带上各节点的关键参数 (否则体检没意义)。"""
-    from zeroproxy import config as cfg, services
+    from zeroproxy import config as cfg
+    from zeroproxy import services
 
     state = cfg.load_state()
     state["reality"]["dest"] = "www.cloudflare.com:443"
@@ -1555,7 +1555,8 @@ def test_deep_probe_client_config_covers_every_tcp_node(home):
 def test_deep_probe_never_emits_removed_allowinsecure(client, configured, home):
     """Xray 26 已移除 allowInsecure (26.3 上直接拒绝加载配置), 自签场景必须用
     pinnedPeerCertSha256 —— 否则深度体检起不来, 而且真机上没人会去查日志。"""
-    from zeroproxy import config as cfg, services
+    from zeroproxy import config as cfg
+    from zeroproxy import services
 
     state = cfg.load_state()
     state["cert"]["type"] = "self-signed"
@@ -1575,7 +1576,8 @@ def test_deep_probe_never_emits_removed_allowinsecure(client, configured, home):
 
 def test_client_tls_settings_survives_missing_cert(home):
     """证书文件缺失时不能抛异常 (体检要给出可读结论)。"""
-    from zeroproxy import config as cfg, services
+    from zeroproxy import config as cfg
+    from zeroproxy import services
 
     state = cfg.load_state()
     state["cert"]["cert_file"] = str(home / "nope.crt")
@@ -2177,6 +2179,7 @@ def test_geodata_check_unknown_when_mirror_unreachable(client, configured, home,
 def test_geodata_ttl_counts_from_last_check(home):
     """核对过 (内容没变) 之后 TTL 从"上次核对"起算, 否则每 6 小时白问一次上游。"""
     import time as _time
+
     from zeroproxy import config as _config
     from zeroproxy import geodata
 
@@ -2358,7 +2361,6 @@ def test_installed_z_command_actually_runs(home, tmp_path, monkeypatch):
     不在 venv 里, cryptography 直接 import 失败, 那条路验不出真问题)。
     """
     import subprocess
-    from pathlib import Path
 
     from zeroproxy import cli
 
@@ -2582,8 +2584,7 @@ def test_domain_change_deploys_and_hands_off_session(client, configured, home, m
 
 def test_domain_change_rolls_back_when_landing_fails(client, configured, home, monkeypatch):
     """配置落地失败必须整份退回原域名 —— 换域名失败不该让面板彻底进不去。"""
-    from zeroproxy import apply
-    from zeroproxy import services
+    from zeroproxy import apply, services
 
     monkeypatch.setattr(services, "resolve_host", lambda host: {"203.0.113.7"})
     monkeypatch.setattr(services, "public_ip", lambda: {"ip": "203.0.113.7", "at": 1})
@@ -2667,6 +2668,7 @@ def test_dashboard_exposes_server_public_ip(client, configured, home):
 def test_public_ip_reads_echo_and_retries_after_failure(home, monkeypatch):
     """读回显服务 → 落进缓存; 失败不清掉上次的好值, 但要安排重试而不是等满一小时。"""
     import time as _time
+
     from zeroproxy import services
 
     monkeypatch.setenv("ZP_PUBLIC_IP", "1")
@@ -3595,7 +3597,6 @@ def test_apply_skips_services_whose_config_did_not_change(client, configured, ho
     链式代理的操作只动 Xray 的入站, nginx / hysteria 的配置一个字符都没变, 却要
     陪着重载一次; 反过来, 服务真的挂了 (不在跑) 时又要照样自愈 —— 两条都要守住。
     """
-    import os
 
     from zeroproxy import apply, nginx_config, services
 

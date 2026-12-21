@@ -14,7 +14,6 @@ import time
 
 import pytest
 import yaml
-
 from conftest import DOMAIN, PASSWORD, USERNAME
 
 
@@ -857,7 +856,6 @@ def test_install_while_perf_mode_is_on_does_not_misdiagnose():
     的下一步 —— 而设备其实好好的 (dae 正在分流)。那是 8.87 修的三处: `case` 里补 `ebpf` 那一支、
     `verify()` 在性能模式分支里要设 ACTIVE_MODE、以及探测结论不采信 (回填 caps 里空机的记录)。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
     assert "数据面: 内核态 eBPF (dae)" in text, "DATAPATH 的 case 里要有 ebpf 那一支"
@@ -1268,7 +1266,6 @@ def test_install_script_probes_capabilities_and_reports_honestly():
       ③ verify 按**现场**再验一次 (设备/表真的在不在), 起不来就顺着阶梯往下试;
          三级都不行才说"未生效" —— 宁可难看, 也不能让人以为好了。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
 
@@ -1338,7 +1335,6 @@ def test_tun_firewall_allow_replaces_the_half_of_auto_redirect_we_drop():
       ② 补完要按**现场**验一次, 验不过就不许说这一级生效, 要顺着阶梯往下走;
       ③ 只在 auto-redirect 没跑成时才动手 —— 健康机器一个字节都不动。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
 
@@ -1366,7 +1362,6 @@ def test_generated_tunfw_helper_is_idempotent_and_symmetric(tmp_path):
     盯三件事: 该动手时才动手 (autoredirect=1 / 选了别的数据面时一个规则都不加)、
     重复调用是幂等的、拆完就干净 (revert 的"逐条比对"靠这个成立)。
     """
-    import re
     import subprocess
 
     body = _runtime_file("tunfw.sh")
@@ -1483,7 +1478,6 @@ def test_geo_fetch_falls_back_to_mirrors_and_enforces_the_size_gate(tmp_path):
     import subprocess
     import threading
 
-    from zeroproxy import router_client
 
     text = _client_source()
     funcs = []
@@ -1584,7 +1578,6 @@ def test_install_script_never_fetches_geo_from_the_internet():
     """安装脚本不许自己去找 GitHub / jsDelivr: 装机时路由器还没有代理可用,
     那条路就是真机上的超时。数据只能来自面板 (/c/geo), 而且要在生成配置之前就位。
     """
-    from zeroproxy import router_client
 
     raw = _client_source()
     text = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
@@ -1664,7 +1657,6 @@ def test_install_script_only_repairs_credentials_on_a_real_refusal():
     分辨办法是 agent 带出来的 curl 退出码: 22 = -f 说的 HTTP 层面失败 (403/404…, 面板答了
     而且说不行), 7/28 = 连不上 / 超时 (根本没问到)。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
     # 退出码必须先接住: `if ! cmd` 里的 $? 是取反之后的结果 (永远是 0), 那样判不出东西
@@ -1700,7 +1692,6 @@ def test_optional_local_control_plane_never_breaks_the_install():
     """
     import re
 
-    from zeroproxy import router_client
 
     text = _client_source()
     body = re.search(r"^install_zpcore\(\) \{.*?\n\}", text, re.S | re.M)
@@ -1725,7 +1716,6 @@ def test_installed_artifacts_are_replaced_when_the_panel_bumps_its_version():
     机器会用着老的一份**永远不换** (它跑得起来, 于是复用的判据一直是"通过")。内核那条更
     隐蔽 —— 它固定版本就是为了防"字段废弃导致全屋断网", 结果反而变成了"永远不升级"。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
     # 内核: 除了"能跑", 还要和面板要的那一版一致
@@ -1862,7 +1852,6 @@ def test_bench_endpoint_requires_the_calling_device_credentials(client, configur
 
 def test_install_script_probes_the_wan_for_mtu_and_offload():
     """性能那一半的两条现场判据: WAN 的实际 MTU, 以及转发卸载会不会把代理绕过去。"""
-    from zeroproxy import router_client
 
     text = _client_source()
     # MTU: 只能从**本机**取 (面板不知道外面是 PPPoE 还是以太网), 而且要按 table main 取 ——
@@ -1933,7 +1922,6 @@ def test_doctor_answers_whether_traffic_actually_flows():
     """
     import re
 
-    from zeroproxy import router_client
 
     text = _client_source()
     assert "doctor() {" in text and re.search(r"^\s*doctor$", text, re.M), "要定义并派发它"
@@ -1971,8 +1959,7 @@ def test_panel_version_is_bumped_when_the_readme_says_so():
     """
     import re
 
-    from zeroproxy import __version__
-    from zeroproxy import router_client
+    from zeroproxy import __version__, router_client
 
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(router_client.__file__))))
     readme = open(os.path.join(repo, "README.md"), encoding="utf-8").read()
@@ -2008,7 +1995,6 @@ def test_local_override_lets_the_router_be_switched_without_the_panel():
     """
     import re
 
-    from zeroproxy import router_client
 
     text = _client_source()
     assert "local.override" in text and "local-auto" in text
@@ -2037,9 +2023,8 @@ def test_luci_session_accepts_a_real_session_the_way_ubus_actually_works():
         只能看文本。
     """
     import os
-    import re
 
-    from zeroproxy import router_client, routes
+    from zeroproxy import router_client
 
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(router_client.__file__))))
     _cgi, _media, _name = router_client.ui_file("cgi")
@@ -2140,7 +2125,6 @@ def test_revert_compares_against_the_install_baseline(tmp_path):
     import re
     import subprocess
 
-    from zeroproxy import router_client
 
     text = _client_source()
     body = re.search(r"^revert_report\(\) \{.*?\n\}", text, re.S | re.M)
@@ -2184,7 +2168,6 @@ def test_install_ui_always_makes_a_token_and_prints_it():
     所以: (1) 令牌的生成不能挂在"有没有 LuCI"下面 (老版本就是挂着的, 没装 LuCI 的固件上
     `zeroproxy ui` 会打印一条没有令牌的死地址); (2) 安装摘要里打印的必须是带令牌的那条。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
     # 只在 install_ui 这一段里比顺序: "有没有 LuCI"这个判断现在别处也有 (doctor 里那条
@@ -2213,7 +2196,6 @@ def test_install_ui_verifies_and_falls_back_to_its_own_httpd():
       ② 自带的 busybox httpd (只在 ① 不通时起, 只绑局域网地址, 照旧只认界面令牌)。
     判据必须看内容: 200 也可能是把 cgi 脚本当静态文件发出来, 那种情况"页面"是一坨 shell。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
 
@@ -2359,7 +2341,6 @@ def test_local_httpd_init_script_only_binds_the_lan_address(tmp_path):
     import re
     import subprocess
 
-    from zeroproxy import router_client
 
     text = _client_source()
     got = re.search(r"cat > \"\$ZP_INIT_UI\" <<'UIINITEOF'\n(.*?)\nUIINITEOF\n", text, re.S)
@@ -2422,7 +2403,6 @@ def test_install_script_parses_booleans_on_any_sed():
     import re
     import subprocess
 
-    from zeroproxy import router_client
 
     text = _client_source()
     body = re.search(r"json_get_bool\(\) \{.*?\n\}", text, re.S)
@@ -2451,7 +2431,6 @@ def test_install_script_sticks_to_busybox_tools():
     """
     import re
 
-    from zeroproxy import router_client
 
     raw = _client_source()
     # 只看真正的命令行: 注释里当然可以提到 od (解释"为什么不能用它"的那段)
@@ -2475,7 +2454,6 @@ def test_install_script_self_heals_rejected_credentials():
     用户完全无从下手。现在拉不到就用**本次命令里的配对码**重新配对再试一次 ——
     那行命令本来就是用户刚生成的, 码是新的。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
     assert "do_pair()" in text, "配对逻辑要能被复用 (首次接入与凭据失效重接走同一条路)"
@@ -2494,7 +2472,6 @@ def test_install_script_handles_openwrt_25_and_never_hangs_on_the_core():
     二、同一台机器上安装停在 "下载代理内核" 上不动 (面板侧没有总时限)。客户端这一侧
         必须: 下载有进度、等面板有上限、失败给下一步 —— 而不是一行输出不动地等下去。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
@@ -2539,7 +2516,6 @@ def test_install_script_picks_the_right_package_manager_per_firmware():
     signature, 要靠 --allow-untrusted 才能装上 —— 但**只在这类错误上退这一步**,
     别的错 (源里没有这个包) 退也没用, 只会把真正的原因盖住。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
@@ -2577,7 +2553,6 @@ def test_install_script_auto_fixes_missing_kernel_btf():
     本机软件源, 再问面板 (/c/btf, 与内核 / 分流数据库同一套分发)。补不上就如实说清是
     哪一种原因, 以及它只影响未来的性能档。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
@@ -2769,7 +2744,6 @@ def test_install_script_ships_a_lan_only_redirect_datapath():
       ② 跳转规则加不上 (接口名不对) 要**如实返回失败**, 让 verify 判它没生效, 而不是
          留下一条指向空气的规则还报成功 (8.45 的教训)。
     """
-    from zeroproxy import router_client
 
     text = _client_source()
 
@@ -2806,7 +2780,6 @@ def test_datapath_ladder_helpers_run_on_any_sh():
     import re
     import subprocess
 
-    from zeroproxy import router_client
 
     text = _client_source()
     parts = []
@@ -2839,7 +2812,6 @@ def test_datapath_wiring_is_complete_and_caps_says_what_it_chose(tmp_path):
     import re
     import subprocess
 
-    from zeroproxy import router_client
 
     text = _client_source()
 
@@ -3179,7 +3151,7 @@ def test_skeleton_landing_group_filters_chain_nodes(client, configured):
 
 def test_remove_device_records_revoked_history(client, configured):
     """移除设备不仅从当前设备列表剔除，还应在 revoked 列表中留存审计追踪。"""
-    from zeroproxy import devices, config
+    from zeroproxy import config
 
     _login(client)
     device = _register(client, _pair_code(client)["code"])
@@ -3202,7 +3174,7 @@ def test_cli_drop_single_and_multi_server(tmp_path):
     2. 多服务器 drop: 移除指定服务器，保留其余服务器并更新配置。
     """
     import subprocess
-    from zeroproxy import router_client
+
 
     zp_dir = tmp_path / "zeroproxy"
     servers_dir = zp_dir / "servers"
@@ -3310,6 +3282,7 @@ def test_agent_migrate_servers_never_resurrects_dropped_servers(tmp_path):
 def test_luci_cgi_reports_cli_failure_honestly():
     """LuCI cgi 的 run_cli 在 CLI 遇到非 0 退出码时必须返回 {"ok":false,"error":...}，绝不能伪装成 ok:true。"""
     import os
+
     from zeroproxy import router_client
 
     client_dir = os.path.dirname(router_client.script_path())
@@ -3323,6 +3296,7 @@ def test_luci_cgi_reports_cli_failure_honestly():
 def test_pair_in_update_mode_recognizes_servers_directory_and_migrated_credentials(tmp_path):
     """当 device.json 被 agent 迁移或多服务器管理至 servers/*.json 时，更新模式安装脚本仍能正确复用凭据。"""
     import subprocess
+
     from zeroproxy import router_client
 
     text = router_client.render_script("https://us.i3.pub:8899", "")
@@ -3409,7 +3383,6 @@ def test_device_endpoints_accept_authorization_bearer(client, configured):
 
 def test_download_only_advances_downloaded_rev_not_applied_rev(client, configured):
     """P2-9: 下载订阅 ≠ 配置已应用。applied_rev 只由设备显式上报推进。"""
-    from zeroproxy import devices
 
     _login(client)
     device = _register(client, _pair_code(client)["code"])
@@ -3504,7 +3477,7 @@ def test_perf_config_template_goes_through_the_whitelist(client, configured):
     _login(client)
     device = _register(client, _pair_code(client)["code"])
     ok = client.get(
-        f"/c/perf/config", params={"id": device["id"], "k": device["secret"], "tpl": "global"}
+        "/c/perf/config", params={"id": device["id"], "k": device["secret"], "tpl": "global"}
     )
     assert ok.status_code == 200
     assert "# 分流模板: global" in ok.text

@@ -1,5 +1,6 @@
 """Durable, explicitly confirmed network changes. No service calls under state locks."""
 from __future__ import annotations
+
 import copy
 import hashlib
 import json

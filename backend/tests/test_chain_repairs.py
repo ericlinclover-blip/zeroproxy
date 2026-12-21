@@ -2,9 +2,9 @@
 import copy
 
 import pytest
+from test_chain import _bad_probe, _fake_code, _ok_probe, _v3_code
 
 from zeroproxy import chain, chain_quic, config, routes, xray_config
-from test_chain import _fake_code, _ok_probe, _bad_probe, _v3_code
 
 
 def test_remote_and_local_certificates_are_independent(client, configured, monkeypatch):
@@ -170,6 +170,7 @@ def test_pair_update_auth_and_validation(client, configured, monkeypatch):
 @pytest.mark.parametrize("async_mode,raises", [(False, False), (False, True), (True, False), (True, True)])
 def test_failed_pair_apply_restores_old_credentials(client, configured, monkeypatch, async_mode, raises):
     import time
+
     from zeroproxy import apply
     entry = add_pair(client, monkeypatch, label="Keep me", local_port=19007)
     old = copy.deepcopy(config.load_state()["chain"]["entries"][-1])

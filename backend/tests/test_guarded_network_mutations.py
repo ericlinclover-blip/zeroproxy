@@ -5,6 +5,7 @@ import time
 import uuid
 
 import pytest
+
 from zeroproxy import apply, chain, change_guard, config, routes, wireguard
 
 GUARD = {'X-ZP-Confirm': '90'}

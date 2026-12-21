@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
-import pytest
 from urllib.parse import urlsplit
+
+import pytest
 
 from zeroproxy import config, wireguard
 

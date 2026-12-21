@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v3.5.0**。**官方级 Liquid Glass WebGL2 DOM 折射畸变光波 + 顶栏操作区交互层级重构**：完整移植 `liquidglass.onemorethink.dev` 官方同源 **WebGL2 Distortion Waves (`sweepPage`)** 引擎（零外部构建/React 依赖，严格兼容零 `unsafe-inline` CSP）——切换昼夜主题时实时捕捉双主题真实页面纹理，通过 WebGL2 光学透镜着色器实现**真实 DOM 弯曲吸入、三通道棱镜色散、OKLab 光谱波前与星点粒子微光**，彻底消除旧版视口缩放露边问题；同步全面重构顶部操作区布局与交互层级，将原先平铺无层次的一体胶囊拆分为**「快捷指令 `⌘K`」→「蓝色主按钮 · 节点测速」→「次级磨砂图标组 · 诊断 / 应用配置 / 更新」→「物理隔离危险操作 · 退出」**，误触率清零且桌面/移动端一目了然。
+当前面板版本：**v3.6.0**。**官方级 Liquid Glass WebGL2 DOM 折射畸变光波 + 顶栏操作区交互层级重构**：完整移植 `liquidglass.onemorethink.dev` 官方同源 **WebGL2 Distortion Waves (`sweepPage`)** 引擎（零外部构建/React 依赖，严格兼容零 `unsafe-inline` CSP）——切换昼夜主题时实时捕捉双主题真实页面纹理，通过 WebGL2 光学透镜着色器实现**真实 DOM 弯曲吸入、三通道棱镜色散、OKLab 光谱波前与星点粒子微光**，彻底消除旧版视口缩放露边问题；同步全面重构顶部操作区布局与交互层级，将原先平铺无层次的一体胶囊拆分为**「快捷指令 `⌘K`」→「蓝色主按钮 · 节点测速」→「次级磨砂图标组 · 诊断 / 应用配置 / 更新」→「物理隔离危险操作 · 退出」**，误触率清零且桌面/移动端一目了然。
 
 上一版（v3.4.0 / v3.3.0 / v3.2.0）：受 Apple Liquid Glass 启发打造悬浮液态玻璃胶囊导航舱（居中 5-Tab 弹簧滑行拉伸玻璃透镜）、`1460px` 建筑感细线舞台框架、原生交互物理引擎 [`glass.js`](backend/static/app/lib/glass.js)（3D 玻璃微倾与镜面焦散高光、磁吸回弹、液滴形变开关、点击液态涟漪、KPI 光学滚动跳字、工作区景深拉焦入场）、对称 2×2 面板设置与 6+6 等高诊断 Bento 布局、iOS 26 悬浮液态玻璃底部导航栏。详见 [控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。
 
@@ -6519,3 +6519,9 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 
 - **官方同源 WebGL2 Distortion Waves 引擎（`backend/static/app/lib/sweep/`）**：完整引入 `liquidglass.onemorethink.dev`（MIT）同源的 WebGL2 光学折射畸变引擎（`dom-snapshot.js`、`glass-gather.js`、`glass-wave-model.js`、`glass-wave-renderer.js`、`glass-sweep.js` + 零依赖驱动 `engine.js`），并将全部动态样式迁移至外部 `field.css` 与 CSSOM 规则注入（零内联 `<style>`、100% 满足 `style-src 'self'` CSP）。昼夜切换时通过 WebGL2 实时采样旧/新页面 DOM 纹理，呈现原汁原味的**液态吸入聚能、真实 DOM 光学弯曲与模糊折射、RGB 棱镜色散波前与星点粒子微光**，悬停主题按钮自动预热着色器，彻底消除视口缩放露边伪影（静止零开销，减弱动态偏好下秒切）。
 - **顶栏操作区信息架构与交互重构（`index.html` / `field.css` / `status.js` / `diag.js` / `update.js`）**：将原先 5 项平权挤压的一体胶囊重构为符合运维直觉的四层分区——左侧「**指令 `⌘K`**」入口，随后视觉主焦点蓝色液态玻璃主按钮「**⚡ 节点测速**」，中间带线性图标与 `1px` 分割线的次级磨砂操作组「**诊断 ｜ 应用配置 ｜ 更新**」，最右侧物理隔离、常态克制仅在悬停泛红的独立退出胶囊「**退出**」；同步修复测速、诊断、更新按钮运行态更新仅改写文字 `<span>`、完整保留 SVG 图标；移动端（`390px`）自动优雅换行且零横向溢出。
+
+### 8.171 v3.6.0：工程化基座 —— 锁文件、ruff/mypy 门禁与版本脚本（2026-12-22）
+
+- **依赖锁定**：`backend/requirements.lock`（uv `pip compile`，Python 3.10 `--universal`），CI 重新生成后与提交版本 `diff`，漂移即红。
+- **静态门禁**：`pyproject.toml` 统一 ruff（F/I）与 mypy 配置；CI 新增 `lint` job，ruff 锁全仓、mypy 锁已干净的 14 个文件（存量 74 条单独清）。
+- **发布入口**：`scripts/bump_version.py` 一条命令升 `__version__` 并重建 `SHA256SUMS`（过去两次推送都漏了一样）；证书续期修复（`not_after` 回写、`--force-renewal`、前端 600s 超时）随本版发布。

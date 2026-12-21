@@ -1,5 +1,6 @@
 """Compare custom rules in the same first-match order used by subscriptions."""
 from __future__ import annotations
+
 import ipaddress
 
 ORDER = ('block', 'landing', 'ai', 'streaming', 'proxy', 'direct')

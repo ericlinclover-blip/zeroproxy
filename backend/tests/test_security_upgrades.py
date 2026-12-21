@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import subprocess
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from zeroproxy import cli, config, crypto, main, routes, security_routes, totp
+from zeroproxy import cli, config, main, totp
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOMAIN = "sec.example.com"

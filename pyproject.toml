@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zeroproxy"
+dynamic = ["version"]
+requires-python = ">=3.10"
+dependencies = [
+    "anyio>=3.7",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "qrcode[pil]>=7.4",
+    "cryptography>=42.0",
+    "pyyaml>=6.0",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "zeroproxy.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+
+[tool.ruff]
+# 3.6.0 只锁 F（pyflakes）+ I（import 排序）：存量 399 条里其余规则
+# （PLW1510 / SIM115 / E702 分号风格等）先记录、不一次算进来，
+# 否则 --fix 会把 30k 行 diff 淹没在风格噪声里。
+target-version = "py310"
+line-length = 120
+src = ["backend"]
+
+[tool.ruff.lint]
+select = ["F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["zeroproxy"]
+
+[tool.mypy]
+# 只对已干净的 14 个文件设门禁：CI 用显式文件列表调用 mypy，
+# 不能用 files= —— 它会跟随 import 把 29 个文件全带进来。
+# routes.py / xray_config.py / share_links.py 等 74 条存量债单独清。
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true

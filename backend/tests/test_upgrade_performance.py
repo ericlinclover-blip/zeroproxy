@@ -1,9 +1,8 @@
 """End-to-end seams for the 2026-11-17 correctness/performance upgrade."""
-from pathlib import Path
-import os
 import re
 import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -83,8 +82,9 @@ def test_local_override_wins_after_panel_aggregation():
 
 
 def test_dashboard_slow_collection_does_not_block_state_writes(client, configured, monkeypatch):
-    from zeroproxy import routes, config
-    from conftest import USERNAME,PASSWORD
+    from conftest import PASSWORD, USERNAME
+
+    from zeroproxy import config, routes
     client.post('/api/login',json={'username':USERNAME,'password':PASSWORD})
     entered,release,acquired = threading.Event(),threading.Event(),threading.Event()
     original=routes._dashboard_body
@@ -136,10 +136,10 @@ esac''',
     }
     for name,body in overrides.items():
         source=re.sub(rf'^{name}\(\) \{{.*?^\}}',lambda m:f'{name}() {{\n{body}\n}}',source,flags=re.M|re.S)
-    hook=f'''\nzp_live_mode() {{ echo tun; }}
-actual_covered() {{ echo full; }}
+    hook='''\nzp_live_mode() { echo tun; }
+actual_covered() { echo full; }
 turn=0
-sleep() {{
+sleep() {
  turn=$((turn+1))
  '''+(f"[ \"$turn\" != 1 ] || echo cccccccccccccccc > {shlex.quote(str(tmp_path/'b.rev'))}" if secondary_change else ':')+'''
  [ "$turn" -lt 3 ] || exit 0
@@ -173,7 +173,8 @@ def test_disabled_router_stages_without_claiming_running_revision(tmp_path):
 
 @pytest.mark.parametrize('template',['smart','precision','global','direct'])
 def test_actual_router_request_follows_global_template(client,configured,template):
-    from conftest import USERNAME,PASSWORD
+    from conftest import PASSWORD, USERNAME
+
     from zeroproxy import config
     client.post('/api/login',json={'username':USERNAME,'password':PASSWORD})
     pair=client.post('/api/devices/pair',json={}).json()
@@ -189,7 +190,7 @@ def test_actual_router_request_follows_global_template(client,configured,templat
 
 
 def test_revision_change_between_report_and_download_is_rejected(client,configured):
-    from conftest import USERNAME,PASSWORD
+    from conftest import PASSWORD, USERNAME
     client.post('/api/login',json={'username':USERNAME,'password':PASSWORD})
     pair=client.post('/api/devices/pair',json={}).json()
     device=client.post('/c/pair',json={'code':pair['code'],'kind':'router'}).json()
@@ -223,8 +224,9 @@ def test_successful_collection_reload_does_not_restart(tmp_path):
 
 
 def test_mihomo_short_id_is_explicit_string_in_profiles_and_providers(home):
-    from zeroproxy import config,crypto,share_links
     import uuid
+
+    from zeroproxy import config, crypto, share_links
     state=config.load_state();state['domain']='test.example';state['uuid']=str(uuid.uuid4())
     private,public,_=crypto.new_reality_keys()
     state['reality'].update(private_key=private,public_key=public,short_id='12345e67')
@@ -233,7 +235,7 @@ def test_mihomo_short_id_is_explicit_string_in_profiles_and_providers(home):
 
 
 def test_stats_single_flight_and_failure_cache(home,monkeypatch):
-    from zeroproxy import services,config
+    from zeroproxy import config, services
     entered,release=threading.Event(),threading.Event()
     calls=[]
     monkeypatch.setattr(services,'bin_path',lambda name:'/test/xray')

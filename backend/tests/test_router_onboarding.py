@@ -2,9 +2,9 @@
 import json
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
-from pathlib import Path
 
 from zeroproxy import config, devices
 
@@ -142,6 +142,7 @@ def test_combined_package_contains_verified_runtime_and_ui(client, configured):
     import hashlib
     import io
     import tarfile
+
     from zeroproxy import router_client
     response = client.get('/c/rt/bundle?ui=1')
     assert response.status_code == 200

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from starlette.requests import Request
+
 from zeroproxy import apply, config, devices, routes, services
 
 
@@ -14,7 +15,6 @@ def test_domain_failure_and_concurrent_apply_finish_without_lock_inversion(clien
     probing = threading.Event()
     ordinary_started = threading.Event()
     results = []
-    original_lock = routes._APPLY_RUN_LOCK
     monkeypatch.setattr(routes, '_APPLY_RUN_LOCK', threading.RLock())
     monkeypatch.setattr(services, 'install_cert', lambda _: (True, 'certificate', {'type': 'letsencrypt'}))
     monkeypatch.setattr(services, 'is_prod', lambda: True)
@@ -181,7 +181,9 @@ def test_configuration_revision_ignores_telemetry_but_tracks_desired(home):
 
 def test_independent_credentials_render_and_revoke_without_panel_process(client, configured, monkeypatch):
     import subprocess
+
     import yaml
+
     from zeroproxy import device_credentials, hysteria_config, xray_config
     with config.locked():
         state = config.load_state()
@@ -266,6 +268,7 @@ def test_restart_failure_restores_previous_files_but_keeps_failed_desired(client
 
 def test_device_credentials_api_waits_for_successful_application_and_retries(client, configured, monkeypatch):
     import yaml
+
     from zeroproxy import device_credentials
     with config.locked():
         state = config.load_state()

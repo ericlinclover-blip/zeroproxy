@@ -7,7 +7,9 @@ import time
 from pathlib import Path
 
 import pytest
-from zeroproxy import apply, change_guard, config, device_diagnostics as diagnostics, routes, share_links
+
+from zeroproxy import apply, change_guard, config, routes, share_links
+from zeroproxy import device_diagnostics as diagnostics
 
 
 def arm(state, timeout=90):
@@ -161,6 +163,7 @@ def test_real_cli_structured_probe_uses_fixed_bounded_targets(tmp_path, mode, ht
 
 def test_watchdog_expires_without_browser_and_never_holds_config_lock(client, configured, monkeypatch):
     import threading
+
     from zeroproxy import main
     monkeypatch.setenv('ZP_CHANGE_GUARD_AUTO', '1')
     identity = arm(config.load_state())

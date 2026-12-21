@@ -31,6 +31,7 @@ import re
 import secrets
 import time
 from urllib.parse import urlsplit
+
 from . import device_diagnostics, device_installation
 
 #: 配对码有效期 (30 分钟)。安装命令会出现在终端回滚、聊天记录、截图里, 所以它必须是

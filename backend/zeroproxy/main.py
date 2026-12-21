@@ -8,9 +8,9 @@
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
-import base64
 import hashlib
 import os
 import re
@@ -52,7 +52,6 @@ def _geodata_once() -> None:
         state = config.load_state()
         if not state.get("configured") or change_guard.active(state) or not geodata.wants_update(state):
             return
-        version_before = int(state.get("updated_at") or 0)
     if not geodata.UPDATE_LOCK.acquire(blocking=False):
         return
     try:

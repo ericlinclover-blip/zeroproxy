@@ -1,13 +1,14 @@
 """Regression checks for DNS disclosure and split AI authentication exits."""
 import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import pytest
 import yaml
 
-from zeroproxy import config, share_links as links
+from zeroproxy import config
+from zeroproxy import share_links as links
 
 
 @pytest.mark.parametrize('template', ['smart', 'precision', 'global'])

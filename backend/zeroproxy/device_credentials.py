@@ -1,11 +1,13 @@
 """Per-device data-plane identities; legacy shared credentials remain compatible."""
 from __future__ import annotations
+
 import copy
 import hashlib
 import json
 import os
 import secrets
 import uuid
+
 from . import config
 
 

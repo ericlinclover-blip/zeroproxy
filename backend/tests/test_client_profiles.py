@@ -2,9 +2,10 @@
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from conftest import PASSWORD, USERNAME
 from fastapi.responses import Response
-from conftest import USERNAME,PASSWORD
-from zeroproxy import config,share_links
+
+from zeroproxy import config, share_links
 
 
 def login(client):
@@ -83,7 +84,8 @@ def test_android_download_preserves_last_working_server_credentials(client,confi
 @pytest.mark.parametrize('template',['smart','precision','global','direct'])
 @pytest.mark.parametrize('kind',['android','linux'])
 def test_profiles_with_real_singbox(client,configured,tmp_path,template,kind):
-    import os,subprocess
+    import os
+    import subprocess
     binary=os.environ.get('ZP_SINGBOX_BIN')
     if not binary:pytest.skip('需要真实 sing-box 二进制 (ZP_SINGBOX_BIN)')
     state=config.load_state()

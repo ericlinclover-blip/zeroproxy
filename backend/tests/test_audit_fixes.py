@@ -151,8 +151,9 @@ def test_awg_uses_own_kernel_and_userspace_probe(home, monkeypatch):
 
 
 def test_expiry_failure_retries_and_does_not_hold_global_lock(client, configured, monkeypatch):
-    from zeroproxy.main import _wireguard_once
     from test_wireguard import _lock_is_free
+
+    from zeroproxy.main import _wireguard_once
     state = config.load_state()
     state['wireguard']['enabled'] = True
     peer = wireguard.add_peer(state, 'expired')

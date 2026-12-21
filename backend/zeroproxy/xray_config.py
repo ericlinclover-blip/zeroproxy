@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import os
 
-from . import config, geodata, device_credentials
-from .config import XHTTP_PATH, WS_PATH, paths
+from . import config, device_credentials, geodata
+from .config import WS_PATH, XHTTP_PATH, paths
 
 
 def _is_domain(host: str) -> bool:
