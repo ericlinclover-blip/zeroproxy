@@ -1,7 +1,9 @@
 /** Liquid Glass tactile physics engine (zero deps, strict CSP CSSOM only).
  *  1. Gliding refractive glass lens across pill tabs (#dash-nav & #client-tabs)
- *  2. Subtle cursor-tracking specular rim highlight (--gx / --gy) on glass surfaces
+ *  2. Real-time cursor-tracking specular rim highlight (--gx / --gy) on glass surfaces
  *  3. Liquid droplet stretch animation on toggle switches
+ *  4. Tactile liquid click ripple bursts on buttons & preset cards
+ *  5. Optical blur-roll micro-animation when KPI metrics refresh
  *  Zero idle work: only runs during active pointer movement or transitions. */
 
 const REDUCED = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -47,16 +49,14 @@ function mountLens(containerSelector, itemSelector) {
     if (moved && animate && !REDUCED()) {
       lens.classList.add("traveling");
       clearTimeout(stretchTimer);
-      stretchTimer = setTimeout(() => lens.classList.remove("traveling"), 280);
+      stretchTimer = setTimeout(() => lens.classList.remove("traveling"), 300);
     }
     prevLeft = left;
   };
 
-  // Sync on class mutations (e.g. .on toggled by workspace.js or clients.js)
   const mo = new MutationObserver(() => requestAnimationFrame(() => sync(true)));
   mo.observe(container, { attributes: true, subtree: true, attributeFilter: ["class"] });
 
-  // Sync on resize or font/layout changes
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => requestAnimationFrame(() => sync(false)));
     ro.observe(container);
@@ -65,7 +65,6 @@ function mountLens(containerSelector, itemSelector) {
   window.addEventListener("resize", () => requestAnimationFrame(() => sync(false)), { passive: true });
   document.addEventListener("zp:workspace-changed", () => requestAnimationFrame(() => sync(true)));
 
-  // Initial sync once visible
   requestAnimationFrame(() => sync(false));
   setTimeout(() => sync(false), 120);
 }
@@ -75,7 +74,7 @@ function initSpecularTracking() {
   let lastEvent = null;
   let activeSurface = null;
 
-  const SELECTOR = ".kpi .k, .preset-card, .btn.primary, .dash-topbar, .triage-row";
+  const SELECTOR = ".kpi .k, .preset-card, .btn.primary, .triage-row";
 
   const update = () => {
     raf = 0;
@@ -132,11 +131,51 @@ function initDropletSwitches() {
   });
 }
 
+function initLiquidRipples() {
+  document.addEventListener("pointerdown", (e) => {
+    if (REDUCED() || e.button !== 0) return;
+    const target = e.target instanceof Element
+      ? e.target.closest(".btn:not(:disabled), .preset-card")
+      : null;
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const ripple = document.createElement("span");
+    ripple.className = "glass-ripple";
+    ripple.setAttribute("aria-hidden", "true");
+    ripple.style.setProperty("--rx", `${(e.clientX - rect.left).toFixed(1)}px`);
+    ripple.style.setProperty("--ry", `${(e.clientY - rect.top).toFixed(1)}px`);
+    ripple.style.setProperty("--rs", `${Math.ceil(Math.max(rect.width, rect.height) * 1.4)}px`);
+    target.appendChild(ripple);
+    setTimeout(() => ripple.remove(), 520);
+  });
+}
+
+function initMetricRoll() {
+  const ids = ["#kpi-nodes", "#kpi-lat", "#kpi-uptime"];
+  ids.forEach((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return;
+    let prev = el.textContent;
+    const mo = new MutationObserver(() => {
+      const next = el.textContent;
+      if (next === prev || REDUCED()) return;
+      prev = next;
+      el.classList.remove("num-roll");
+      void el.offsetWidth;
+      el.classList.add("num-roll");
+    });
+    mo.observe(el, { childList: true, characterData: true, subtree: true });
+  });
+}
+
 function bootGlass() {
   mountLens("#dash-nav", "a[data-workspace]");
   mountLens("#client-tabs", "button.tab");
   initSpecularTracking();
   initDropletSwitches();
+  initLiquidRipples();
+  initMetricRoll();
 }
 
 if (document.readyState === "loading") {
