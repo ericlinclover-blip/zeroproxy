@@ -19,16 +19,17 @@ import os
 import subprocess
 import sys
 
-from . import __version__, account, config, update
+from . import __version__, account, config, totp, update
 from .config import paths
 
 USAGE = """用法:
-  z              进入交互式菜单 (修改账号密码 / 在线更新版本)
+  z              进入交互式菜单 (修改账号密码 / 在线更新版本 / 关闭两步验证)
   z passwd       修改面板账号 / 密码
+  z totp-reset   紧急关闭面板两步验证 (丢失认证器与恢复码时用)
   z update       在线更新到最新版本
   z status       查看当前域名 / 账号 / 版本 / 服务状态
 
-面板登不进去 (忘记密码) 时: SSH 到服务器, 敲 z 即可进这个菜单。"""
+面板登不进去 (忘记密码或丢失认证器) 时: SSH 到服务器, 敲 z 即可进这个菜单。"""
 
 
 # ---------------------------------------------------------------- 输入输出
@@ -105,9 +106,10 @@ def _service_state() -> str:
 def status_lines() -> list[str]:
     state = config.load_state()
     admin = (state.get("admin") or {}).get("username") or "(未初始化)"
+    totp_state = "已开启" if totp.enabled(state) else "未开启"
     return [
         f" 面板   {_panel_url(state)}",
-        f" 账号   {admin}",
+        f" 账号   {admin} (两步验证: {totp_state})",
         f" 版本   v{__version__}",
         f" 服务   zeroproxy {_service_state()}",
     ]
@@ -189,6 +191,37 @@ def run_update() -> int:
     return subprocess.call(["bash", script])
 
 
+def reset_totp() -> int:
+    """紧急关闭管理员两步验证 (SSH 终端兜底通道)。"""
+    if not _writable_or_warn():
+        return 1
+    with config.locked():
+        state = config.load_state()
+        if not state.get("configured"):
+            _out("× 面板还没初始化")
+            return 1
+        was_on = totp.disable(state)
+        if not was_on:
+            _out("  当前未开启两步验证，无需重置")
+            return 0
+        config.audit(state, "totp_reset_cli", "终端紧急关闭两步验证", actor="terminal")
+        config.save_state(state)
+    _out("✓ 已关闭管理员两步验证 (原密钥与恢复码已清除)")
+    _out("  现在可以直接使用用户名和密码登录面板，登录后可重新绑定认证器。")
+    return 0
+
+
+def _menu_totp_reset() -> int:
+    state = config.load_state()
+    if not totp.enabled(state):
+        _out("  当前未开启两步验证。")
+        return 0
+    if not _confirm("确认关闭管理员两步验证并清除所有恢复码? [y/N] "):
+        _out("已取消")
+        return 1
+    return reset_totp()
+
+
 # ---------------------------------------------------------------- 菜单
 
 def _print_menu() -> None:
@@ -200,6 +233,7 @@ def _print_menu() -> None:
     _out("-" * 62)
     _out(" 1) 修改面板账号 / 密码")
     _out(" 2) 在线更新到最新版本  (与面板「一键更新」同一条路径)")
+    _out(" 3) 关闭两步验证 (TOTP) (丢失认证器时的紧急恢复)")
     _out(" 0) 退出")
     _out("=" * 62)
 
@@ -207,7 +241,7 @@ def _print_menu() -> None:
 def menu() -> int:
     while True:
         _print_menu()
-        raw = _ask("请选择 [0-2]: ")
+        raw = _ask("请选择 [0-3]: ")
         if raw == _EOF:
             _out("")
             return 0 if not sys.stdin.isatty() else 1
@@ -219,10 +253,12 @@ def menu() -> int:
             _menu_passwd()
         elif choice == "2":
             run_update()
+        elif choice == "3":
+            _menu_totp_reset()
         elif not choice:
             continue                      # 空回车只是重画一次, 不当成退出
         else:
-            _out(f"× 没有这个选项: {choice} (输入 0 / 1 / 2)")
+            _out(f"× 没有这个选项: {choice} (输入 0 / 1 / 2 / 3)")
 
 
 # ---------------------------------------------------------------- 入口
@@ -357,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
         return _guarded(_menu_passwd)
     if cmd in ("update", "upgrade", "2"):
         return _guarded(run_update)
+    if cmd in ("totp-reset", "reset-totp", "2fa-reset"):
+        return _guarded(reset_totp)
     if cmd in ("status", "show", "info", "3"):
         def _status() -> int:
             _out("ZeroProxy 终端管理")

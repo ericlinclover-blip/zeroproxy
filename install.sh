@@ -19,8 +19,9 @@
 #    ZP_PORT=8899            兼容入口的 TLS 端口 (标准入口仍是 80/443; 见下)
 #    XRAY_VERSION=24.11.30   指定 Xray 版本 (默认 latest)
 #    ZP_ALLOW_UNVERIFIED=1   跳过代码包 SHA256SUMS 校验 (默认严格校验, 仅镜像没有清单时应急)
+#    ZP_DIRECT=1             优先直连 GitHub (海外无受限服务器可开启, 失败再回退反代)
 #    ZP_XRAY_SHA256_AMD64=<hex> / ZP_XRAY_SHA256_ARM64=<hex>
-#                            固定 Xray 压缩包的 sha256 (默认未知, 只告警不中止)
+#                            固定 Xray 压缩包的 sha256 (未设置时自动采用官方 GitHub Release digest)
 #
 #  供应链校验: 下载代码包后会用**同一 ref 的原始 raw 地址**另取一份仓库根 SHA256SUMS,
 #  逐文件比对 (镜像只承担传输); 不一致立即中止。内核二进制可用上面的固定 sha256 常量钉住。
@@ -67,7 +68,13 @@ zp_url() { if [ -z "$1" ]; then printf '%s' "$2"; else printf '%s/%s' "$1" "$2";
 # 查询仍然是直连: 它们本来就带 --max-time 20, 失败可容忍 (有兜底地址)。
 fetch_github_file() {
   local url="$1" out="$2" p
-  for p in "${GH_PROXIES[@]}" ""; do
+  local -a order=()
+  if [ "${ZP_DIRECT:-0}" = "1" ]; then
+    order=("" "${GH_PROXIES[@]}")
+  else
+    order=("${GH_PROXIES[@]}" "")
+  fi
+  for p in "${order[@]}"; do
     rm -f "$out"
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL --connect-timeout 10 --max-time 300 -o "$out" "$(zp_url "$p" "$url")" 2>/dev/null \
@@ -79,6 +86,35 @@ fetch_github_file() {
   done
   rm -f "$out"
   return 1
+}
+
+# 从 GitHub Release JSON 中解析 (tag, browser_download_url, sha256_hex)。
+# 相比 grep/sed, 用已校验的 Python 3.10+ 精确解析 JSON 与官方 assets[].digest,
+# 让 Xray / Hysteria 首次安装无需手填环境变量即可自动执行 SHA-256 校验。
+parse_release_asset() {
+  local pat="$1"
+  "${PY:-python3}" -c '
+import json, re, sys
+pat = re.compile(sys.argv[1])
+try:
+    rel = json.loads(sys.stdin.read() or "{}")
+except Exception:
+    sys.exit(0)
+if not isinstance(rel, dict):
+    sys.exit(0)
+tag = str(rel.get("tag_name") or "").strip()
+for asset in rel.get("assets") or []:
+    if not isinstance(asset, dict):
+        continue
+    name = str(asset.get("name") or "")
+    url = str(asset.get("browser_download_url") or "")
+    if not (name and url and pat.search(name)):
+        continue
+    digest = str(asset.get("digest") or "").strip().lower()
+    sha = digest[7:] if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) else ""
+    print(f"{tag}\t{url}\t{sha}")
+    break
+' "$pat" 2>/dev/null || true
 }
 
 # ---------------- 供应链完整性 (P1-2) ----------------
@@ -563,12 +599,12 @@ fi
 info "Python: $("$PY" -V 2>&1)"
 
 # ---------------- 4. Xray Core (VLESS Reality / WS / Trojan) ----------------
-# 资产命名历代不一致 (64 / arm64-v8a), 统一从 release JSON 解析下载地址
+# 资产命名历代不一致 (64 / arm64-v8a), 统一从 release JSON 解析下载地址与官方 SHA-256 digest
 info "下载 Xray Core ..."
-# 默认安装最新稳定版; 如未来版本改动配置格式, 可用 XRAY_VERSION=24.11.30 bash install.sh 回退
+# 默认安装最新稳定版; 如未来版本改动配置格式, 可用 XRAY_VERSION=26.11.9 bash install.sh 指定
 XRAY_VERSION="${XRAY_VERSION:-latest}"
-# 回退版本: 当上面的 latest 无法从 API 解析出下载地址时使用 (latest 无法直接拼出 URL)
-XRAY_PINNED="${XRAY_PINNED:-24.11.30}"
+# 回退版本: 当上面的 latest 无法从 API 解析出下载地址时使用 (采用已实测通过的稳定基线)
+XRAY_PINNED="${XRAY_PINNED:-26.11.9}"
 if [ "$XRAY_VERSION" = "latest" ]; then
   XRAY_REL="releases/latest"
   XRAY_DL_VERSION="$XRAY_PINNED"
@@ -579,33 +615,37 @@ else
 fi
 XRAY_JSON="$(curl -fsSL --max-time 20 "$GH_API/repos/XTLS/Xray-core/$XRAY_REL" || true)"
 case "$ARCH" in
-  arm64) XRAY_ASSET_PAT="Xray-linux-arm64(-v8a)?\\.zip$" ;;
-  *)     XRAY_ASSET_PAT="Xray-linux-64\\.zip$" ;;
+  arm64) XRAY_ASSET_PAT="^Xray-linux-arm64(-v8a)?\\.zip$" ;;
+  *)     XRAY_ASSET_PAT="^Xray-linux-64\\.zip$" ;;
 esac
-# 注意: 这里是单引号包裹的 sed 脚本, 必须写 \1; 写成 \\1 会替换成字面量 "\1",
-# 后面的 grep 一个都匹配不到 → 在 pipefail 下静默退出, 连"下载失败"提示都打不出来。
-XRAY_URL="$(printf '%s' "$XRAY_JSON" | grep -oE '"browser_download_url": *"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/' | grep -E "$XRAY_ASSET_PAT" | head -1 || true)"
+XRAY_API_TAG=""
+XRAY_URL=""
+XRAY_API_SHA=""
+IFS=$'\t' read -r XRAY_API_TAG XRAY_URL XRAY_API_SHA <<< "$(printf '%s' "$XRAY_JSON" | parse_release_asset "$XRAY_ASSET_PAT")" || true
 [ -n "$XRAY_URL" ] || XRAY_URL="$GH/XTLS/Xray-core/releases/download/v${XRAY_DL_VERSION}/Xray-linux-$( [ "$ARCH" = "arm64" ] && echo arm64-v8a || echo 64 ).zip"
 rm -f /tmp/xray.zip
 fetch_github_file "$XRAY_URL" /tmp/xray.zip \
   || fail "Xray 下载失败 (反代与直连都没成): $XRAY_URL"
-# 上游 Xray 的 release 不附带仓库内的固定摘要, 所以这里给一个**可选**的钉扎开关:
-#   ZP_XRAY_SHA256_AMD64=<hex> / ZP_XRAY_SHA256_ARM64=<hex>
-# 提供时只接受逐字节相等; 不提供时打印警告并继续 (至少做 zip 结构校验, 挡住"反代回 HTML")。
+# 供应链校验优先级: 环境变量显式钉扎 > GitHub Release API 官方 digest > 仅 zip 结构校验(告警)
 case "$ARCH" in
   arm64) XRAY_SHA_ENV="ZP_XRAY_SHA256_ARM64" ;;
   *)     XRAY_SHA_ENV="ZP_XRAY_SHA256_AMD64" ;;
 esac
 XRAY_SHA_EXPECT="${!XRAY_SHA_ENV:-}"
+XRAY_SHA_SRC="$XRAY_SHA_ENV"
+if [ -z "$XRAY_SHA_EXPECT" ] && [ -n "$XRAY_API_SHA" ]; then
+  XRAY_SHA_EXPECT="$XRAY_API_SHA"
+  XRAY_SHA_SRC="GitHub Release API digest (${XRAY_API_TAG:-latest})"
+fi
 XRAY_ZIP_SHA="$(sha256_file /tmp/xray.zip 2>/dev/null || true)"
 if [ -n "$XRAY_SHA_EXPECT" ]; then
   if [ "$(printf '%s' "$XRAY_SHA_EXPECT" | tr 'A-F' 'a-f')" != "$XRAY_ZIP_SHA" ]; then
-    fail "Xray 压缩包 SHA256 与 $XRAY_SHA_ENV 不一致 (期望 $XRAY_SHA_EXPECT, 实际 ${XRAY_ZIP_SHA:-无法计算})
-       下载源可能被投毒或版本已变更; 确认后清除该变量并显式指定 XRAY_VERSION 再试。"
+    fail "Xray 压缩包 SHA256 与 $XRAY_SHA_SRC 不一致 (期望 $XRAY_SHA_EXPECT, 实际 ${XRAY_ZIP_SHA:-无法计算})
+       下载源可能被投毒或版本已变更; 拒绝安装被篡改的二进制。"
   fi
-  ok "Xray 压缩包 SHA256 与 $XRAY_SHA_ENV 一致"
+  ok "Xray 压缩包 SHA256 校验通过 ($XRAY_SHA_SRC)"
 else
-  warn "未固定 Xray 压缩包 SHA256 (设 $XRAY_SHA_ENV=<hex> 可钉死; 本次只校验 zip 结构, 实际 ${XRAY_ZIP_SHA:-未知})"
+  warn "未获取到 Xray 官方 SHA256 (设 $XRAY_SHA_ENV=<hex> 可钉死; 本次只校验 zip 结构, 实际 ${XRAY_ZIP_SHA:-未知})"
 fi
 unzip -t /tmp/xray.zip >/dev/null 2>&1 \
   || fail "Xray 压缩包结构校验失败 (反代可能回了一页 HTML): $XRAY_URL"
@@ -624,16 +664,20 @@ case "$ARCH" in
   i386|i686)     HY_ARCH="386" ;;
   *)             HY_ARCH="$ARCH" ;;
 esac
-HY_JSON="$(curl -fsSL --max-time 20 "$GH_API/repos/apernet/hysteria/releases/latest" || true)"
-HY_TAG="$(printf '%s' "$HY_JSON" | grep -oP '"tag_name":\\s*"\\Kv?[^"]+' | head -1 || true)"
-HY_URL="$(printf '%s' "$HY_JSON" | grep -oE '"browser_download_url": *"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/' | grep -E "hysteria-linux-${HY_ARCH}(-v[0-9]+(\\.[0-9]+)*)?(\\.tar\\.gz)?$" | head -1 || true)"
-[ -n "$HY_URL" ] || HY_URL="$GH/apernet/hysteria/releases/latest/download/hysteria-linux-${HY_ARCH}"
-HY_TAG="${HY_TAG#v}"; HY_TAG="${HY_TAG:-latest}"
+HY_JSON="$(curl -fsSL --max-time 20 "$GH_API/repos/HyNetworks/hysteria/releases/latest" || true)"
+HY_TAG=""
+HY_URL=""
+HY_API_SHA=""
+IFS=$'\t' read -r HY_TAG HY_URL HY_API_SHA <<< "$(printf '%s' "$HY_JSON" | parse_release_asset "^hysteria-linux-${HY_ARCH}(-v[0-9]+(\\.[0-9]+)*)?(\\.tar\\.gz)?$")" || true
+[ -n "$HY_URL" ] || HY_URL="$GH/HyNetworks/hysteria/releases/latest/download/hysteria-linux-${HY_ARCH}"
+HY_TAG="${HY_TAG#app/}"; HY_TAG="${HY_TAG#v}"; HY_TAG="${HY_TAG:-latest}"
 HY_DL_OK=0
+HY_FROM_CDN=0
 if fetch_github_file "$HY_URL" /tmp/hysteria-dl; then
   HY_DL_OK=1
 elif curl -fsSL --connect-timeout 10 --max-time 180 -o /tmp/hysteria-dl "https://download.hysteria.network/app/latest/hysteria-linux-${HY_ARCH}" 2>/dev/null && [ -s /tmp/hysteria-dl ]; then
   HY_DL_OK=1
+  HY_FROM_CDN=1
 fi
 if [ "$HY_DL_OK" = "1" ]; then
   case "$HY_ARCH" in
@@ -641,10 +685,15 @@ if [ "$HY_DL_OK" = "1" ]; then
     *)     HY_SHA_ENV="ZP_HYSTERIA_SHA256_AMD64" ;;
   esac
   HY_SHA_EXPECT="${!HY_SHA_ENV:-}"
+  HY_SHA_SRC="$HY_SHA_ENV"
+  if [ -z "$HY_SHA_EXPECT" ] && [ -n "$HY_API_SHA" ] && [ "$HY_FROM_CDN" = "0" ]; then
+    HY_SHA_EXPECT="$HY_API_SHA"
+    HY_SHA_SRC="GitHub Release API digest (${HY_TAG})"
+  fi
   HY_DL_SHA="$(sha256_file /tmp/hysteria-dl 2>/dev/null || true)"
   if [ -n "$HY_SHA_EXPECT" ] && [ "$(printf '%s' "$HY_SHA_EXPECT" | tr 'A-F' 'a-f')" != "$HY_DL_SHA" ]; then
-    fail "Hysteria 产物 SHA256 与 $HY_SHA_ENV 不一致 (期望 $HY_SHA_EXPECT, 实际 ${HY_DL_SHA:-无法计算})
-       确认后清除该变量再试 (或指定版本), 不要带着被替换的二进制继续部署。"
+    fail "Hysteria 产物 SHA256 与 $HY_SHA_SRC 不一致 (期望 $HY_SHA_EXPECT, 实际 ${HY_DL_SHA:-无法计算})
+       下载源可能被篡改, 拒绝继续部署。"
   fi
   cp -f /tmp/hysteria-dl "$HYSTERIA_BIN.tmp" 2>/dev/null && chmod +x "$HYSTERIA_BIN.tmp" 2>/dev/null || true
   if [ -x "$HYSTERIA_BIN.tmp" ] && "$HYSTERIA_BIN.tmp" version >/dev/null 2>&1; then
@@ -659,9 +708,9 @@ if [ "$HY_DL_OK" = "1" ]; then
   fi
   rm -f "$HYSTERIA_BIN.tmp" 2>/dev/null || true
   if [ -n "$HY_SHA_EXPECT" ]; then
-    ok "Hysteria $HY_TAG (SHA256 与 $HY_SHA_ENV 一致)"
+    ok "Hysteria $HY_TAG (SHA256 校验通过: $HY_SHA_SRC)"
   else
-    warn "未固定 Hysteria 产物 SHA256 (设 $HY_SHA_ENV=<hex> 可钉死; 实际 ${HY_DL_SHA:-未知})"
+    warn "未获取到 Hysteria 官方 SHA256 (设 $HY_SHA_ENV=<hex> 可钉死; 实际 ${HY_DL_SHA:-未知})"
   fi
 else
   warn "Hysteria 下载失败 (Hysteria 2 节点不可用, 其余协议正常)"

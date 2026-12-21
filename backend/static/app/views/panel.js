@@ -4,7 +4,8 @@
  *  登进面板 (节点凭据一律不动); 换域名则是一次真正的部署: 重签证书 → 重写
  *  nginx / xray 配置 → 热重载 → 验证 → 把浏览器带到新地址。
  */
-import { $, esc, escAttr, toast } from "../lib/dom.js";
+import { $, esc, escAttr, toast, copyText } from "../lib/dom.js";
+import { fmtTime } from "../lib/format.js";
 import { openConfirm } from "../lib/dialog.js";
 import { api, sleep, markDisconnected } from "../lib/api.js";
 import { S, reloadDash, redrawDash } from "../lib/state.js";
@@ -21,14 +22,19 @@ function normalizeDomain(raw) {
 
 const isIpHost = (h) => /^\d{1,3}(\.\d{1,3}){3}$/.test(String(h || ""));
 
+let _totpSetupDraft = null;
+let _totpFreshCodes = null;
+
 export function renderPanel(d) {
   const grid = $("#panel-grid");
   if (!grid) return;
   const note = $("#panel-note");
   if (note) note.textContent = `面板地址 ${d.panel_url || ""}`;
-  grid.innerHTML = accountCard(d) + domainCard(d);
+  grid.innerHTML = accountCard(d) + domainCard(d) + totpCard(d) + sessionsAndSubCard(d);
   bindAccount(d);
   bindDomain(d);
+  bindTotp(d);
+  bindSessionsAndSub(d);
 }
 
 /* ---------------- 管理员账号 ---------------- */
@@ -284,4 +290,279 @@ async function reachable(target, timeoutMs = 5000) {
   } catch (e) {
     return false;
   } finally { clearTimeout(timer); }
+}
+
+/* ---------------- 两步验证 (TOTP 2FA) ---------------- */
+function totpCard(d) {
+  const sec = (d.security || {}).totp || {};
+  const enabled = Boolean(sec.enabled);
+  const remain = Number(sec.recovery_remaining || 0);
+  const pill = enabled
+    ? `<span class="pill ok">已开启 · 剩余恢复码 ${remain} 组</span>`
+    : `<span class="pill">未开启</span>`;
+
+  let body = "";
+  if (_totpFreshCodes && _totpFreshCodes.length) {
+    const items = _totpFreshCodes.map((c) => `<code>${esc(c)}</code>`).join("");
+    body = `
+      <div class="hint-box mt-3">
+        <div><b>请立即保存这 ${_totpFreshCodes.length} 组一次性恢复码（仅展示这一次）</b></div>
+        <div class="totp-codes mt-2">${items}</div>
+        <div class="row mt-3">
+          <button type="button" class="btn small" id="btn-totp-copy-codes">复制全部恢复码</button>
+          <button type="button" class="btn ghost small" id="btn-totp-dismiss-codes">我已妥善保存</button>
+        </div>
+      </div>`;
+  } else if (!enabled) {
+    if (_totpSetupDraft) {
+      body = `
+        <div class="totp-setup mt-3">
+          <img class="totp-qr" src="${escAttr(_totpSetupDraft.qr_svg)}" alt="两步验证二维码">
+          <div class="totp-setup-info">
+            <div class="muted fs-sm">用认证器 App（Google Authenticator / 1Password / Bitwarden）扫码，或手动录入密钥：</div>
+            <div class="row mt-2">
+              <code class="mono fs-sm" id="totp-secret-text">${esc(_totpSetupDraft.secret)}</code>
+              <button type="button" class="btn ghost small" id="btn-totp-copy-secret">复制密钥</button>
+            </div>
+            <div class="adv-grid mt-3">
+              <div class="field"><label for="totp-enable-pass">当前密码</label>
+                <input type="password" id="totp-enable-pass" autocomplete="current-password" placeholder="验证身份"></div>
+              <div class="field"><label for="totp-enable-code">6 位验证码</label>
+                <input id="totp-enable-code" inputmode="numeric" autocomplete="one-time-code" placeholder="输入 App 显示的 6 位数字" maxlength="8"></div>
+            </div>
+            <div class="row mt-2">
+              <button type="button" class="btn small" id="btn-totp-confirm">验证并开启</button>
+              <button type="button" class="btn ghost small" id="btn-totp-cancel">取消</button>
+            </div>
+          </div>
+        </div>`;
+    } else {
+      body = `
+        <div class="note mt-3">
+          开启后，登录面板除了用户名密码外，还需输入认证器 App 的 6 位动态码，显著降低密码泄露风险。
+          支持 8 组一次性恢复码，也可随时在服务器终端用 <b>z totp-reset</b> 紧急关闭。
+        </div>
+        <div class="field mt-3"><label for="totp-start-pass">当前密码（验证后生成绑定二维码）</label>
+          <input type="password" id="totp-start-pass" autocomplete="current-password" placeholder="输入当前登录密码"></div>
+        <div class="row mt-2">
+          <button type="button" class="btn small" id="btn-totp-start">开始配置两步验证</button>
+        </div>`;
+    }
+  } else {
+    body = `
+      <div class="note mt-3">
+        两步验证已生效（启用时间 ${sec.enabled_at ? esc(fmtTime(sec.enabled_at)) : "—"}）。
+        当前剩余 <b>${remain}</b> 组一次性恢复码；丢失手机与恢复码时可在服务器 SSH 执行 <b>z totp-reset</b>。
+      </div>
+      <div class="adv-grid mt-3">
+        <div class="field"><label for="totp-manage-pass">当前密码</label>
+          <input type="password" id="totp-manage-pass" autocomplete="current-password" placeholder="验证身份"></div>
+        <div class="field"><label for="totp-manage-code">当前 6 位验证码（关闭时也可用恢复码）</label>
+          <input id="totp-manage-code" inputmode="text" autocomplete="one-time-code" placeholder="6 位动态码" maxlength="16"></div>
+      </div>
+      <div class="row mt-2">
+        <button type="button" class="btn ghost small" id="btn-totp-regen">重发恢复码</button>
+        <button type="button" class="btn ghost small danger" id="btn-totp-disable">关闭两步验证</button>
+      </div>`;
+  }
+
+  return `<div class="card">
+    <div class="row-between">
+      <span class="badge vless">两步验证 (TOTP)</span>
+      ${pill}
+    </div>
+    ${body}
+  </div>`;
+}
+
+function bindTotp(d) {
+  const copyCodes = $("#btn-totp-copy-codes");
+  if (copyCodes) copyCodes.onclick = () => copyText((_totpFreshCodes || []).join("\n"));
+  const dismissCodes = $("#btn-totp-dismiss-codes");
+  if (dismissCodes) dismissCodes.onclick = () => { _totpFreshCodes = null; renderPanel(S.dash || d); };
+
+  const startBtn = $("#btn-totp-start");
+  if (startBtn) startBtn.onclick = async () => {
+    const current_password = ($("#totp-start-pass") || {}).value || "";
+    if (!current_password) return toast("请先输入当前密码");
+    startBtn.disabled = true;
+    startBtn.textContent = "生成中…";
+    try {
+      const res = await api("/api/security/totp/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current_password }),
+      });
+      _totpSetupDraft = res;
+      renderPanel(S.dash || d);
+    } catch (e) {
+      toast("生成失败: " + e.message);
+      startBtn.disabled = false;
+      startBtn.textContent = "开始配置两步验证";
+    }
+  };
+
+  const copySecret = $("#btn-totp-copy-secret");
+  if (copySecret && _totpSetupDraft) copySecret.onclick = () => copyText(_totpSetupDraft.secret);
+
+  const cancelBtn = $("#btn-totp-cancel");
+  if (cancelBtn) cancelBtn.onclick = () => { _totpSetupDraft = null; renderPanel(S.dash || d); };
+
+  const confirmBtn = $("#btn-totp-confirm");
+  if (confirmBtn) confirmBtn.onclick = async () => {
+    const current_password = ($("#totp-enable-pass") || {}).value || "";
+    const code = (($("#totp-enable-code") || {}).value || "").trim();
+    if (!current_password) return toast("请先输入当前密码");
+    if (!code) return toast("请输入认证器显示的 6 位验证码");
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = "验证中…";
+    try {
+      const res = await api("/api/security/totp/enable", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current_password, code }),
+      });
+      _totpSetupDraft = null;
+      _totpFreshCodes = res.recovery_codes || [];
+      S.dash = res;
+      redrawDash(true);
+      toast("两步验证已开启，请妥善保存恢复码");
+    } catch (e) {
+      toast("开启失败: " + e.message);
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = "验证并开启";
+    }
+  };
+
+  const regenBtn = $("#btn-totp-regen");
+  if (regenBtn) regenBtn.onclick = async () => {
+    const current_password = ($("#totp-manage-pass") || {}).value || "";
+    const code = (($("#totp-manage-code") || {}).value || "").trim();
+    if (!current_password || !code) return toast("请填写当前密码与 6 位验证码");
+    regenBtn.disabled = true;
+    try {
+      const res = await api("/api/security/totp/recovery/regenerate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current_password, code }),
+      });
+      _totpFreshCodes = res.recovery_codes || [];
+      S.dash = res;
+      redrawDash(true);
+      toast("已生成新的恢复码，旧恢复码已作废");
+    } catch (e) {
+      toast("重发失败: " + e.message);
+      regenBtn.disabled = false;
+    }
+  };
+
+  const disableBtn = $("#btn-totp-disable");
+  if (disableBtn) disableBtn.onclick = () => {
+    const current_password = ($("#totp-manage-pass") || {}).value || "";
+    const code = (($("#totp-manage-code") || {}).value || "").trim();
+    if (!current_password || !code) return toast("请先填写当前密码与验证码或恢复码");
+    openConfirm({
+      title: "关闭管理员两步验证?",
+      okLabel: "确认关闭",
+      html: `<div class="qr-sub">关闭后登录面板仅验证用户名与密码，现有密钥和恢复码会立即清除。</div>`,
+      onOk: async () => {
+        try {
+          const res = await api("/api/security/totp/disable", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ current_password, code }),
+          });
+          _totpFreshCodes = null;
+          _totpSetupDraft = null;
+          S.dash = res;
+          redrawDash(true);
+          toast("两步验证已关闭");
+        } catch (e) {
+          toast("关闭失败: " + e.message);
+        }
+      },
+    });
+  };
+}
+
+/* ---------------- 在线会话 & 订阅令牌轮换 ---------------- */
+function sessionsAndSubCard(d) {
+  const sessions = ((d.security || {}).sessions) || [];
+  const rows = sessions.length
+    ? sessions.map((item) => `
+      <div class="session-row">
+        <div class="session-meta">
+          <div><b>${esc(item.ua || "浏览器会话")}</b>${item.current ? ' <span class="pill ok">本机</span>' : ""}</div>
+          <div class="muted fs-xs">IP ${esc(item.ip || "unknown")} · 登录于 ${item.created ? esc(fmtTime(item.created)) : "—"} · ID ${esc(item.sid)}</div>
+        </div>
+        <button type="button" class="btn ghost small danger" data-revoke-sid="${escAttr(item.sid)}">${item.current ? "退出本机" : "踢出"}</button>
+      </div>`).join("")
+    : `<div class="muted fs-sm">暂无可展示的活跃会话</div>`;
+
+  return `<div class="card">
+    <div class="row-between">
+      <span class="badge trojan">会话与订阅安全</span>
+      <span class="muted fs-sm">在线会话 ${sessions.length} 个</span>
+    </div>
+    <div class="session-list mt-3">${rows}</div>
+    <div class="field mt-3">
+      <label for="sub-rotate-pass">轮换主订阅地址（防订阅链接泄露）</label>
+      <div class="row">
+        <input type="password" id="sub-rotate-pass" autocomplete="current-password" placeholder="输入当前密码后轮换">
+        <button type="button" class="btn ghost small danger" id="btn-sub-rotate">轮换订阅令牌</button>
+      </div>
+    </div>
+    <div class="note">轮换后旧 <code>/sub/…</code> 链接立即失效，手机/电脑客户端需重新导入新订阅；已接入的路由器使用独立设备凭据，不受影响。</div>
+  </div>`;
+}
+
+function bindSessionsAndSub(d) {
+  document.querySelectorAll("[data-revoke-sid]").forEach((btn) => {
+    btn.onclick = async () => {
+      const sid = btn.dataset.revokeSid;
+      btn.disabled = true;
+      try {
+        const res = await api(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+        if (res.revoked_self) {
+          toast("已退出当前会话");
+          setTimeout(() => location.reload(), 600);
+          return;
+        }
+        toast("已踢出该登录会话");
+        await reloadDash(true);
+      } catch (e) {
+        toast("操作失败: " + e.message);
+        btn.disabled = false;
+      }
+    };
+  });
+
+  const rotateBtn = $("#btn-sub-rotate");
+  if (rotateBtn) rotateBtn.onclick = () => {
+    const current_password = ($("#sub-rotate-pass") || {}).value || "";
+    if (!current_password) return toast("请先输入当前密码");
+    openConfirm({
+      title: "轮换主订阅令牌?",
+      okLabel: "确认轮换",
+      html: `<div class="qr-sub">将立即生成新的 <code>/sub/…</code> 订阅地址并作废旧链接。手机和电脑客户端需重新导入订阅；路由器端不受影响，服务无需重启。</div>`,
+      onOk: async () => {
+        rotateBtn.disabled = true;
+        try {
+          const res = await api("/api/subscription/rotate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ current_password }),
+          });
+          const passEl = $("#sub-rotate-pass");
+          if (passEl) { passEl.value = ""; delete passEl.dataset.draft; }
+          S.dash = res;
+          redrawDash(true);
+          toast(res.detail || "已轮换订阅令牌");
+        } catch (e) {
+          toast("轮换失败: " + e.message);
+          rotateBtn.disabled = false;
+        }
+      },
+    });
+  };
 }

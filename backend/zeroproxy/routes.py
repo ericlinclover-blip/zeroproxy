@@ -56,8 +56,10 @@ from . import (
     geodata,
     hysteria_config,
     router_client,
+    security_routes,
     services,
     share_links,
+    totp,
     update,
     wireguard,
     xray_config,
@@ -302,8 +304,10 @@ def _issue_session(state: dict, request: Request, response: Response) -> None:
     sessions[token] = {
         "username": state["admin"]["username"],
         "created": now,
+        "last_seen": now,
         "expires": now + SESSION_TTL,
         "ip": _client_ip(request),
+        "ua": security_routes.summarize_ua(request.headers.get("user-agent", "")),
     }
     # 直连 https (含面板自签) 或经 https 反代 (X-Forwarded-Proto) 时启用 Secure 标记;
     # 若回退到明文 HTTP 访问则不启用 (否则 Cookie 会被浏览器丢弃)。
@@ -896,6 +900,7 @@ def setup(payload: SetupIn, request: Request):
 class LoginIn(BaseModel):
     username: str
     password: str
+    totp_code: str = ""
 
 
 @router.post("/api/login")
@@ -934,11 +939,43 @@ def login(payload: LoginIn, request: Request):
                 response.headers["Retry-After"] = str(block)
             return response
 
+        # 开启 TOTP 两步验证时: 账号密码验证通过后才提示需要验证码 (密码错时不泄露 2FA 状态)
+        totp_method = ""
+        if totp.enabled(state):
+            supplied = (payload.totp_code or "").strip()
+            if not supplied:
+                return JSONResponse(
+                    {"error": "请输入两步验证码或恢复码", "totp_required": True},
+                    status_code=401,
+                )
+            ok_2fa, totp_method = totp.verify_login(state, supplied)
+            if not ok_2fa:
+                block = _login_failed(state, bucket)
+                config.audit(state, "login_totp_failed", f"user={payload.username[:32]}", actor=ip)
+                save_state(state)
+                response = JSONResponse(
+                    {"error": "两步验证码或恢复码无效", "totp_required": True},
+                    status_code=401,
+                )
+                if block:
+                    response.headers["Retry-After"] = str(block)
+                return response
+
+        # 老参数算出的密码哈希在登录成功后顺手升级到当前 PBKDF2 迭代轮数
+        if crypto.password_needs_rehash(state["admin"]["password_hash"]):
+            state["admin"]["password_hash"] = crypto.hash_password(payload.password)
+
         _login_succeeded(state, bucket)
         _clean_sessions(state)
         response = JSONResponse({"ok": True})
         _issue_session(state, request, response)
-        config.audit(state, "login", actor=f"{payload.username}@{ip}")
+        detail = ""
+        if totp_method == "recovery":
+            left = totp.public_view(state)["recovery_remaining"]
+            detail = f"2fa=recovery (剩余恢复码 {left} 组)"
+        elif totp_method == "totp":
+            detail = "2fa=totp"
+        config.audit(state, "login", detail, actor=f"{payload.username}@{ip}")
         save_state(state)
     return response
 
@@ -1246,6 +1283,9 @@ def _dash_fingerprint(state: dict) -> str:
         state.get("hysteria_hopping", False),
         geo_state,
         (state.get("cert") or {}).get("type", ""),
+        totp.enabled(state),
+        len(state.get("sessions") or {}),
+        str(state.get("subscription_token") or "")[:8],
         *node_states,
         *chain_states,
         exit_state,
@@ -1329,6 +1369,7 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
         "audit_facets": audit["facets"],
         "audit_stats": audit["stats"],
         "audit_more": audit["has_more"],
+        "security": security_routes.security_view(state, _session_of(state, request)),
         "system": system,
         "observed_at": int(time.time()),
         # 数据指纹: 前端据此判断"这次轮询有没有实际变化", 无变化则拉长自动刷新间隔
@@ -5803,3 +5844,6 @@ def client_report(payload: DeviceReportIn, request: Request):
             # 所以这个值就是本机 WAN 的出口地址。相等 = 探针没走代理 (见 README 8.86)。
             "ip": _client_ip(request),
         }
+
+
+router.include_router(security_routes.router)

@@ -1,6 +1,8 @@
 # ZeroProxy
 
-当前面板版本：**v2.22.1**。修复新 VPS 首次申请证书时 Certbot 工作目录和日志目录缺失的问题。路由器架构改造（v2.17.0）：**客户端 v1.4.62 / zpcore v1.4.0**，新增有界并发心跳、逐面板控制意图缓存和独立状态时效；新增安装接入可恢复配对、内核续传、组件合包和安装进度确认。详见 [安装接入改造](docs/ROUTER-ONBOARDING-1.4.62.md) 与 [架构审查、实现与迁移边界](docs/ROUTER-ARCHITECTURE-1.4.61.md)。
+当前面板版本：**v2.23.0**。新增管理员 RFC 6238 **TOTP 两步验证（2FA）与 8 组一次性恢复码**（支持服务器终端 `z totp-reset` 紧急恢复）、**在线登录会话可视化与单会话精确踢出**、**主订阅令牌一键轮换**（不中断已接入路由器），并升级 `install.sh` 首次安装 Xray / Hysteria 2 的**官方 GitHub Release API SHA-256 自动校验**与 `HyNetworks/hysteria` 仓库迁移（支持 `ZP_DIRECT=1` 优先直连）。
+
+上一版修复（v2.22.1）：修复新 VPS 首次申请证书时 Certbot 工作目录和日志目录缺失的问题。路由器架构改造（v2.17.0）：**客户端 v1.4.62 / zpcore v1.4.0**，新增有界并发心跳、逐面板控制意图缓存和独立状态时效；新增安装接入可恢复配对、内核续传、组件合包和安装进度确认。详见 [安装接入改造](docs/ROUTER-ONBOARDING-1.4.62.md) 与 [架构审查、实现与迁移边界](docs/ROUTER-ARCHITECTURE-1.4.61.md)。
 
 上一版客户端交互修复：修复设备页手机／电脑卡片操作溢出，完善键盘切换、复制和下载反馈，并为 Android sing-box 提供独立 VPN 配置。此次升级面板即可，详见 [客户端交互修复与验收](docs/CLIENT-PROFILES-2.16.1.md)。
 
@@ -93,7 +95,7 @@ curl -fsSL https://github.i3.pub/https://raw.githubusercontent.com/ericlinclover
 | **备份 / 恢复** | 一键导出含全部密钥与令牌的备份, 换机或重装后一键还原 (校验和校验, 篡改即拒绝) |
 | **流量统计** | 内置 Xray Stats API (仅 127.0.0.1), 仪表盘按节点展示上下行, 并写入订阅的 `subscription-userinfo` 头 |
 | **订阅恒定, 内容动态** | 订阅 URL 永不变; 节点启停 / 端口变更 / 伪装设置都会自动同步到客户端 |
-| **安全默认值** | 登录限流、会话上限与过期清理、PBKDF2-SHA256(12 万轮)、`state.json` 0600 原子写、CSP/HSTS/no-store 等安全响应头、Origin 校验、无 CORS 通配；nginx 访问日志不记 query、订阅/设备/一次性链接路径不记录；备份可选口令加密 (AES-256-GCM) |
+| **安全默认值** | 登录限流、会话管理与单设备踢出、可选 TOTP 两步验证 + 8 组一次性恢复码（`z totp-reset` 终端兜底）、主订阅令牌一键轮换、PBKDF2-SHA256(12 万轮)、`state.json` 0600 原子写、CSP/HSTS/no-store 等安全响应头、Origin 校验、无 CORS 通配；nginx 访问日志不记 query、订阅/设备/一次性链接路径不记录；备份可选口令加密 (AES-256-GCM) |
 | **一键卸载** | `uninstall.sh`, 与安装对称 (可保留数据或证书) |
 | **启动期自愈** | systemd `ExecStartPre` 跑 `geodata guard`: geo 数据丢失或配置自检不过时, 按当前状态重新生成配置, 保证 Xray 一定能起来 (证书丢失同一路径兜底) |
 | **可回归验证** | `pytest` **466 通过 + 6 skip** (带 `ZP_XRAY_BIN` + `ZP_HYSTERIA2_BIN` 时全通过); `scripts/verify.py` (缺内核二进制时默认非 0 退出, `--allow-skip` 放行; 含**两台机器真跑一条链**与四档数据面路由配置过真 mihomo); `scripts/router_install_check.py` (真的用 shell 跑一遍路由器安装脚本, 含四类机器 / 本机覆盖 / revert 比对 / zpcore 真跑 / 四档数据面四个现场入口一致性矩阵); `scripts/upgrade_sim.sh` (**43 项全绿**, 含坏清单回滚与证书 hook 断言); 另有真 Chromium 的 `browser_check.cjs` / `clients_check.cjs` / `router_ui_check.cjs` 与 `geo_slow_check.cjs` (150 s 慢速桩)。**用例数以脚本自身输出为准** |
@@ -144,7 +146,9 @@ zeroproxy/
 │   │       └── style/             # tokens.css → base.css → components.css
 │   └── zeroproxy/
 │       ├── main.py                # FastAPI 入口 + 安全响应头中间件
-│       ├── config.py              # 状态模型 (state.json v6) / 文件锁 / 引导令牌 / 审计日志 / 备份还原
+│       ├── config.py              # 状态模型 (state.json v8) / 文件锁 / 引导令牌 / 审计日志 / 备份还原
+│       ├── totp.py                # RFC 6238 TOTP 两步验证 / 一次性恢复码 / 防重放 / 二维码
+│       ├── security_routes.py     # 安全子路由: TOTP 生命周期 / 在线会话管理 / 主订阅令牌轮换
 │       ├── crypto.py              # VLESS UUID 派生 / Reality X25519 密钥对 / PBKDF2
 │       ├── xray_config.py         # Xray 配置生成 (Reality / XHTTP / WS / Trojan + Stats API)
 │       ├── chain.py               # 链式代理 (配对码打包 / 解析 / 落地端口分配 / 真实出口 IP 探测)
@@ -215,8 +219,7 @@ zeroproxy/
 
 设计决策:
 
-- **凭据统一**: 用户只输入一次密码 — Trojan / Hysteria 2 直接使用该口令, VLESS UUID 由
-  `SHA256(用户名+密码)` 确定性派生, 重新生成配置时 UUID 恒定, 客户端无需重新导入。
+- **凭据隔离与稳定**: 用户只输入一次面板登录密码 — VLESS UUID 采用独立随机 `UUIDv4`（与管理员口令完全解耦，避免从订阅链接离线爆破面板密码）并持久化在 `state.json` 中，重新生成配置时保持恒定，客户端无需重新导入；主订阅令牌支持一键轮换，不影响已配对路由器。
 - **Reality 免证书**: 部署时生成 X25519 密钥对 (REALITY 只认 X25519, 用 Ed25519 生成的
   密钥对会让每一次握手都失败 —— 服务端 active、面板全绿、节点却不通), `pbk`/`sid` 随订阅
   分发; 面板可随时改伪装目标 (自动改成 `sni:443`)。
@@ -6438,3 +6441,11 @@ Hysteria 2 的独立设备认证跳过 Python 的站点初始化，继续兼容�
 ### 8.161 v2.22.1：修复新服务器首次签发证书
 
 systemd 在面板启动前为 Certbot 创建工作与日志目录。新安装在域名证书签发失败时显示具体错误，并保留引导令牌供重试。跳转到域名面板前会验证证书链和实际面板响应。
+
+### 8.162 v2.23.0：管理员两步验证、在线会话管理、订阅令牌轮换与核心供应链自动校验（2026-12-21）
+
+新增零外部依赖的 RFC 6238 **TOTP 两步验证（2FA）**与 8 组一次性恢复码（服务端仅存哈希，时间步防重放，登录密码错误时不泄露 2FA 状态，并纳入限流保护）；终端管理工具新增 `z totp-reset`（菜单项 `3`）作为 SSH 紧急关闭兜底。`state.json` 升级至 v8，老状态自动无损迁移，加密/明文备份与恢复完整保留两步验证状态。
+
+面板设置新增**在线会话列表与单会话精确踢出**（以 SHA-256 短 ID 标识，绝不暴露原始 Cookie），以及**主订阅令牌一键轮换**（旧 `/sub/…` 链接立即作废，无需重启代理核心，已接入路由器使用独立凭据不受影响）。相关接口拆分至独立子路由模块 `security_routes.py`，避免继续膨胀 `routes.py`。
+
+`install.sh` 首次安装 Xray 与 Hysteria 2 时自动解析 GitHub Release API 的官方 `digest` 并强制校验 SHA-256，Hysteria 仓库同步迁移至官方 `HyNetworks/hysteria`（保留 `download.hysteria.network` CDN 兜底），默认回退基线更新至已实核验证的 `26.11.9`，并支持 `ZP_DIRECT=1` 供无受限服务器优先直连 GitHub。详见 [v2.23.0 升级说明](docs/SECURITY-UPGRADE-2.23.0.md)。

@@ -172,22 +172,39 @@ $("#login-form").onsubmit = async (event) => {
   btn.textContent = "正在登录…";
   $("#login-form").setAttribute("aria-busy", "true");
   try {
+    const totpInput = $("#login-totp");
+    const totpCode = totpInput ? totpInput.value.trim() : "";
+    const payload = { username: $("#login-user").value.trim(), password: $("#login-pass").value };
+    if (totpCode) payload.totp_code = totpCode;
     await api("/api/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: $("#login-user").value.trim(), password: $("#login-pass").value }),
+      body: JSON.stringify(payload),
     });
     $("#login-pass").value = "";
     $("#login-pass").type = "password";
+    if (totpInput) totpInput.value = "";
+    const totpWrap = $("#login-totp-wrap");
+    if (totpWrap) totpWrap.classList.add("hidden");
     const toggle = document.querySelector('[data-password="login-pass"]');
     toggle.textContent = "显示";
     toggle.setAttribute("aria-pressed", "false");
     toggle.setAttribute("aria-label", "显示密码");
     reloadDash();
   } catch (e) {
-    errBox.textContent = e.message;
-    errBox.classList.remove("hidden");
-    errBox.focus();
+    if (e.body && e.body.totp_required) {
+      const totpWrap = $("#login-totp-wrap");
+      const totpInput = $("#login-totp");
+      if (totpWrap) totpWrap.classList.remove("hidden");
+      errBox.textContent = e.message;
+      errBox.classList.remove("hidden");
+      if (totpInput) totpInput.focus();
+      else errBox.focus();
+    } else {
+      errBox.textContent = e.message;
+      errBox.classList.remove("hidden");
+      errBox.focus();
+    }
   } finally {
     btn.disabled = false;
     btn.innerHTML = '登录面板 <span aria-hidden="true">↗</span>';
@@ -197,6 +214,10 @@ $("#login-form").onsubmit = async (event) => {
 $("#btn-logout").onclick = async () => {
   await api("/api/logout", { method: "POST" });
   S.dash = null;
+  const totpInput = $("#login-totp");
+  const totpWrap = $("#login-totp-wrap");
+  if (totpInput) totpInput.value = "";
+  if (totpWrap) totpWrap.classList.add("hidden");
   show("view-login");
 };
 

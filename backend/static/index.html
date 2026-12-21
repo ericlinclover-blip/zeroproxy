@@ -87,6 +87,7 @@
         <div class="hint-box hidden" id="login-hint" role="status"></div>
         <div class="field"><label for="login-user">用户名</label><input id="login-user" name="username" autocomplete="username" placeholder="输入管理员用户名" spellcheck="false" autocapitalize="none" required></div>
         <div class="field"><label for="login-pass">密码</label><div class="auth-password"><input id="login-pass" name="password" autocomplete="current-password" type="password" placeholder="输入密码" required><button type="button" class="password-toggle" data-password="login-pass" aria-label="显示密码" aria-pressed="false">显示</button></div><small id="login-caps" class="hidden" role="status">大写锁定已开启</small></div>
+        <div class="field hidden" id="login-totp-wrap"><label for="login-totp">两步验证码 / 恢复码</label><input id="login-totp" name="totp_code" autocomplete="one-time-code" inputmode="text" placeholder="输入 6 位验证码或一次性恢复码" spellcheck="false" autocapitalize="characters"><small id="login-totp-help">请打开认证器 App 查看 6 位动态码，或输入备用恢复码。</small></div>
         <div class="err-box hidden" id="login-err" role="alert" tabindex="-1"></div>
         <button type="submit" class="btn auth-submit w-full" id="btn-login">登录面板 <span aria-hidden="true">↗</span></button>
         <p class="auth-form-note">使用初始化时创建的管理员账号登录。</p>

@@ -29,7 +29,8 @@ except ImportError:  # pragma: no cover
 #: v5: 新增 devices (客户端设备注册表, 见 devices.py)
 #: v6: 新增 wireguard (原生 WireGuard 入站 / 每设备 peer, 见 wireguard.py)
 #: v7: 新增 wireguard.awg_* (AmneziaWG 抗 DPI 混淆参数)
-STATE_VERSION = 7
+#: v8: 新增 admin.totp (RFC 6238 两步验证与一次性恢复码)
+STATE_VERSION = 8
 
 
 class StateError(RuntimeError):
@@ -151,7 +152,18 @@ DEFAULTS: dict = {
     "version": STATE_VERSION,
     "configured": False,
     "domain": "",
-    "admin": {"username": "", "password_hash": ""},
+    "admin": {
+        "username": "",
+        "password_hash": "",
+        "totp": {
+            "enabled": False,
+            "secret": "",
+            "pending_secret": "",
+            "recovery_hashes": [],
+            "enabled_at": 0,
+            "last_step": -1,
+        },
+    },
     # 由 用户名+密码 确定性派生的 VLESS UUID (同一凭据始终得到同一 UUID)
     "uuid": "",
     "reality": {
