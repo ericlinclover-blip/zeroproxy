@@ -35,6 +35,9 @@ GEODATA_AUTO_ENV = "ZP_GEODATA_AUTO"
 
 #: WireGuard 到期客户端的回收间隔（秒）。只处理设置了 expires_at 的 peer。
 WIREGUARD_CHECK_INTERVAL = 60
+#: 证书自动续期检查间隔: 每小时看一次, ≤14 天才真正续期 (certbot 耗时可达数分钟)。
+CERT_CHECK_INTERVAL = 3600
+CERT_FIRST_DELAY = 300
 
 
 def _geodata_once() -> None:
@@ -146,6 +149,50 @@ def _wireguard_loop(stop: threading.Event) -> None:
             pass
 
 
+def _cert_once() -> None:
+    """证书 ≤14 天时自动强制续期 (不靠用户记得点「续期」)。
+
+    只在锁内做只读判定; certbot (最长 300s) 在锁外跑, 不堵面板。同一
+    not_after 只自动续一次 (marker 记在 state["cert"]["auto_renewed_not_after"]):
+    续期成功后 days_left 回到 ~90 天, 判定本身就会跳过; marker 兜住
+    「续期成功但 nginx/xray 重载失败」时不每小时重跑一遍 certbot。
+    """
+    with config.locked():
+        state = config.load_state()
+        cert = state.get("cert") or {}
+        if (
+            not state.get("configured")
+            or change_guard.active(state)
+            or cert.get("type") != "letsencrypt"
+            or services.cert_days_left(state) > services.CERT_AUTO_RENEW_DAYS
+            or cert.get("auto_renewed_not_after") == int(cert.get("not_after") or 0)
+        ):
+            return
+    ok, detail = services.renew_cert(state)
+    with config.locked():
+        fresh = config.load_state()
+        fresh_cert = fresh.get("cert") or {}
+        if ok and fresh_cert.get("not_after"):
+            fresh_cert["auto_renewed_not_after"] = int(fresh_cert["not_after"])
+            fresh["cert"] = fresh_cert
+        config.audit(fresh, "cert_auto_renew", detail[:160], actor="scheduler")
+        config.save_state(fresh)
+
+
+def _cert_loop(stop: threading.Event) -> None:
+    if os.environ.get("ZP_CERT_AUTO", "1") == "0":
+        return
+    if stop.wait(CERT_FIRST_DELAY):
+        return
+    while not stop.is_set():
+        try:
+            _cert_once()
+        except Exception:  # 后台单次失败不终止后续检查
+            pass
+        if stop.wait(CERT_CHECK_INTERVAL):
+            return
+
+
 def _change_guard_loop(stop: threading.Event, home: str) -> None:
     if os.environ.get("ZP_CHANGE_GUARD_AUTO", "1") == "0":
         return
@@ -181,6 +228,8 @@ async def lifespan(app: FastAPI):
     threading.Thread(
         target=_wireguard_loop, args=(stop,), daemon=True, name="zp-wireguard"
     ).start()
+    # 证书自动续期 (每小时检查; ≤14 天才真正跑 certbot --force-renewal)
+    threading.Thread(target=_cert_loop, args=(stop,), daemon=True, name="zp-cert").start()
     # 顶部「出口 IP」卡片要显示本机公网 IP, 而云主机的公网 IP 不在网卡上 (NAT /
     # 弹性 IP), 只能问一次外部回显服务。启动时先读, 免得用户打开面板看到一片"—";
     # 之后由 services 按 TTL 在后台自己刷。ZP_PUBLIC_IP=0 可整体关闭 (测试离线跑)。

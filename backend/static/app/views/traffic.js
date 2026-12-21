@@ -914,6 +914,7 @@ export function renderSystem(d) {
       <div class="kv mt-3"><span class="k">类型</span><span>${certName}</span></div>
       <div class="kv"><span class="k">剩余有效期</span><span>${days} 天</span></div>
       <div class="bar"><i data-w="${barPct}" data-bg="${barColor}"></i></div>
+      ${c.warning ? '<div class="note">⚠ 剩余 ≤7 天 — 请立即续期; 系统会在 ≤14 天时自动强制续期 (certbot.timer 兜底), 若仍到期请检查 80 端口与 DNS。</div>' : ""}
       ${c.type === "selfsigned" ? '<div class="note">自签证书: 客户端已带 allowInsecure, 不影响使用; 点「申请证书」可再试一次 Let\'s Encrypt (需域名已解析、80 端口可达)</div>' : ""}
     </div>
     <div class="card">
@@ -937,6 +938,7 @@ export function renderSystem(d) {
       <div class="row">
         <button class="btn small" id="btn-backup">导出备份 (可选加密)</button>
         <button class="btn ghost small" id="btn-restore">从备份恢复</button>
+        <a class="btn ghost small" href="/api/diagnose/bundle" download>导出诊断包</a>
         <input type="file" id="restore-file" class="hidden"
           accept="application/json,.json,.enc,.zpbackup,application/octet-stream">
       </div>

@@ -3978,6 +3978,57 @@ def test_cert_view_reads_disk_not_after_for_letsencrypt(configured, home):
     assert view["days_left"] > 300
 
 
+def test_cert_view_warns_within_seven_days(configured):
+    """≤7 天必须 warning=True, 前端才红条 + 提示立即续期。"""
+    import time
+
+    from zeroproxy import routes
+
+    state = config.load_state()
+    state["cert"] = {
+        "type": "letsencrypt", "cert_file": "", "key_file": "",
+        "not_after": int(time.time()) + 3 * 86400,
+    }
+    view = routes._cert_view(state)
+    assert 2 <= view["days_left"] <= 3 and view["warning"] is True
+    assert view["auto_renew_days"] == 14
+
+
+def test_cert_auto_renew_triggers_within_fourteen_days(configured, monkeypatch):
+    """main._cert_once: ≤14 天自动调 renew_cert, >14 天不动。"""
+    import time
+
+    from zeroproxy import main, services
+
+    calls = []
+    monkeypatch.setattr(services, "renew_cert", lambda st: calls.append(1) or (True, "ok"))
+    state = config.load_state()
+    state["cert"] = {
+        "type": "letsencrypt", "cert_file": "", "key_file": "",
+        "not_after": int(time.time()) + 10 * 86400,
+    }
+    with config.locked():
+        config.save_state(state)
+    main._cert_once()
+    assert calls == [1]
+    state["cert"]["not_after"] = int(time.time()) + 40 * 86400
+    state["cert"]["auto_renewed_not_after"] = 0
+    with config.locked():
+        config.save_state(state)
+    main._cert_once()
+    assert calls == [1]  # 40 天: 不续
+
+
+def test_diagnose_bundle_excludes_secrets(client, configured):
+    """诊断包: 有 checks + cert + 版本, 但不含管理员口令哈希 / 订阅令牌。"""
+    resp = client.get("/api/diagnose/bundle")
+    assert resp.status_code == 200
+    assert "zeroproxy-diagnose-" in resp.headers["content-disposition"]
+    body = resp.json()
+    assert body["checks"] and "cert" in body and body["version"]
+    assert "password_hash" not in resp.text and "sub_token" not in resp.text
+
+
 # ---------------------------------------------------------------- 操作记录 (审计日志)
 
 def test_audit_ids_are_monotonic_and_repeats_coalesce(home):

@@ -393,7 +393,14 @@ def _cert_view(state: dict) -> dict:
         if disk_not_after:
             not_after = disk_not_after
     days_left = max(0, int((not_after - time.time()) // 86400)) if not_after else 0
-    return {**cert, "not_after": not_after, "days_left": days_left}
+    return {
+        **cert,
+        "not_after": not_after,
+        "days_left": days_left,
+        # ≤7 天前端红条 + 提示立即续期; ≤14 天后台自动强制续期接管。
+        "warning": bool(cert.get("type") == "letsencrypt" and not_after and days_left <= services.CERT_WARN_DAYS),
+        "auto_renew_days": services.CERT_AUTO_RENEW_DAYS,
+    }
 
 def _post_setup_redirect(state: dict, request: Request) -> dict:
     """初始化完成后, 要不要把用户直接送到"真证书 + 域名"的面板。
@@ -1538,12 +1545,16 @@ def _diagnose(state: dict) -> list[dict]:
     if cert["type"] == "none":
         add("TLS 证书", False, "尚未申请证书 (Trojan / WS 节点不可用)", fixable=True)
     else:
-        days = max(0, int((cert["not_after"] - time.time()) // 86400)) if cert["not_after"] else 0
+        view = _cert_view(state)  # 磁盘权威: certbot.timer 续期后 state 可能过期
+        days = view["days_left"]
         exists = bool(cert["cert_file"]) and os.path.exists(cert["cert_file"])
+        hint = " · ≤7 天: 低于预警线, 请立即续期" if days <= services.CERT_WARN_DAYS else (
+            " · ≤14 天: 后台自动续期将接管" if cert["type"] == "letsencrypt" and days <= services.CERT_AUTO_RENEW_DAYS else ""
+        )
         add(
             "TLS 证书",
-            exists and days > 7,
-            f"{cert['type']} · 剩余 {days} 天 · {'文件存在' if exists else '文件缺失'}",
+            exists and days > services.CERT_WARN_DAYS,
+            f"{cert['type']} · 剩余 {days} 天 · {'文件存在' if exists else '文件缺失'}{hint}",
             fixable=True,
         )
 
@@ -1640,6 +1651,38 @@ def diagnose(request: Request):
         "checked_at": int(time.time()),
         "summary": f"{sum(1 for c in checks if c['ok'])}/{len(checks)} 项通过",
     }
+
+@router.get("/api/diagnose/bundle")
+def diagnose_bundle(request: Request):
+    """诊断包: 诊断项 + 证书 + 关键配置摘要 (不含私钥/口令哈希, 可直接发给维护者)。"""
+    with config.locked():
+        state = load_state()
+        if not _require_auth(state, request):
+            return _err("未登录", 401)
+    checks = _diagnose(state)
+    payload = {
+        "generated_at": int(time.time()),
+        "version": __import__("zeroproxy").__version__,
+        "domain": state.get("domain"),
+        "configured": bool(state.get("configured")),
+        "cert": _cert_view(state),
+        "ports": state.get("ports") or {},
+        "nodes_enabled": sorted(k for k, v in (state.get("nodes") or {}).items() if isinstance(v, dict) and v.get("enabled")),
+        "wireguard_enabled": bool((state.get("wireguard") or {}).get("enabled")),
+        "chain_entries": len((state.get("chain") or {}).get("entries") or []),
+        "checks": checks,
+        "summary": f"{sum(1 for c in checks if c['ok'])}/{len(checks)} 项通过",
+    }
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    return Response(
+        json.dumps(payload, ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={
+            "content-disposition": f'attachment; filename="zeroproxy-diagnose-{stamp}.json"',
+            "cache-control": "no-store",
+        },
+    )
+
 
 @router.post("/api/repair")
 def repair(request: Request):

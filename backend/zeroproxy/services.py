@@ -557,6 +557,24 @@ def generate_hysteria_cert(host: str) -> tuple[bool, str]:
     return generate_self_signed(host, p["hysteria_cert"], p["hysteria_key"])
 
 
+#: 证书剩余 ≤ 此天数时面板预警 (仪表盘红条 + 诊断项判失败)。
+CERT_WARN_DAYS = 7
+#: 证书剩余 ≤ 此天数时后台自动强制续期 (main._cert_loop; certbot.timer 兜底)。
+CERT_AUTO_RENEW_DAYS = 14
+
+
+def cert_days_left(state: dict) -> int:
+    """证书剩余天数, 磁盘文件是权威来源 (certbot.timer 只写磁盘、不写 state)。"""
+    cert = state.get("cert") or {}
+    not_after = int(cert.get("not_after") or 0)
+    cert_file = cert.get("cert_file") or ""
+    if cert.get("type") == "letsencrypt" and cert_file and os.path.isfile(cert_file):
+        disk = _cert_not_after(cert_file)
+        if disk:
+            not_after = disk
+    return max(0, int((not_after - time.time()) // 86400)) if not_after else 0
+
+
 def renew_cert(state: dict) -> tuple[bool, str]:
     """续期已有证书; 当前还是自签证书时, 补签一次 Let's Encrypt。
 
