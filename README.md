@@ -1,6 +1,8 @@
 # ZeroProxy
 
-当前面板版本：**v2.23.0**。新增管理员 RFC 6238 **TOTP 两步验证（2FA）与 8 组一次性恢复码**（支持服务器终端 `z totp-reset` 紧急恢复）、**在线登录会话可视化与单会话精确踢出**、**主订阅令牌一键轮换**（不中断已接入路由器），并升级 `install.sh` 首次安装 Xray / Hysteria 2 的**官方 GitHub Release API SHA-256 自动校验**与 `HyNetworks/hysteria` 仓库迁移（支持 `ZP_DIRECT=1` 优先直连）。
+当前面板版本：**v2.24.0**。面向网络速度与稳定性进行全栈升级：VPS 内核补齐低延迟防缓冲膨胀参数（`tcp_slow_start_after_idle=0`、`tcp_notsent_lowat=16384`、`netdev_max_backlog=16384`、`somaxconn=8192`、256KB UDP 默认缓冲与 BBRv3 自动探测，随 `install.sh` / `upgrade.sh` 自动落地）；Hysteria 2 与链式 QUIC 内层全面开启 2:5 大流控窗口、PMTU 探测与可选 **Salamander UDP 混淆**（三格式订阅同步下发，90 秒安全确认回滚）；链式代理新增服务端多落地高可用（Xray `observatory` + `balancer` 支持 `leastPing` / `leastLoad` 自动故障切换）；路由器 eBPF 性能模式（`dae`）在接入链式落地节点时自动启用独立 `landing` 策略组，同时兼得线速性能与 AI/流媒体精细分流。详见 [网络速度与稳定性升级](docs/NETWORK-PERFORMANCE-2.24.0.md)。
+
+上一版（v2.23.0）：新增管理员 RFC 6238 **TOTP 两步验证（2FA）与 8 组一次性恢复码**（支持服务器终端 `z totp-reset` 紧急恢复）、**在线登录会话可视化与单会话精确踢出**、**主订阅令牌一键轮换**（不中断已接入路由器），并升级 `install.sh` 首次安装 Xray / Hysteria 2 的**官方 GitHub Release API SHA-256 自动校验**与 `HyNetworks/hysteria` 仓库迁移（支持 `ZP_DIRECT=1` 优先直连）。
 
 上一版修复（v2.22.1）：修复新 VPS 首次申请证书时 Certbot 工作目录和日志目录缺失的问题。路由器架构改造（v2.17.0）：**客户端 v1.4.62 / zpcore v1.4.0**，新增有界并发心跳、逐面板控制意图缓存和独立状态时效；新增安装接入可恢复配对、内核续传、组件合包和安装进度确认。详见 [安装接入改造](docs/ROUTER-ONBOARDING-1.4.62.md) 与 [架构审查、实现与迁移边界](docs/ROUTER-ARCHITECTURE-1.4.61.md)。
 
@@ -146,7 +148,7 @@ zeroproxy/
 │   │       └── style/             # tokens.css → base.css → components.css
 │   └── zeroproxy/
 │       ├── main.py                # FastAPI 入口 + 安全响应头中间件
-│       ├── config.py              # 状态模型 (state.json v8) / 文件锁 / 引导令牌 / 审计日志 / 备份还原
+│       ├── config.py              # 状态模型 (state.json v9) / 文件锁 / 引导令牌 / 审计日志 / 备份还原
 │       ├── totp.py                # RFC 6238 TOTP 两步验证 / 一次性恢复码 / 防重放 / 二维码
 │       ├── security_routes.py     # 安全子路由: TOTP 生命周期 / 在线会话管理 / 主订阅令牌轮换
 │       ├── crypto.py              # VLESS UUID 派生 / Reality X25519 密钥对 / PBKDF2
@@ -6449,3 +6451,11 @@ systemd 在面板启动前为 Certbot 创建工作与日志目录。新安装在
 面板设置新增**在线会话列表与单会话精确踢出**（以 SHA-256 短 ID 标识，绝不暴露原始 Cookie），以及**主订阅令牌一键轮换**（旧 `/sub/…` 链接立即作废，无需重启代理核心，已接入路由器使用独立凭据不受影响）。相关接口拆分至独立子路由模块 `security_routes.py`，避免继续膨胀 `routes.py`。
 
 `install.sh` 首次安装 Xray 与 Hysteria 2 时自动解析 GitHub Release API 的官方 `digest` 并强制校验 SHA-256，Hysteria 仓库同步迁移至官方 `HyNetworks/hysteria`（保留 `download.hysteria.network` CDN 兜底），默认回退基线更新至已实核验证的 `26.11.9`，并支持 `ZP_DIRECT=1` 供无受限服务器优先直连 GitHub。详见 [v2.23.0 升级说明](docs/SECURITY-UPGRADE-2.23.0.md)。
+
+### 8.163 v2.24.0：网络速度与稳定性全栈升级（2026-12-21）
+
+面向跨洋高延迟链路、晚高峰 UDP 限速与高负载交互卡顿做系统级优化：`install.sh` 与 `upgrade.sh` 统一刷新低延迟内核参数（关闭空闲慢启动 `tcp_slow_start_after_idle=0`、设置 `tcp_notsent_lowat=16384` 防多路复用缓冲膨胀、拉大 `netdev_max_backlog` / `somaxconn` 与默认 UDP 缓冲，并在内核原生支持时自动启用 `bbr3`）；`services.server_info()` 新增实时内核参数回显。
+
+Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口（25MB/64MB）与 PMTU 探测（链式 QUIC 客户端同步开启 `fastOpen: true` 与 15s keepalive）；高级设置新增受 90 秒确认回滚保护的 **Salamander UDP 混淆**开关，自动生成独立混淆密钥并同步输出到 `hysteria2://`、Clash/Mihomo、sing-box 三格式订阅。
+
+链式代理新增服务端多落地高可用开关（`off` / `leastPing` / `leastLoad`）：当启用 2 条以上落地且设有默认出口时，Xray 启用顶层 `observatory`（30s 并发健康探测）与 `routing.balancers`，主落地故障自动切流、客户端无感。路由器 eBPF 性能模式（`dae`）在接入链式落地节点时自动启用独立 `landing` 策略组，AI、流媒体与落地自定义规则不再降级到统一组。`state.json` 升至 v9，老版本自动无损迁移。详见 [v2.24.0 升级说明](docs/NETWORK-PERFORMANCE-2.24.0.md)。

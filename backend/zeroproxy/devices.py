@@ -478,7 +478,7 @@ def clean_ui_url(
 REV_FIELDS = (
     "domain", "uuid", "ports", "reality", "xhttp", "nodes", "chain",
     "trojan_password", "hysteria_password", "hysteria_hopping", "hysteria_ports",
-    "hysteria_masquerade", "routing", "geodata",
+    "hysteria_masquerade", "hysteria_obfs", "routing", "geodata",
 )
 
 

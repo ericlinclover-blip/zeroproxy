@@ -497,27 +497,40 @@ esac
 ARCH="$(dpkg --print-architecture 2>/dev/null || true)"   # amd64 / arm64
 [ -n "$ARCH" ] || ARCH="$(uname -m)"
 
-# ---------------- 2. 内核优化: BBR + 拥塞控制 (Role.md 交付物 2) ----------------
-info "配置内核参数: 开启 Google BBR ..."
-cat > /etc/sysctl.d/99-zeroproxy.conf <<'SYSCTL'
-# ZeroProxy 内核优化
+# ---------------- 2. 内核优化: BBR/BBRv3 + 低延迟防膨胀队列 ----------------
+info "配置内核参数: 开启 BBR 与低延迟网络调优 ..."
+ZP_CC="bbr"
+if grep -qw "bbr3" /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+  ZP_CC="bbr3"
+fi
+cat > /etc/sysctl.d/99-zeroproxy.conf <<SYSCTL
+# ZeroProxy 内核优化 (v2.24.0: 低延迟防膨胀 + 高吞吐 QUIC/TCP)
 net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
+net.ipv4.tcp_congestion_control = ${ZP_CC}
+net.core.rmem_default = 262144
+net.core.wmem_default = 262144
 net.core.rmem_max = 67108864
 net.core.wmem_max = 67108864
+net.core.netdev_max_backlog = 16384
+net.core.somaxconn = 8192
 net.ipv4.tcp_rmem = 4096 87380 67108864
 net.ipv4.tcp_wmem = 4096 65536 67108864
 net.ipv4.tcp_mtu_probing = 1
 net.ipv4.tcp_fastopen = 3
+# 消除 AI 流式/网页突发请求在空闲后被打回慢启动的延迟尖峰
+net.ipv4.tcp_slow_start_after_idle = 0
+# 限制发送队列未发字节水位, 显著降低 HTTP/2 / XHTTP / WS 多路复用下的交互卡顿 (防 bufferbloat)
+net.ipv4.tcp_notsent_lowat = 16384
 fs.file-max = 1000000
 # 有 swap 时 (见下面 2a) 也别急着往盘上倒: 内存尖峰照旧能用, 平时优先留在内存里
 vm.swappiness = 10
 SYSCTL
 sysctl --system >/dev/null 2>&1 || true
-if [ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)" = "bbr" ]; then
-  ok "BBR 已启用"
+ZP_CC_ACTIVE="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || true)"
+if [ "$ZP_CC_ACTIVE" = "bbr" ] || [ "$ZP_CC_ACTIVE" = "bbr3" ]; then
+  ok "拥塞控制已启用 (${ZP_CC_ACTIVE}, tcp_slow_start_after_idle=0, tcp_notsent_lowat=16384)"
 else
-  warn "BBR 不可用 (旧内核?), 使用默认拥塞控制"
+  warn "BBR 不可用 (旧内核?), 当前拥塞控制: ${ZP_CC_ACTIVE:-默认}"
 fi
 
 # ---------------- 2a. 小内存机器补一块 swap ----------------

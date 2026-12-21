@@ -298,7 +298,8 @@ def _run_v7_v8_backup(client: TestClient):
     v7["version"] = 7
     v7["admin"].pop("totp", None)
     migrated = config.state_from(v7)
-    assert migrated["version"] == config.STATE_VERSION == 8
+    assert migrated["version"] == config.STATE_VERSION
+    assert config.STATE_VERSION >= 8
     assert migrated["admin"]["totp"]["enabled"] is False
     assert migrated["admin"]["totp"]["recovery_hashes"] == []
 

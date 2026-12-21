@@ -1220,6 +1220,7 @@ def _chain_view(state: dict) -> dict:
         "entries": entries,
         "probe_revision": chain.routing_fingerprint(state),
         "default_out": next((e["id"] for e in entries if e["default_out"]), ""),
+        "failover": xray_config.chain_failover_mode(state),
         # 落地端证书当前指纹 + 是否存在过期指纹 (P2-7)
         "exit_pin": exit_pin,
         "pin_mismatch": bool(pin_mismatch),
@@ -1281,6 +1282,8 @@ def _dash_fingerprint(state: dict) -> str:
     parts = [
         state.get("domain", ""),
         state.get("hysteria_hopping", False),
+        bool((state.get("hysteria_obfs") or {}).get("enabled")),
+        xray_config.chain_failover_mode(state),
         geo_state,
         (state.get("cert") or {}).get("type", ""),
         totp.enabled(state),
@@ -1344,6 +1347,10 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
         "hysteria_ports": state.get("hysteria_ports", []),
         "hysteria_masquerade": state.get("hysteria_masquerade", {}),
         "hysteria_congestion": state.get("hysteria_congestion", "negotiated"),
+        "hysteria_obfs": {
+            "enabled": bool((state.get("hysteria_obfs") or {}).get("enabled")),
+            "has_password": bool((state.get("hysteria_obfs") or {}).get("password")),
+        },
         "reality": {
             "server_name": state["reality"]["server_name"],
             "dest": state["reality"]["dest"],
@@ -1588,6 +1595,8 @@ class SettingsIn(BaseModel):
     reality_sni: str | None = None
     masquerade_url: str | None = None
     hysteria_congestion: str | None = None
+    hysteria_obfs_enabled: bool | None = None
+    chain_failover: str | None = None
     ports: dict[str, int] | None = None
     # 客户端分流模板 (只影响订阅生成, 不动服务端配置)
     template: str | None = None
@@ -1626,7 +1635,11 @@ def update_settings(payload: SettingsIn, request: Request):
         if payload.expected_settings_revision and payload.expected_settings_revision != config.settings_revision(state):
             return _err("分流或服务器配置已被其他操作修改，请重新分析后保存", 409)
         congestion_changed = payload.hysteria_congestion is not None and payload.hysteria_congestion != state["hysteria_congestion"]
-        require_confirmation = payload.require_confirmation or congestion_changed
+        obfs_cur = bool((state.get("hysteria_obfs") or {}).get("enabled"))
+        obfs_changed = payload.hysteria_obfs_enabled is not None and bool(payload.hysteria_obfs_enabled) != obfs_cur
+        failover_cur = xray_config.chain_failover_mode(state)
+        failover_changed = payload.chain_failover is not None and payload.chain_failover != failover_cur
+        require_confirmation = payload.require_confirmation or congestion_changed or obfs_changed or failover_changed
         if require_confirmation and not 30 <= payload.confirmation_timeout <= 300:
             return _err("确认时限应在 30–300 秒之间", 400)
         if congestion_changed:
@@ -1635,6 +1648,8 @@ def update_settings(payload: SettingsIn, request: Request):
             error = hysteria_config.congestion_error(mode, version)
             if error:
                 return _err(error)
+        if failover_changed and payload.chain_failover not in xray_config.CHAIN_FAILOVER_MODES:
+            return _err("链式多落地高可用模式只能是 off / leastPing / leastLoad")
         before = copy.deepcopy(state)
 
         if payload.reality_sni is not None:
@@ -1725,6 +1740,17 @@ def update_settings(payload: SettingsIn, request: Request):
         if congestion_changed:
             state["hysteria_congestion"] = payload.hysteria_congestion
             changed.append(f"hysteria_congestion={payload.hysteria_congestion}")
+
+        if obfs_changed:
+            hy_obfs = state.setdefault("hysteria_obfs", {"enabled": False, "password": ""})
+            hy_obfs["enabled"] = bool(payload.hysteria_obfs_enabled)
+            if hy_obfs["enabled"] and not str(hy_obfs.get("password") or "").strip():
+                hy_obfs["password"] = crypto.new_token(18)
+            changed.append(f"hysteria_obfs={'salamander' if hy_obfs['enabled'] else 'off'}")
+
+        if failover_changed:
+            state.setdefault("chain", {})["failover"] = payload.chain_failover
+            changed.append(f"chain_failover={payload.chain_failover}")
 
         if new_template and new_template != state.get("routing", {}).get("template"):
             state.setdefault("routing", {})["template"] = new_template
@@ -1846,7 +1872,7 @@ def update_settings(payload: SettingsIn, request: Request):
         callback = None
         if require_confirmation:
             identity = change_guard.begin(state, before, "settings",
-                ["ports", "reality", "hysteria_masquerade", "hysteria_congestion", "hysteria_ports", "geodata", "routing"],
+                ["ports", "reality", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing"],
                 payload.confirmation_timeout)
             def callback(steps, error):
                 change_guard.finish(identity, steps, error)

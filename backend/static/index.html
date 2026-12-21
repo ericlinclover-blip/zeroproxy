@@ -447,6 +447,23 @@
           </select>
           <p class="note mt-1" id="adv-hy-congestion-note">选择 BBR 后，服务器忽略客户端申报的带宽，按所选档位控制服务器发送速率。BBR 档位需要 Hysteria 2.8.0 或更新版本。</p>
         </div>
+        <div class="field">
+          <label for="adv-hy-obfs">Hysteria 2 混淆 (Salamander)</label>
+          <select id="adv-hy-obfs" data-draft-select aria-describedby="adv-hy-obfs-note">
+            <option value="off">关闭（默认，直连标准 QUIC）</option>
+            <option value="salamander">开启 Salamander（抗运营商 UDP/QUIC 限速）</option>
+          </select>
+          <p class="note mt-1" id="adv-hy-obfs-note">开启后自动生成独立混淆密钥并同步到三格式订阅（Clash/Mihomo、sing-box、Shadowrocket 均原生支持）；切换后客户端需刷新订阅。</p>
+        </div>
+        <div class="field">
+          <label for="adv-chain-failover">链式多落地自动切换</label>
+          <select id="adv-chain-failover" data-draft-select aria-describedby="adv-chain-failover-note">
+            <option value="off">关闭（固定走默认出口）</option>
+            <option value="leastPing">自动选最低延迟落地 (leastPing)</option>
+            <option value="leastLoad">自动负载均衡与故障转移 (leastLoad)</option>
+          </select>
+          <p class="note mt-1" id="adv-chain-failover-note">当已启用 2 条以上链式落地并设置默认出口时，Xray 每 30 秒后台并发探测各落地健康状态，主落地故障自动切流、客户端无感知。</p>
+        </div>
       </div>
       <label class="mt-4">对外端口</label>
       <div class="adv-grid" id="port-grid"></div>

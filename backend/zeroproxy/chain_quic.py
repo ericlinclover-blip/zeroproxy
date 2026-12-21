@@ -212,6 +212,13 @@ def server_config(state: dict) -> str:
         "bandwidth:\n"
         "  down: 1 gbps\n"
         "  up: 500 mbps\n"
+        "quic:\n"
+        "  initStreamReceiveWindow: 8388608\n"
+        "  maxStreamReceiveWindow: 26843545\n"
+        "  initConnReceiveWindow: 20971520\n"
+        "  maxConnReceiveWindow: 67108864\n"
+        "  maxIdleTimeout: 30s\n"
+        "  disablePathMTUDiscovery: false\n"
     )
 
 
@@ -240,6 +247,14 @@ def client_config(entry: dict, state: dict | None = None) -> str:
     if pin:
         lines.append(f'  pinSHA256: "{pin}"')
     lines.extend([
+        "fastOpen: true",
+        "quic:",
+        "  initStreamReceiveWindow: 8388608",
+        "  maxStreamReceiveWindow: 26843545",
+        "  initConnReceiveWindow: 20971520",
+        "  maxConnReceiveWindow: 67108864",
+        "  keepAlivePeriod: 15s",
+        "  disablePathMTUDiscovery: false",
         "socks5:",
         f"  listen: 127.0.0.1:{int(entry.get('hy_socks_port') or 0)}",
     ])

@@ -253,6 +253,23 @@ def server_info() -> dict:
                     break
         except OSError:
             pass
+    if sys.platform.startswith("linux"):
+        def _sysctl(proc_path: str) -> str:
+            try:
+                with open(proc_path, encoding="utf-8") as fh:
+                    return fh.read().strip()
+            except OSError:
+                return ""
+
+        cc = _sysctl("/proc/sys/net/ipv4/tcp_congestion_control")
+        ssai = _sysctl("/proc/sys/net/ipv4/tcp_slow_start_after_idle")
+        lowat = _sysctl("/proc/sys/net/ipv4/tcp_notsent_lowat")
+        if cc:
+            info["tcp_cc"] = cc
+        if ssai:
+            info["tcp_slow_start_after_idle"] = ssai == "1"
+        if lowat.isdigit():
+            info["tcp_notsent_lowat"] = int(lowat)
     return info
 
 

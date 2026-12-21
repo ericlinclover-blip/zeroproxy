@@ -146,7 +146,24 @@ def render(
         add(f"# 跳过了 dae 不支持的节点: {', '.join(skipped)} (dae 没有 XHTTP 传输)")
     add("")
 
-    add("# 策略降级: dae 当前使用统一 proxy 组；AI/流媒体/落地不保留独立选组。")
+    node_entries: list[tuple[str, str, str]] = []
+    used: set[str] = set()
+    for node_id, link in nodes:
+        key = _ident(node_id)
+        if key in used:
+            suffix = 2
+            while f"{key}_{suffix}" in used:
+                suffix += 1
+            key = f"{key}_{suffix}"
+        used.add(key)
+        node_entries.append((node_id, key, link))
+    chain_keys = [key for node_id, key, _ in node_entries if node_id.startswith("chain-")]
+    has_landing = bool(chain_keys)
+
+    if has_landing:
+        add("# 多策略组: 已为链式落地节点启用独立 landing 组，承载 AI / 流媒体 / 落地精细分流。")
+    else:
+        add("# 策略降级: 未接入链式落地节点，dae 当前使用统一 proxy 组。")
     add("")
     add("global {")
     add(f"    tproxy_port: {TPROXY_PORT}")
@@ -162,17 +179,7 @@ def render(
     add("")
 
     add("node {")
-    # 键名净化之后要防撞名 (两个不同的 id 可能净成同一个键): dae 会因为"同名节点"而只剩
-    # 一个, 那是**静默少一个节点** —— 比报错更难发现, 所以在这里就让它们彼此区分开。
-    used: set[str] = set()
-    for node_id, link in nodes:
-        key = _ident(node_id)
-        if key in used:
-            suffix = 2
-            while f"{key}_{suffix}" in used:
-                suffix += 1
-            key = f"{key}_{suffix}"
-        used.add(key)
+    for _, key, link in node_entries:
         add(f"    {key}: {_quote(link)}")
     add("}")
     add("")
@@ -183,6 +190,11 @@ def render(
     # (取延迟移动平均最小的那个, 且避免个别抖动把整组带偏)。
     add("        policy: min_moving_avg")
     add("    }")
+    if has_landing:
+        add("    landing {")
+        add(f"        filter: name({', '.join(chain_keys)})")
+        add("        policy: min_moving_avg")
+        add("    }")
     add("}")
     add("")
 
@@ -215,8 +227,14 @@ def render(
 
     # 与 Clash 同序：block > landing > ai > streaming > proxy > direct。
     custom = share_links.custom_rules_of(state)
+    landing_target = "landing" if has_landing else "proxy"
     for key in ("block", "landing", "ai", "streaming", "proxy", "direct"):
-        action = "block" if key == "block" else "direct" if key == "direct" else "proxy"
+        action = (
+            "block" if key == "block"
+            else "direct" if key == "direct"
+            else landing_target if key in ("landing", "ai", "streaming")
+            else "proxy"
+        )
         for target in custom.get(key, []):
             try:
                 net = ipaddress.ip_network(target, strict=False)
@@ -262,6 +280,12 @@ def render(
                 add(f"    domain(suffix: '{d}') -> block")
         add(f"    {QUIC_BLOCK}   # 关 h3: 省下 UDP 443 的用户态开销, 浏览器会自动回落 TCP/2")
         if tpl in ("smart", "precision"):
+            if has_landing:
+                add("    # AI 与国际流媒体专线 -> 链式落地组 (与 Clash/sing-box 同口径)")
+                for d in share_links.AI_DOMAINS:
+                    add(f"    domain(suffix: {_quote(d)}) -> landing")
+                for d in share_links.STREAMING_DOMAINS:
+                    add(f"    domain(suffix: {_quote(d)}) -> landing")
             for d in share_links.CN_DIRECT_DOMAINS:
                 add(f"    domain(suffix: {_quote(d)}) -> direct")
             if geo:

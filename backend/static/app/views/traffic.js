@@ -153,6 +153,14 @@ export function renderAdvanced(d) {
   $("#adv-sni").value = d.reality.server_name || "";
   $("#adv-masq").value = (d.hysteria_masquerade && d.hysteria_masquerade.url) || "";
   $("#adv-hy-congestion").value = d.hysteria_congestion || "negotiated";
+  const hyObfs = $("#adv-hy-obfs");
+  if (hyObfs && hyObfs.dataset.draft !== "1") {
+    hyObfs.value = (d.hysteria_obfs && d.hysteria_obfs.enabled) ? "salamander" : "off";
+  }
+  const chainFo = $("#adv-chain-failover");
+  if (chainFo && chainFo.dataset.draft !== "1") {
+    chainFo.value = (d.chain && d.chain.failover) || "off";
+  }
   // 端口这一格只在"节点集合变了"时重建 DOM: 每 20s 整块重画会把正在输入的数字
   // 连同光标一起冲掉 (草稿保护能救回值, 但没必要每次都重画)
   const portNodes = d.nodes.filter((n) => n.editable_port);
@@ -619,6 +627,16 @@ async function saveAdvanced() {
   if (congestion.value !== (S.dash.hysteria_congestion || "negotiated")) {
     payload.hysteria_congestion = congestion.value;
   }
+  const hyObfs = $("#adv-hy-obfs");
+  const curObfs = Boolean(S.dash.hysteria_obfs && S.dash.hysteria_obfs.enabled);
+  if (hyObfs && (hyObfs.value === "salamander") !== curObfs) {
+    payload.hysteria_obfs_enabled = hyObfs.value === "salamander";
+  }
+  const chainFo = $("#adv-chain-failover");
+  const curFo = (S.dash.chain && S.dash.chain.failover) || "off";
+  if (chainFo && chainFo.value !== curFo) {
+    payload.chain_failover = chainFo.value;
+  }
   if (Object.keys(ports).length) payload.ports = ports;
   if (!Object.keys(payload).length) {
     toast("没有需要修改的内容");
@@ -632,7 +650,9 @@ async function saveAdvanced() {
     html: `<p>将重新生成并校验服务器配置，必要时重载服务，可能短暂中断代理连接。</p>
       <p>${payload.ports ? `端口调整：${Object.entries(payload.ports).map(([key, value]) => `${esc(key)} → ${esc(value)}`).join("；")}` : "未调整节点端口。"}</p>
       ${payload.hysteria_congestion ? `<p>Hysteria 2 拥塞控制将切换为「${esc(congestion.selectedOptions[0].textContent)}」。</p>` : ""}
-      <p>应用后请在 90 秒内测试并点击「保留变更」，超时自动回滚。${payload.ports ? "客户端需要更新订阅才能使用新端口。" : ""}</p>`,
+      ${payload.hysteria_obfs_enabled !== undefined ? `<p>Hysteria 2 Salamander 混淆将${payload.hysteria_obfs_enabled ? "开启（客户端需刷新订阅）" : "关闭"}。</p>` : ""}
+      ${payload.chain_failover ? `<p>链式多落地策略将切换为「${esc(chainFo.selectedOptions[0].textContent)}」。</p>` : ""}
+      <p>应用后请在 90 秒内测试并点击「保留变更」，超时自动回滚。${payload.ports || payload.hysteria_obfs_enabled !== undefined ? "客户端需要更新订阅才能使用新配置。" : ""}</p>`,
     onOk: () => commitAdvanced(payload),
   });
 }
@@ -650,7 +670,7 @@ async function commitAdvanced(payload) {
       })
     );
     // 提交成功 → 解除草稿保护, 让服务器值 (含后端规范化, 如 SNI 转小写) 正常回灌
-    clearDraft("#adv-sni, #adv-masq, #adv-hy-congestion, [data-port-node]");
+    clearDraft("#adv-sni, #adv-masq, #adv-hy-congestion, #adv-hy-obfs, #adv-chain-failover, [data-port-node]");
     const failed = steps.filter((s) => !s.ok);
     toast(failed.length ? `已应用, 但 ${failed.length} 步告警: ${failed[0].name}`
                         : "临时设置已应用，请在顶部倒计时内确认保留");

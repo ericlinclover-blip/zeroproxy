@@ -914,10 +914,13 @@ def share_links(state: dict) -> dict[str, str]:
     # "Port could not be cast to integer", 最终整份订阅导入失败。
     # 跳跃列表统一走 mport; 客户端不支持跳跃时仍可连接主端口, 兼容性更好。
     hop_ports = _hysteria_hop_span(state)
+    hy_obfs = state.get("hysteria_obfs") if isinstance(state.get("hysteria_obfs"), dict) else {}
+    obfs_pw = str(hy_obfs.get("password") or "").strip() if hy_obfs.get("enabled") else ""
+    obfs_q = f"&obfs=salamander&obfs-password={_q(obfs_pw)}" if obfs_pw else ""
     links["hysteria2"] = (
         f"hysteria2://{_q(state['hysteria_password'])}@{host}:{ports['hysteria']}"
         f"?sni={_q(host)}&insecure=1"
-        f"&mport={_q(hop_ports)}"
+        f"&mport={_q(hop_ports)}{obfs_q}"
         f"#{_q(_node_name('hysteria2'))}"
     )
 
@@ -1081,6 +1084,10 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
             proxy["hop-interval"] = 30
         else:
             proxy["port"] = int(hop)
+        hy_obfs = state.get("hysteria_obfs") if isinstance(state.get("hysteria_obfs"), dict) else {}
+        if hy_obfs.get("enabled") and str(hy_obfs.get("password") or "").strip():
+            proxy["obfs"] = "salamander"
+            proxy["obfs-password"] = str(hy_obfs["password"]).strip()
         return proxy
     return None
 
@@ -1605,6 +1612,9 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
         else:
             out["server_ports"] = [f"{p}:{p}" for p in ports_list]
             out["hop_interval"] = "30s"
+        hy_obfs = state.get("hysteria_obfs") if isinstance(state.get("hysteria_obfs"), dict) else {}
+        if hy_obfs.get("enabled") and str(hy_obfs.get("password") or "").strip():
+            out["obfs"] = {"type": "salamander", "password": str(hy_obfs["password"]).strip()}
         return out
     return None
 

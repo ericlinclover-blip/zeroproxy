@@ -24,6 +24,28 @@ _LISTEN_RE = re.compile(r"^(?:\[[0-9a-fA-F:.]+\]|[0-9A-Za-z.\-]*):(\d{1,5}(?:,\d
 BBR_PROFILES = ("standard", "conservative", "aggressive")
 CONGESTION_MODES = ("negotiated", *BBR_PROFILES)
 
+#: Hysteria 2 QUIC 流控窗口 (官方建议单流:连接窗口接近 2:5, 兼顾跨洋高 BDP 满速与防内存膨胀)
+QUIC_DEFAULTS = {
+    "initStreamReceiveWindow": 8388608,     # 8 MB
+    "maxStreamReceiveWindow": 26843545,     # ~25.6 MB
+    "initConnReceiveWindow": 20971520,      # 20 MB
+    "maxConnReceiveWindow": 67108864,       # 64 MB
+    "maxIdleTimeout": "30s",
+    "maxIncomingStreams": 1024,
+    "disablePathMTUDiscovery": False,
+}
+
+
+def obfs_config(state: dict) -> dict | None:
+    """开启 Salamander 混淆时返回标准 obfs 配置, 否则返回 None。"""
+    obfs = state.get("hysteria_obfs")
+    if not isinstance(obfs, dict) or not obfs.get("enabled"):
+        return None
+    password = str(obfs.get("password") or "").strip()
+    if not password:
+        return None
+    return {"type": "salamander", "salamander": {"password": password}}
+
 
 def congestion_error(mode: str, version: str | None = None) -> str:
     if mode not in CONGESTION_MODES:
@@ -103,6 +125,10 @@ def build_hysteria_config(state: dict) -> str:
             "ignoreClientBandwidth": True,
             "congestion": {"type": "bbr", "bbrProfile": mode},
         }, sort_keys=False)
+    obfs = obfs_config(state)
+    if obfs:
+        conf += yaml.safe_dump({"obfs": obfs}, sort_keys=False)
+    conf += yaml.safe_dump({"quic": QUIC_DEFAULTS}, sort_keys=False)
     return conf
 
 
@@ -180,6 +206,18 @@ def validate(config_text: str) -> list[str]:
         or data.get("ignoreClientBandwidth") is not True
     ):
         problems.append("Hysteria 2 BBR 档位配置不完整")
+    obfs = data.get("obfs")
+    if obfs is not None:
+        if (
+            not isinstance(obfs, dict)
+            or obfs.get("type") != "salamander"
+            or not isinstance(obfs.get("salamander"), dict)
+            or not str(obfs["salamander"].get("password") or "").strip()
+        ):
+            problems.append("Hysteria 2 Salamander 混淆配置不完整")
+    quic = data.get("quic")
+    if quic is not None and not isinstance(quic, dict):
+        problems.append("quic 段必须是键值对")
     return problems
 
 

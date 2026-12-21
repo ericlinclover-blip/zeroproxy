@@ -30,7 +30,8 @@ except ImportError:  # pragma: no cover
 #: v6: 新增 wireguard (原生 WireGuard 入站 / 每设备 peer, 见 wireguard.py)
 #: v7: 新增 wireguard.awg_* (AmneziaWG 抗 DPI 混淆参数)
 #: v8: 新增 admin.totp (RFC 6238 两步验证与一次性恢复码)
-STATE_VERSION = 8
+#: v9: 新增 hysteria_obfs (Salamander UDP 混淆) 与 chain.failover (多落地高可用切换)
+STATE_VERSION = 9
 
 
 class StateError(RuntimeError):
@@ -181,6 +182,8 @@ DEFAULTS: dict = {
     "trojan_password": "",
     "hysteria_password": "",
     "hysteria_congestion": "negotiated",
+    # Hysteria 2 Salamander 混淆 (抗运营商 QUIC/UDP 限速与特征阻断; 默认关闭保持兼容)
+    "hysteria_obfs": {"enabled": False, "password": ""},
     # Hysteria 2 伪装: 非代理流量反向代理到该站点 (技术文档 §4.3)
     "hysteria_masquerade": {"enabled": True, "url": DEFAULT_MASQUERADE},
     "ports": {
@@ -245,6 +248,11 @@ DEFAULTS: dict = {
             "hy_sni": "",       # 客户端必须用这个 SNI (本机自签证书的 SAN 就是它)
         },
         "entries": [],
+        # 多落地高可用模式 (需 >= 2 条启用中的链且已设默认出口):
+        #   off       — 固定走默认出口 (保持原行为)
+        #   leastPing — Xray observatory 30s 并发测速, 自动走延迟最低的健康落地
+        #   leastLoad — Xray observatory 综合延迟与稳定性自动均衡并故障转移
+        "failover": "off",
     },
     # 客户端设备 (手机 / 电脑 / 路由器)。每台设备一条记录, 由 devices.py 维护:
     #   items      — 已接入的设备 (设备侧持有 secret, 这里只存 sha256)
@@ -920,7 +928,7 @@ def audit_query(
 
 RUNTIME_FIELDS = ("domain", "uuid", "ports", "reality", "xhttp", "nodes", "chain",
                   "trojan_password", "hysteria_password", "hysteria_hopping", "hysteria_ports",
-                  "hysteria_masquerade", "hysteria_congestion", "geodata", "wireguard", "cert")
+                  "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "geodata", "wireguard", "cert")
 
 
 def configuration_revision(state: dict) -> str:

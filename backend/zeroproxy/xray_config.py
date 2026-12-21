@@ -374,6 +374,14 @@ def local_inbound_tags(state: dict) -> list[str]:
     return tags
 
 
+CHAIN_FAILOVER_MODES = ("off", "leastPing", "leastLoad")
+
+
+def chain_failover_mode(state: dict) -> str:
+    mode = str((state.get("chain") or {}).get("failover") or "off").strip()
+    return mode if mode in CHAIN_FAILOVER_MODES else "off"
+
+
 def default_chain_entry(state: dict) -> dict | None:
     """被设为"默认出口"的链式条目 (同时只允许一个)。"""
     for entry in chain_entries(state):
@@ -460,16 +468,36 @@ def build_xray_config(state: dict) -> dict:
     # "拿香港机器给美国落地加速"的用法; 放在 geo 拦截之后, 保证广告/私有地址
     # 的拦截规则依然优先。
     default_entry = default_chain_entry(state)
+    failover = chain_failover_mode(state)
+    use_balancer = (
+        default_entry is not None
+        and failover in ("leastPing", "leastLoad")
+        and len(entries) >= 2
+    )
+    if use_balancer:
+        cfg["observatory"] = {
+            "subjectSelector": ["chain-out-"],
+            "probeURL": "https://www.gstatic.com/generate_204",
+            "probeInterval": "30s",
+            "enableConcurrency": True,
+        }
+        cfg["routing"]["balancers"] = [
+            {
+                "tag": "chain-balancer",
+                "selector": ["chain-out-"],
+                "fallbackTag": f"chain-out-{default_entry['id']}",
+                "strategy": {"type": failover},
+            }
+        ]
     if default_entry is not None:
         tags = local_inbound_tags(state)
         if tags:
-            cfg["routing"]["rules"].append(
-                {
-                    "type": "field",
-                    "inboundTag": tags,
-                    "outboundTag": f"chain-out-{default_entry['id']}",
-                }
-            )
+            rule = {"type": "field", "inboundTag": tags}
+            if use_balancer:
+                rule["balancerTag"] = "chain-balancer"
+            else:
+                rule["outboundTag"] = f"chain-out-{default_entry['id']}"
+            cfg["routing"]["rules"].append(rule)
     for entry in entries:
         cfg["routing"]["rules"].append(
             {

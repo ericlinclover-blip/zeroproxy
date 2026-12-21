@@ -585,6 +585,33 @@ add_step true "安装新代码" "v$FROM_VERSION → v$TO_VERSION ($ZP_HOME)"
 # ---------- 4. 依赖 ----------
 run_step "同步 Python 依赖" "$VENV/bin/pip" install -q -r "$ZP_HOME/requirements.txt"
 run_step "重载 systemd 单元" systemctl daemon-reload
+# 同步低延迟内核网络参数 (仅真实 Linux 且 /etc/sysctl.d 可写时生效, 演练环境自动跳过)
+if [ -z "${ZP_SYSCTL_SKIP:-}" ] && [ -d /etc/sysctl.d ] && [ -w /etc/sysctl.d ] && [ -r /proc/sys/net/ipv4/tcp_congestion_control ]; then
+  _zp_cc="bbr"
+  if grep -qw "bbr3" /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+    _zp_cc="bbr3"
+  fi
+  cat > /etc/sysctl.d/99-zeroproxy.conf <<SYSCTL
+# ZeroProxy 内核优化 (v2.24.0: 低延迟防膨胀 + 高吞吐 QUIC/TCP)
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = ${_zp_cc}
+net.core.rmem_default = 262144
+net.core.wmem_default = 262144
+net.core.rmem_max = 67108864
+net.core.wmem_max = 67108864
+net.core.netdev_max_backlog = 16384
+net.core.somaxconn = 8192
+net.ipv4.tcp_rmem = 4096 87380 67108864
+net.ipv4.tcp_wmem = 4096 65536 67108864
+net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_fastopen = 3
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_notsent_lowat = 16384
+fs.file-max = 1000000
+vm.swappiness = 10
+SYSCTL
+  sysctl --system >/dev/null 2>&1 || true
+fi
 # 证书续期钩子 (P2-1): 老部署升级后也要有 —— 自动续期成功但 nginx / Xray 继续用旧证书
 # 是"证书突然过期"的根因。内容与 install.sh / services.install_cert 保持一致。
 begin_step "安装证书续期钩子"
@@ -647,7 +674,7 @@ if [ "$ZP_UPDATE_CORE" = "1" ]; then
 
   begin_step "升级 Hysteria 2"
   _hy_downloaded=0
-  if fetch_gh_asset "apernet/hysteria/releases/latest/download/$HY_ASSET" /tmp/hysteria-dl; then
+  if fetch_gh_asset "HyNetworks/hysteria/releases/latest/download/$HY_ASSET" /tmp/hysteria-dl; then
     _hy_downloaded=1
   elif curl -fsSL --connect-timeout 10 --max-time 180 -o /tmp/hysteria-dl "https://download.hysteria.network/app/latest/$HY_ASSET" 2>/dev/null && [ -s /tmp/hysteria-dl ]; then
     _hy_downloaded=1
