@@ -21,6 +21,7 @@ import { renderDashboardBanner } from "./views/status.js";
 import { showSetupHandoff } from "./views/setup.js";
 // 两个只有副作用的模块 (import 即绑定各自按钮), 名字列出来是为了让 grep 找得到:
 import "./lib/theme.js";     // 主题切换按钮
+import "./lib/glass.js";     // Liquid Glass 透镜滑块与高光物理交互
 import "./views/diag.js";    // 一键诊断 / 一键修复 / 重新应用
 
 /* ---------------- 回归脚本入口 ----------------

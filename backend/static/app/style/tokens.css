@@ -1,49 +1,78 @@
 /* ============================================================
-   ZeroProxy Design System v4.1 — Next-Gen Full-Height Console
-   Unified light + dark semantic tokens, glass surfaces & motion curves.
+   ZeroProxy Design System v5 — Liquid Glass Spatial Console
+   Inspired by Apple macOS Tahoe / liquidglass.onemorethink.dev
+   Optical frosted depth, specular bevel rims, ambient light canvas.
    ============================================================ */
 :root {
   color-scheme: light;
-  --bg: #f6f7f9;
-  --bg-soft: #edeff4;
-  --sidebar-bg: #fbfcfd;
-  --card: #ffffff;
-  --card-2: #f8fafc;
-  --glass-bg: rgba(255, 255, 255, 0.82);
-  --hover: rgba(15, 23, 42, 0.04);
-  --text: #0f172a;
-  --sub: #64748b;
-  --border: rgba(15, 23, 42, 0.095);
+  --bg: #eff3fa;
+  --bg-soft: rgba(15, 23, 42, 0.055);
+  --card: rgba(255, 255, 255, 0.76);
+  --card-solid: #ffffff;
+  --card-2: rgba(248, 250, 255, 0.72);
+  --glass-bg: rgba(255, 255, 255, 0.68);
+  --glass-pill: rgba(255, 255, 255, 0.62);
+  --glass-track: rgba(15, 23, 42, 0.055);
+  --glass-lens: rgba(255, 255, 255, 0.96);
+  --glass-rim: rgba(255, 255, 255, 0.92);
+  --glass-rim-soft: rgba(255, 255, 255, 0.45);
+  --hover: rgba(15, 23, 42, 0.045);
+  --text: #0b1120;
+  --sub: #5b677d;
+  --border: rgba(15, 23, 42, 0.09);
   --border-soft: rgba(15, 23, 42, 0.055);
-  --border-hover: rgba(37, 99, 235, 0.34);
-  --accent: #2563eb;
-  --accent-2: #4f46e5;
-  --accent-soft: rgba(37, 99, 235, 0.10);
+  --border-hover: rgba(0, 122, 255, 0.34);
+  --rail-line: rgba(15, 23, 42, 0.07);
+  --accent: #007aff;
+  --accent-2: #5856d6;
+  --accent-soft: rgba(0, 122, 255, 0.11);
   --down: #0d9488;
   --ok: #16a34a;
   --warn: #d97706;
-  --err: #dc2626;
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.045);
-  --shadow: 0 2px 6px rgba(15, 23, 42, 0.05), 0 14px 36px -18px rgba(15, 23, 42, 0.16);
-  --shadow-hover: 0 4px 14px -4px rgba(15, 23, 42, 0.09), 0 0 0 1px rgba(37, 99, 235, 0.12);
-  --radius-sm: 8px;
-  --radius: 12px;
-  --radius-lg: 14px;
+  --err: #e11d48;
+  --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.04), inset 0 1px 0 var(--glass-rim);
+  --shadow:
+    inset 0 1.5px 0 0 var(--glass-rim),
+    inset 0 -1px 0 0 rgba(15, 23, 42, 0.04),
+    0 12px 34px -14px rgba(15, 23, 42, 0.12),
+    0 2px 6px -1px rgba(15, 23, 42, 0.05);
+  --shadow-glass:
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 0 rgba(15, 23, 42, 0.06),
+    inset 1px 0 0 0 rgba(255, 255, 255, 0.55),
+    0 14px 36px -12px rgba(15, 23, 42, 0.16),
+    0 2px 8px -2px rgba(15, 23, 42, 0.07);
+  --shadow-hover:
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 0.96),
+    0 18px 40px -16px rgba(0, 122, 255, 0.18),
+    0 4px 12px -4px rgba(15, 23, 42, 0.08);
+  --radius-sm: 12px;
+  --radius: 20px;
+  --radius-lg: 26px;
+  --radius-pill: 999px;
   --side-w: 244px;
+  --stage-max: 1460px;
   --mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --spring: cubic-bezier(0.32, 1.32, 0.52, 1);
 
-  /* Living Connection Field & Auth dark-aurora slate surface tokens */
-  --field: #0b0f19;
-  --field-surface: #121826;
-  --field-ink: #f1f5f9;
+  /* Ambient mesh pools (gives clear glass real light & color to refract) */
+  --mesh-a: rgba(56, 189, 248, 0.20);
+  --mesh-b: rgba(129, 140, 248, 0.18);
+  --mesh-c: rgba(45, 212, 191, 0.14);
+  --mesh-grid: rgba(15, 23, 42, 0.04);
+
+  /* Smoked sapphire-obsidian stage for Connection Field & Auth */
+  --field: #0c1220;
+  --field-surface: rgba(255, 255, 255, 0.07);
+  --field-ink: #f8fafc;
   --field-muted: #94a3b8;
-  --field-accent: #60a5fa;
+  --field-accent: #38bdf8;
   --field-ok: #4ade80;
-  --field-err: #f87171;
-  --field-grid: rgba(148, 163, 184, 0.15);
-  --field-line: rgba(148, 163, 184, 0.24);
+  --field-err: #fb7185;
+  --field-grid: rgba(148, 163, 184, 0.16);
+  --field-line: rgba(255, 255, 255, 0.14);
 
   /* Typography & spacing scale */
   --fs-xs: 11.5px;
@@ -60,30 +89,51 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #07090e;
-  --bg-soft: #131824;
-  --sidebar-bg: #0b0e16;
-  --card: #0f131d;
-  --card-2: #151b28;
-  --glass-bg: rgba(11, 14, 22, 0.80);
-  --hover: rgba(255, 255, 255, 0.05);
-  --text: #f1f5f9;
+  --bg: #07080c;
+  --bg-soft: rgba(255, 255, 255, 0.065);
+  --card: rgba(18, 20, 28, 0.72);
+  --card-solid: #12141c;
+  --card-2: rgba(24, 27, 38, 0.70);
+  --glass-bg: rgba(16, 18, 26, 0.70);
+  --glass-pill: rgba(28, 31, 44, 0.66);
+  --glass-track: rgba(255, 255, 255, 0.07);
+  --glass-lens: rgba(255, 255, 255, 0.15);
+  --glass-rim: rgba(255, 255, 255, 0.18);
+  --glass-rim-soft: rgba(255, 255, 255, 0.08);
+  --hover: rgba(255, 255, 255, 0.055);
+  --text: #f8fafc;
   --sub: #94a3b8;
-  --border: rgba(255, 255, 255, 0.09);
-  --border-soft: rgba(255, 255, 255, 0.055);
-  --border-hover: rgba(96, 165, 250, 0.38);
-  --accent: #60a5fa;
-  --accent-2: #818cf8;
-  --accent-soft: rgba(96, 165, 250, 0.13);
+  --border: rgba(255, 255, 255, 0.10);
+  --border-soft: rgba(255, 255, 255, 0.06);
+  --border-hover: rgba(56, 189, 248, 0.42);
+  --rail-line: rgba(255, 255, 255, 0.075);
+  --accent: #0a84ff;
+  --accent-2: #6366f1;
+  --accent-soft: rgba(10, 132, 255, 0.16);
   --down: #2dd4bf;
   --ok: #4ade80;
   --warn: #fbbf24;
-  --err: #f87171;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.50);
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.55), 0 20px 48px -20px rgba(0, 0, 0, 0.82);
-  --shadow-hover: 0 8px 24px -10px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(96, 165, 250, 0.18);
-  --field: #090d16;
-  --field-surface: #111827;
+  --err: #fb7185;
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  --shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.35),
+    0 18px 46px -18px rgba(0, 0, 0, 0.80);
+  --shadow-glass:
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.06),
+    0 20px 48px -14px rgba(0, 0, 0, 0.85),
+    0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-hover:
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 0.24),
+    0 20px 48px -16px rgba(10, 132, 255, 0.26),
+    0 6px 18px -6px rgba(0, 0, 0, 0.72);
+  --mesh-a: rgba(10, 132, 255, 0.17);
+  --mesh-b: rgba(99, 102, 241, 0.14);
+  --mesh-c: rgba(20, 184, 166, 0.11);
+  --mesh-grid: rgba(255, 255, 255, 0.032);
+  --field: #090b12;
+  --field-surface: rgba(255, 255, 255, 0.065);
 }
 
 @media (prefers-reduced-motion: reduce) {
