@@ -20,9 +20,25 @@ export function activateWorkspace(key, focus = false) {
   current = key;
   const group = WORKSPACES[key];
   Object.entries(WORKSPACES).forEach(([name, value]) => value.ids.forEach((id) => {
-    $("#" + id)?.classList.toggle("workspace-hidden", name !== key);
+    const el = $("#" + id);
+    if (!el) return;
+    const hide = name !== key;
+    el.classList.toggle("workspace-hidden", hide);
+    if (!hide && changed) {
+      el.classList.remove("ws-enter");
+      void el.offsetWidth;
+      el.classList.add("ws-enter");
+    }
   }));
-  $(".kpi")?.classList.toggle("workspace-hidden", key !== "network");
+  const kpi = $(".kpi");
+  if (kpi) {
+    kpi.classList.toggle("workspace-hidden", key !== "network");
+    if (key === "network" && changed) {
+      kpi.classList.remove("ws-enter");
+      void kpi.offsetWidth;
+      kpi.classList.add("ws-enter");
+    }
+  }
   $("#smart-triage")?.classList.toggle("workspace-hidden", key !== "network");
   document.querySelectorAll("[data-workspace]").forEach((a) => {
     const on = a.dataset.workspace === key;

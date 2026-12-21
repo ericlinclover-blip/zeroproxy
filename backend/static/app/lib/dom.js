@@ -73,6 +73,20 @@ export async function copyText(text) {
     }
   }
   toast("已复制");
+  const activeBtn = document.activeElement;
+  if (activeBtn && activeBtn.tagName === "BUTTON" && activeBtn.classList.contains("btn") && !activeBtn.dataset.copyLock) {
+    const prev = activeBtn.textContent;
+    if (prev && prev.includes("复制")) {
+      activeBtn.dataset.copyLock = "1";
+      activeBtn.classList.add("copied");
+      activeBtn.textContent = "✓ 已复制";
+      setTimeout(() => {
+        activeBtn.classList.remove("copied");
+        if (activeBtn.textContent === "✓ 已复制") activeBtn.textContent = prev;
+        delete activeBtn.dataset.copyLock;
+      }, 1400);
+    }
+  }
   return true;
 }
 

@@ -75,6 +75,18 @@ export function renderDash(quiet) {
   const drafts = snapshotDraftInputs();
   $("#dash-domain").textContent = S.dash.domain;
   $("#dash-sub").textContent = `面板 ${S.dash.panel_url} · 管理用户 ${S.dash.admin_user}`;
+  const sideDomain = $("#side-domain");
+  if (sideDomain) sideDomain.textContent = S.dash.domain || "—";
+  const sideKernel = $("#side-kernel");
+  if (sideKernel) {
+    const srv = S.dash.system?.server || {};
+    const cc = srv.tcp_cc ? srv.tcp_cc.toUpperCase() : "";
+    sideKernel.textContent = [cc || srv.os || "ZeroProxy", srv.arch || ""].filter(Boolean).join(" · ");
+  }
+  const sideVer = $("#side-ver-pill");
+  if (sideVer && S.dash.system?.server?.panel_version) {
+    sideVer.textContent = `v${S.dash.system.server.panel_version}`;
+  }
 
   ["base64", "clash", "singbox"].forEach((fmt) => {
     $("#sub-" + fmt).textContent = S.dash.subscription_formats[fmt];

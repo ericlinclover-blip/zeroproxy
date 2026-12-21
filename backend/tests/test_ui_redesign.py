@@ -1,6 +1,7 @@
-"""v3.0.0 UI/UX redesign contracts: unified Linear/Vercel tokens, App Shell,
-Smart Triage, Smart Network Presets, Actionable Cmd+K, mobile bottom nav,
-top-right toast, and strict CSP (zero inline style/onclick)."""
+"""v3.0.0 / v3.1.0 UI/UX redesign contracts: unified Linear/Vercel tokens,
+full-height App Shell, 12-column Bento grid & logical hierarchy, living
+topology motion, Smart Triage, Smart Network Presets, Actionable Cmd+K,
+tactile copy feedback, mobile bottom nav, top-right toast, and strict CSP."""
 import re
 from pathlib import Path
 
@@ -8,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STATIC = ROOT / "backend" / "static"
 STYLE = STATIC / "app" / "style"
 VIEWS = STATIC / "app" / "views"
+LIB = STATIC / "app" / "lib"
 
 
 def test_unified_linear_vercel_tokens_without_olive_legacy():
@@ -17,11 +19,12 @@ def test_unified_linear_vercel_tokens_without_olive_legacy():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
 
     # Unified high-contrast light & dark tokens live in tokens.css
-    assert "--bg: #f7f8fa;" in tokens
-    assert "--bg: #090b10;" in tokens
+    assert "--bg: #f6f7f9;" in tokens
+    assert "--bg: #07090e;" in tokens
+    assert "--sidebar-bg:" in tokens
     assert "--accent: #2563eb;" in tokens
     assert "--accent: #60a5fa;" in tokens
-    assert "--field: #0c1018;" in tokens
+    assert "--field: #0b0f19;" in tokens
 
     # No legacy olive/paper palette leaks anywhere in CSS or favicon
     legacy_colors = ("#f2f2ea", "#141a11", "#d4f56a", "#536041", "#38452e", "#647442", "--lime")
@@ -34,18 +37,39 @@ def test_unified_linear_vercel_tokens_without_olive_legacy():
     assert '[data-theme="dark"]' not in field
 
 
-def test_app_shell_mobile_bottom_nav_and_top_right_toast():
+def test_full_height_app_shell_bento_hierarchy_and_motion():
     field = (STYLE / "field.css").read_text(encoding="utf-8")
     components = (STYLE / "components.css").read_text(encoding="utf-8")
     base = (STYLE / "base.css").read_text(encoding="utf-8")
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    dom_js = (LIB / "dom.js").read_text(encoding="utf-8")
 
-    # Desktop 2-column sidebar shell
-    assert "grid-template-columns: var(--side-w) minmax(0, 1fr);" in field
-    # Mobile fixed bottom tab bar with safe-area padding
+    # Full-height docked sidebar App Shell on desktop dashboard
+    assert 'body[data-view="view-dash"] .side' in field
+    assert "inset-inline-start: 0;" in field
+    assert 'id="side-card"' in html
+    assert 'class="dash-topbar"' in html
+
+    # 12-column Bento grid with logical above-the-fold order (KPI -> Triage -> Nodes -> Topology)
+    assert "grid-template-columns: repeat(12, minmax(0, 1fr));" in field
+    assert "#sec-nodes { order: 5; }" in field
+    assert "#connection-field { order: 6; }" in field
+    assert "#sec-subs { grid-column: 1 / 7; }" in field
+    assert "#sec-wireguard { grid-column: 7 / 13; }" in field
+    assert "#diag-card { grid-column: 1 / 7; }" in field
+    assert "#unlock-card { grid-column: 7 / 13; }" in field
+
+    # Living motion & tactile micro-feedback
+    assert "@keyframes zp-wire-flow" in field
+    assert "@keyframes zp-dot-ripple" in field
+    assert "@keyframes zp-panel-in" in field
+    assert ".btn.copied" in field
+    assert 'activeBtn.classList.add("copied")' in dom_js
+
+    # Mobile fixed bottom tab bar with safe-area padding & top-right toast
     assert "position: fixed; bottom: 0; left: 0; right: 0;" in field
     assert "env(safe-area-inset-bottom" in field
     assert "grid-template-columns: repeat(5, minmax(0, 1fr));" in field
-    # Top-right toast positioning (no longer bottom-center overlapping buttons)
     assert "top: 68px; right: 20px;" in components
     # Instant dark mode switch: body must not lag behind cards with background transition
     assert "transition: background" not in base
@@ -72,6 +96,7 @@ def test_smart_network_presets_with_90s_rollback_guard():
 
     assert 'id="adv-presets"' in html
     assert 'id="adv-expert-details"' in html
+    assert "PRESET_ICONS" in traffic_js
     for preset_id in ("balanced", "anti-qos", "stealth", "multi-ha"):
         assert f'id: "{preset_id}"' in traffic_js
     assert "require_confirmation = true" in traffic_js
