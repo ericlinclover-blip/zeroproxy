@@ -10,8 +10,10 @@ import { renderSidebar } from "./status.js";
 /* ---------------- 诊断 / 修复 ---------------- */
 $("#btn-diag").onclick = async () => {
   const btn = $("#btn-diag");
+  const label = btn.querySelector("span") || btn;
+  const original = label.textContent;
   btn.disabled = true;
-  btn.textContent = "诊断中…";
+  label.textContent = "诊断中…";
   // 结果落在下方「诊断」卡片里: 先把用户带过去, 再放一句"正在跑"的占位 ——
   // 否则他只会看到按钮文字变了一下, 还得自己翻下去才知道发生了什么。
   revealSection("#diag-card");
@@ -27,7 +29,7 @@ $("#btn-diag").onclick = async () => {
     $("#diag-list").innerHTML = "";
   }
   btn.disabled = false;
-  btn.textContent = "一键诊断";
+  label.textContent = original;
 };
 export function renderChecks(res) {
   S.diagRes = res;
@@ -169,14 +171,16 @@ $("#btn-restore-runtime").onclick = () => openConfirm({
 /* ---------------- 重新应用 ---------------- */
 $("#btn-apply").onclick = async () => {
   const btn = $("#btn-apply");
+  const label = btn.querySelector("span") || btn;
+  const original = label.textContent;
   await waitPendingApply();
-  btn.disabled = true; btn.textContent = "应用中…";
+  btn.disabled = true; label.textContent = "应用中…";
   try {
     const steps = await settleApply(await api("/api/apply", { method: "POST" }));
     const failed = steps.filter((s) => !s.ok);
     toast(failed.length ? `已重载, 但 ${failed.length} 步失败: ${failed[0].name}` : "配置已重新生成并热重载");
   } catch (e) { toast("应用失败: " + e.message); }
-  btn.disabled = false; btn.textContent = "重新应用配置";
+  btn.disabled = false; label.textContent = original;
 };
 
 /* ---------------- AI / 流媒体解锁与出口纯净度检测 ---------------- */

@@ -385,8 +385,9 @@ export async function runProbe(force) {
   const btn = $("#btn-probe");
   if (!btn || btn.disabled) return;
   btn.disabled = true;
-  const original = btn.textContent;
-  btn.textContent = "测速中…";
+  const label = btn.querySelector("span") || btn;
+  const original = label.textContent;
+  label.textContent = "测速中…";
   const grid = $("#node-grid");
   if (grid) grid.classList.add("probing");   // 逐行呼吸, 提示"正在重新握手"
   try {
@@ -397,7 +398,7 @@ export async function runProbe(force) {
   }
   if (grid) grid.classList.remove("probing");
   btn.disabled = false;
-  btn.textContent = original;
+  label.textContent = original;
 }
 
 $("#btn-probe").onclick = () => runProbe(true);

@@ -31,72 +31,27 @@ body::before {
   will-change: transform;
 }
 
-/* ---------- View Transitions Feathered Liquid Peel + Gather Lean + WebGL2 Wave Layer ---------- */
-@property --vt-p {
-  syntax: "<number>";
-  inherits: true;
-  initial-value: -0.18;
-}
-@keyframes zp-vt-peel {
-  0%   { --vt-p: -0.18; transform: scale(1) translate3d(0, 0, 0); }
-  13%  { --vt-p: -0.14; transform: scale(0.992) translate3d(4px, -3px, 0); }
-  100% { --vt-p: 1.24;  transform: scale(1) translate3d(0, 0, 0); }
-}
-@keyframes zp-vt-new-settle {
-  0%   { transform: scale(1.006); filter: brightness(1.03); }
-  13%  { transform: scale(1.006); filter: brightness(1.03); }
-  100% { transform: scale(1); filter: brightness(1); }
-}
-
-html[data-theme-sweep] { view-transition-name: root !important; }
-html[data-theme-sweep] .zp-theme-wave { view-transition-name: zp-wave-band !important; }
-
-html[data-theme-sweep]::view-transition { pointer-events: none; }
-html[data-theme-sweep]::view-transition-group(root) { animation-duration: 1420ms; }
-html[data-theme-sweep]::view-transition-group(zp-wave-band) {
-  z-index: 2147483646;
-  animation: none;
-}
-html[data-theme-sweep]::view-transition-old(zp-wave-band) { display: none; }
-html[data-theme-sweep]::view-transition-new(zp-wave-band) {
-  animation: none;
-  mix-blend-mode: normal;
-  opacity: 1;
-}
-
-/* New theme sits beneath and settles cleanly into crystal focus */
-html[data-theme-sweep]::view-transition-new(root) {
-  z-index: 1;
-  mix-blend-mode: normal;
-  animation: zp-vt-new-settle 1420ms cubic-bezier(0.22, 0.85, 0.32, 1) both;
-}
-/* Old theme sits on top, leans gently during gather, then melts away across a wide 240px feathered liquid band */
-html[data-theme-sweep]::view-transition-old(root) {
-  z-index: 2;
-  mix-blend-mode: normal;
-  transform-origin: var(--vt-x, 95%) var(--vt-y, 36px);
-  animation: zp-vt-peel 1420ms cubic-bezier(0.22, 0.85, 0.32, 1) both;
-  -webkit-mask-image: radial-gradient(
-    circle at var(--vt-x, 95%) var(--vt-y, 36px),
-    transparent calc(var(--vt-p) * var(--vt-r) - 120px),
-    rgba(0, 0, 0, 0.44) calc(var(--vt-p) * var(--vt-r)),
-    #000 calc(var(--vt-p) * var(--vt-r) + 120px)
-  );
-  mask-image: radial-gradient(
-    circle at var(--vt-x, 95%) var(--vt-y, 36px),
-    transparent calc(var(--vt-p) * var(--vt-r) - 120px),
-    rgba(0, 0, 0, 0.44) calc(var(--vt-p) * var(--vt-r)),
-    #000 calc(var(--vt-p) * var(--vt-r) + 120px)
-  );
-}
-.zp-theme-wave {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  pointer-events: none;
-  z-index: 2147483646;
-}
+/* ---------- Official Liquid Glass WebGL2 Sweep View-Transition Rules (External CSP-Safe) ---------- */
+html[data-sweep] { view-transition-name: root !important; }
+html[data-sweep] [data-sweep-unnamed] { view-transition-name: none !important; }
+html[data-sweep] [data-glass-gather] { view-transition-name: sweep-lean !important; }
+html[data-sweep] [data-sweep-band] { view-transition-name: sweep-band !important; }
+html[data-sweep] [data-sweep-kept] { view-transition-name: sweep-keep !important; }
+@keyframes sweep-hold { from { opacity: 1; } to { opacity: 1; } }
+html[data-sweep]::view-transition { pointer-events: none; }
+html[data-sweep]::view-transition-group(*) { animation: sweep-hold 86400s linear both; }
+html[data-sweep]::view-transition-image-pair(*) { isolation: auto; }
+html[data-sweep]::view-transition-old(*),
+html[data-sweep]::view-transition-new(*) { animation: none; mix-blend-mode: normal; opacity: 1; }
+html[data-sweep]::view-transition-old(root) { z-index: 2; }
+html[data-sweep]::view-transition-new(root) { z-index: 1; }
+html[data-sweep]::view-transition-group(sweep-lean) { z-index: 2147483645; }
+html[data-sweep]::view-transition-group(sweep-band) { z-index: 2147483646; }
+html[data-sweep]::view-transition-group(sweep-keep) { z-index: 2147483647; }
+html[data-sweep]::view-transition-old(sweep-lean),
+html[data-sweep]::view-transition-old(sweep-band),
+html[data-sweep]::view-transition-old(sweep-keep) { display: none; }
+html[data-sweep]::view-transition-old(sweep-keep):only-child { display: block; }
 
 .wrap {
   max-width: var(--stage-max);
@@ -349,18 +304,18 @@ html[data-theme-sweep]::view-transition-old(root) {
   animation: zp-btn-shimmer 1.15s ease-in-out infinite;
 }
 
-/* ---------- Editorial Stage Header + Unified Liquid Glass Action Capsule ---------- */
+/* ---------- Editorial Stage Header + Ergonomic Separated Action Controls ---------- */
 .dash-topbar {
   position: relative;
-  display: flex; flex-direction: column; gap: 14px;
+  display: flex; flex-direction: column; gap: 8px;
   padding: 6px 4px 10px;
   border: 0; background: transparent; box-shadow: none;
 }
 .workspace-heading {
-  display: flex; align-items: flex-end; justify-content: space-between;
+  display: flex; align-items: center; justify-content: space-between;
   gap: 16px; flex-wrap: wrap;
 }
-.ws-head-copy { min-width: 0; }
+.ws-head-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .ws-title-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .eyebrow {
   display: inline-block;
@@ -368,23 +323,36 @@ html[data-theme-sweep]::view-transition-old(root) {
   text-transform: uppercase; color: var(--sub);
 }
 .workspace-heading h1 {
-  font-size: clamp(26px, 2.4vw, 34px); font-weight: 720;
-  letter-spacing: -0.04em; margin: 0; line-height: 1.1;
+  font-size: clamp(26px, 2.3vw, 32px); font-weight: 720;
+  letter-spacing: -0.04em; margin: 0; line-height: 1.12;
   color: var(--text);
 }
-.workspace-heading p { margin: 6px 0 0; color: var(--sub); font-size: 13.5px; }
+.workspace-heading p { margin: 0; color: var(--sub); font-size: 13px; }
+.head-meta {
+  display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 2px; font-size: 12px; color: var(--sub);
+}
+.head-meta .domain { font-size: 12px; font-weight: 650; color: var(--text); }
+
+/* 3 distinct ergonomic control groups on one 38px row: Search | Primary Probe | Ops Group | Isolated Logout */
+.topbar-controls {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.topbar-controls > .btn.primary {
+  height: 38px; min-height: 38px; padding: 0 16px; font-size: 13px;
+}
 
 /* Liquid Glass Search Pill */
 .field-search {
-  display: inline-flex; align-items: center; gap: 10px;
-  height: 40px; padding: 0 14px;
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 38px; min-height: 38px; padding: 0 13px;
   border-radius: var(--radius-pill);
   background: var(--glass-pill);
   backdrop-filter: blur(22px) saturate(180%);
   -webkit-backdrop-filter: blur(22px) saturate(180%);
   border: 1px solid var(--border);
-  box-shadow: var(--shadow-glass);
-  color: var(--sub); font-size: 13px;
+  box-shadow: var(--shadow-sm);
+  color: var(--sub); font-size: 12.5px;
   transition: transform 0.2s var(--spring), border-color 0.18s, color 0.18s;
 }
 .field-search:hover { transform: scale(1.02); color: var(--text); border-color: var(--border-hover); }
@@ -392,44 +360,50 @@ html[data-theme-sweep]::view-transition-old(root) {
 kbd {
   font: 600 10.5px var(--mono); color: var(--sub);
   background: var(--bg-soft); border: 1px solid var(--border-soft);
-  border-radius: 6px; padding: 2px 7px;
+  border-radius: 6px; padding: 1px 6px;
 }
 
-/* Unified GlassButtonGroup toolbar (one body of glass, internal dividers) */
+/* Secondary Maintenance GlassButtonGroup with crisp 1px internal dividers */
 .head-card {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
-  gap: 12px; padding: 0;
-  border: 0; background: transparent; box-shadow: none; border-radius: 0;
+  display: inline-flex; align-items: center;
+  padding: 0; border: 0; background: transparent; box-shadow: none; border-radius: 0;
 }
-.head-meta {
-  display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0;
-  padding: 6px 14px; border-radius: var(--radius-pill);
-  background: var(--glass-pill);
-  backdrop-filter: blur(18px) saturate(170%);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
-}
-.head-card .domain { font-size: 12.5px; font-weight: 650; color: var(--text); }
-.head-card #dash-sub { font-size: 11.5px; color: var(--sub); }
-
 .head-card .actions {
-  display: inline-flex; align-items: center; gap: 0; flex-wrap: wrap;
+  display: inline-flex; align-items: center; gap: 0; height: 38px;
   padding: 3px;
   border-radius: var(--radius-pill);
   background: var(--glass-pill);
   backdrop-filter: blur(22px) saturate(185%);
   -webkit-backdrop-filter: blur(22px) saturate(185%);
   border: 1px solid var(--border);
-  box-shadow: var(--shadow-glass);
+  box-shadow: var(--shadow-sm);
 }
 .head-card .actions .btn {
-  min-height: 32px; padding: 0 13px; font-size: 12.5px; font-weight: 550;
+  height: 30px; min-height: 30px; padding: 0 12px;
+  font-size: 12.5px; font-weight: 560;
   border: 0; border-radius: var(--radius-pill);
-  background: transparent; box-shadow: none; color: var(--text);
+  background: transparent; box-shadow: none; color: var(--sub);
 }
-.head-card .actions .btn:hover { background: var(--hover); transform: none; color: var(--accent); }
-.head-card .actions .btn.danger { color: var(--err); }
-.head-card .actions .btn.danger:hover { background: color-mix(in srgb, var(--err) 12%, transparent); color: var(--err); }
+.head-card .actions .btn:hover { background: var(--hover); transform: none; color: var(--text); box-shadow: none; }
+.action-sep {
+  width: 1px; height: 14px; flex-shrink: 0;
+  background: var(--border);
+  margin: 0 2px;
+}
+
+/* Isolated Logout Pill — separated from operational tools, calm at rest, rose tint on hover */
+.logout-pill {
+  height: 38px; min-height: 38px; padding: 0 13px;
+  font-size: 12.5px; color: var(--sub);
+  background: var(--glass-pill);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.logout-pill:hover {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 40%, var(--border));
+  background: color-mix(in srgb, var(--err) 10%, var(--card));
+}
 
 /* ---------- Cursor-Tracking Specular Rim Highlight (Pure CSSOM --gx / --gy) ---------- */
 .kpi .k,
@@ -1115,12 +1089,14 @@ dialog.modal-mask:not([open]) { display: none; }
   .workspace-heading { align-items: flex-start; gap: 10px; }
   .workspace-heading h1 { font-size: 23px; }
   .workspace-heading p { font-size: 12px; }
-  .field-search { height: 36px; padding: 0 12px; gap: 6px; font-size: 12px; }
+  .topbar-controls { width: 100%; gap: 8px; }
+  .field-search { height: 34px; min-height: 34px; padding: 0 11px; gap: 5px; font-size: 12px; }
   .field-search kbd { display: none; }
-
-  .head-meta { width: 100%; border-radius: var(--radius-sm); }
-  .head-card .actions { width: 100%; justify-content: space-between; border-radius: var(--radius); padding: 4px; gap: 4px; }
-  .head-card .actions .btn { padding: 0 9px; min-height: 32px; font-size: 11.5px; }
+  .topbar-controls > .btn.primary { height: 34px; min-height: 34px; padding: 0 13px; font-size: 12px; }
+  .head-card { max-width: 100%; }
+  .head-card .actions { height: auto; flex-wrap: wrap; border-radius: var(--radius); padding: 3px; }
+  .head-card .actions .btn { padding: 0 9px; height: 30px; min-height: 30px; font-size: 11.5px; }
+  .logout-pill { height: 34px; min-height: 34px; padding: 0 11px; font-size: 12px; }
 
   .field-canvas { min-height: 0; padding: 18px 16px; }
   .field-canvas h2 { font-size: 22px; margin-top: 12px; }

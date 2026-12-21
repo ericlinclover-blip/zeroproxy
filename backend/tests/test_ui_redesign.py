@@ -55,13 +55,24 @@ def test_floating_glass_dock_gliding_lens_and_bento_symmetry():
     assert "initLiquidRipples" in glass_js
     assert "initMetricRoll" in glass_js
     theme_js = (LIB / "theme.js").read_text(encoding="utf-8")
-    assert "startViewTransition" in theme_js
-    assert "initWebGLWave" in theme_js
-    assert "#version 300 es" in theme_js
-    assert "easeSweep" in theme_js
-    assert "zp-vt-peel" in field
-    assert "zp-wave-band" in field
-    assert "@property --vt-p" in field
+    sweep_dir = LIB / "sweep"
+    for fname in ("engine.js", "dom-snapshot.js", "glass-gather.js", "glass-wave-model.js", "glass-wave-renderer.js", "glass-sweep.js"):
+        assert (sweep_dir / fname).is_file(), f"missing sweep engine module: {fname}"
+    sweep_js = (sweep_dir / "glass-sweep.js").read_text(encoding="utf-8")
+    wave_renderer_js = (sweep_dir / "glass-wave-renderer.js").read_text(encoding="utf-8")
+    assert "sweepPage" in theme_js
+    assert "sweepFrom" in theme_js
+    assert "warmSweep" in theme_js
+    assert "#version 300 es" in wave_renderer_js
+    assert "this.canvas = canvas" in wave_renderer_js
+    assert "document.createElement('style')" not in sweep_js
+    assert "html[data-sweep]::view-transition" in field
+    assert "view-transition-name: sweep-band" in field
+    assert "zp-vt-peel" not in field
+    assert "topbar-controls" in html
+    assert 'class="btn primary small" id="btn-probe"' in html
+    assert "action-sep" in html
+    assert "logout-pill" in html
     assert "zp-aurora-drift" in field
     assert "zp-num-roll" in field
     assert "zp-ripple-out" in field

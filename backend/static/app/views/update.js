@@ -205,7 +205,8 @@ export function renderUpdate() {
   runBtn.disabled = running;
   runBtn.textContent = running ? "升级中…" : `一键更新到 v${latest}`;
   $("#btn-update-reload").classList.toggle("hidden", !stale || running);
-  topBtn.textContent = running ? "升级中…" : u.update_available ? `一键更新 v${latest}` : "检查更新";
+  const topLabel = topBtn.querySelector("span") || topBtn;
+  topLabel.textContent = running ? "升级中…" : u.update_available ? `更新 v${latest}` : "更新";
 
   renderCorePanel();
   renderSidebar();   // 侧栏「程序更新」角标跟着变

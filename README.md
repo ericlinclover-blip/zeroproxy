@@ -1,8 +1,8 @@
 # ZeroProxy
 
-当前面板版本：**v3.4.0**。**WebGL2 实时 GLSL 液态水晶折射光波昼夜切换 + 3D 玻璃倾角与磁吸微交互**：彻底升级昼夜切换为对标 `liquidglass.onemorethink.dev` 的**两段式 WebGL2 + View Transitions 电影级过渡（1.42s）**——前 180ms 界面向太阳/月亮液滴按钮轻盈微倾蓄力并聚起柔和光晕，随后原生 View Transitions 以 **240px 柔羽化液态渐变遮罩**平滑融化旧界面（彻底告别生硬圆圈硬切），同时顶层独立 **WebGL2 GLSL ES 3.00 片段着色器**以 60fps 实时绘制优雅起伏的**半透明三通道 RGB 棱镜色散液态波前**，透过光波清晰可见下方卡片与文字；同步新增 KPI / 智能预设卡片的**加权 3D 玻璃微倾与实时镜面焦散光斑**，以及顶栏按钮与主胶囊的**磁吸弹簧手感**。
+当前面板版本：**v3.5.0**。**官方级 Liquid Glass WebGL2 DOM 折射畸变光波 + 顶栏操作区交互层级重构**：完整移植 `liquidglass.onemorethink.dev` 官方同源 **WebGL2 Distortion Waves (`sweepPage`)** 引擎（零外部构建/React 依赖，严格兼容零 `unsafe-inline` CSP）——切换昼夜主题时实时捕捉双主题真实页面纹理，通过 WebGL2 光学透镜着色器实现**真实 DOM 弯曲吸入、三通道棱镜色散、OKLab 光谱波前与星点粒子微光**，彻底消除旧版视口缩放露边问题；同步全面重构顶部操作区布局与交互层级，将原先平铺无层次的一体胶囊拆分为**「快捷指令 `⌘K`」→「蓝色主按钮 · 节点测速」→「次级磨砂图标组 · 诊断 / 应用配置 / 更新」→「物理隔离危险操作 · 退出」**，误触率清零且桌面/移动端一目了然。
 
-上一版（v3.3.0 / v3.2.0）：受 Apple Liquid Glass 启发打造悬浮液态玻璃胶囊导航舱（居中 5-Tab 弹簧滑行拉伸玻璃透镜）、`1460px` 建筑感细线舞台框架、原生交互物理引擎 [`glass.js`](backend/static/app/lib/glass.js)（液滴形变开关、点击液态涟漪、KPI 光学滚动跳字、工作区景深拉焦入场）、对称 2×2 面板设置与 6+6 等高诊断 Bento 布局、iOS 26 悬浮液态玻璃底部导航栏。详见 [控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。
+上一版（v3.4.0 / v3.3.0 / v3.2.0）：受 Apple Liquid Glass 启发打造悬浮液态玻璃胶囊导航舱（居中 5-Tab 弹簧滑行拉伸玻璃透镜）、`1460px` 建筑感细线舞台框架、原生交互物理引擎 [`glass.js`](backend/static/app/lib/glass.js)（3D 玻璃微倾与镜面焦散高光、磁吸回弹、液滴形变开关、点击液态涟漪、KPI 光学滚动跳字、工作区景深拉焦入场）、对称 2×2 面板设置与 6+6 等高诊断 Bento 布局、iOS 26 悬浮液态玻璃底部导航栏。详见 [控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。
 
 上一版（v2.25.0）：全面解放 **VLESS XHTTP** 的传输模式切换（`auto` / `packet-up` / `stream-up` / `stream-one`）、**XMUX 智能连接池**（`balanced` / `aggressive`，同步输出 XTLS `extra.xmux` 与 Mihomo `xhttp-opts.reuse-settings`）及 **100–1000B 抗 DPI 随机填充**；为桌面/手机 **Clash (Mihomo)** 订阅补齐并发建连（`tcp-concurrent`）、真实握手测速（`unified-delay`）、`keep-alive-idle` 与 SNI 嗅探，并将 **sing-box** 节点健康探测周期从 5 分钟提速 5 倍至 1 分钟（带 50ms 防抖阈值）；新增可选 **多路径 TCP (MPTCP)** 全栈开关，并在「系统」卡片直接展示 VPS 内核实时拥塞控制与低延迟调优状态。详见 [传输层与全端加速升级](docs/TRANSPORT-ACCELERATION-2.25.0.md)。
 
@@ -6512,3 +6512,10 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 
 - **两段式 WebGL2 + View Transitions 液态水晶波（`backend/static/app/lib/theme.js`）**：引入独立 `view-transition-name: zp-wave-band` 顶层 **WebGL2 GLSL ES 3.00 片段着色器**（不支持 WebGL2 时自动降级 Canvas2D），配合 CSS `@property --vt-p` 驱动的 **240px 宽柔羽化遮罩**与 `1.42s` 电影级节奏：前 `180ms` 旧界面向按钮轻盈微倾聚能，随后多谐波自然起伏的**半透明三通道 RGB 色散液态水晶波**亚像素锁定在昼夜融化带正中扫过全屏，始终透见下方界面文字与卡片，结束后立即释放 WebGL 上下文（零驻留开销，减弱动态偏好下秒切）。
 - **加权 3D 玻璃微倾与磁吸交互（`backend/static/app/lib/glass.js`）**：鼠标划过 4 张 KPI 卡片与 4 张智能场景预设卡时呈现细腻的 `±2.8°` 加权 3D 透视微倾 + 镜面焦散光斑追踪；主题液滴按钮、`⌘K` 搜索胶囊与主 CTA 按钮增加柔和磁吸跟随与弹簧回弹，导航滑行玻璃透镜拉伸时泛起微光描边。
+
+### 8.170 v3.5.0：官方级 Liquid Glass WebGL2 折射光波切换与顶栏操作区交互重构（2026-12-21）
+
+针对上一版自研波前与 `liquidglass.onemorethink.dev` 官方效果仍有明显差距、且页面微缩蓄力拉出外边框的问题，以及顶栏按钮排布平铺、危险操作「退出」紧贴「检查更新」的交互缺陷，完成两项彻底重构：
+
+- **官方同源 WebGL2 Distortion Waves 引擎（`backend/static/app/lib/sweep/`）**：完整引入 `liquidglass.onemorethink.dev`（MIT）同源的 WebGL2 光学折射畸变引擎（`dom-snapshot.js`、`glass-gather.js`、`glass-wave-model.js`、`glass-wave-renderer.js`、`glass-sweep.js` + 零依赖驱动 `engine.js`），并将全部动态样式迁移至外部 `field.css` 与 CSSOM 规则注入（零内联 `<style>`、100% 满足 `style-src 'self'` CSP）。昼夜切换时通过 WebGL2 实时采样旧/新页面 DOM 纹理，呈现原汁原味的**液态吸入聚能、真实 DOM 光学弯曲与模糊折射、RGB 棱镜色散波前与星点粒子微光**，悬停主题按钮自动预热着色器，彻底消除视口缩放露边伪影（静止零开销，减弱动态偏好下秒切）。
+- **顶栏操作区信息架构与交互重构（`index.html` / `field.css` / `status.js` / `diag.js` / `update.js`）**：将原先 5 项平权挤压的一体胶囊重构为符合运维直觉的四层分区——左侧「**指令 `⌘K`**」入口，随后视觉主焦点蓝色液态玻璃主按钮「**⚡ 节点测速**」，中间带线性图标与 `1px` 分割线的次级磨砂操作组「**诊断 ｜ 应用配置 ｜ 更新**」，最右侧物理隔离、常态克制仅在悬停泛红的独立退出胶囊「**退出**」；同步修复测速、诊断、更新按钮运行态更新仅改写文字 `<span>`、完整保留 SVG 图标；移动端（`390px`）自动优雅换行且零横向溢出。
