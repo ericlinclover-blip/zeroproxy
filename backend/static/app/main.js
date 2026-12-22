@@ -19,6 +19,7 @@ import { renderChain, chainCodeInfo } from "./views/chain.js";
 import { renderUpdate, loadUpdate, askUpgrade, updateNeedsReload } from "./views/update.js";
 import { renderDashboardBanner } from "./views/status.js";
 import { showSetupHandoff } from "./views/setup.js";
+import { startFreshnessCheck } from "./lib/freshness.js";
 // 三个只有副作用的模块 (import 即绑定各自按钮), 名字列出来是为了让 grep 找得到:
 import "./lib/theme.js";     // 主题切换按钮
 import "./lib/glass.js";     // Liquid Glass 透镜滑块与高光物理交互
@@ -44,3 +45,6 @@ Object.assign(window, {
 ].forEach(([name, get, set]) => Object.defineProperty(window, name, { get, set, configurable: true }));
 
 boot();
+// v5.2.3: 陈旧页面自检 —— 升级后旧标签页内存里还是旧代码, 这里比对
+// /api/info 与页面自身版本, 不一致时给出「点击刷新」提示 (lib/freshness.js)。
+startFreshnessCheck();

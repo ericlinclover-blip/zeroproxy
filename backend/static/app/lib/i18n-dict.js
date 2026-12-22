@@ -1186,6 +1186,8 @@ export const DICT = Object.freeze({
   "真实出网": "Real outbound",
   "真实握手 / 出口往返失败:": "Real handshake / exit round-trip failed: ",
   "知道了": "Got it",
+  "面板已更新到": "Panel updated to",
+  "点击刷新": "Click to refresh",
   "短时间内重复 $1 次, 已合并计数": "Repeated $1 time(s) in a short period; counts merged",
   "确定": "OK",
   "确认": "Confirm",
@@ -1765,6 +1767,8 @@ export const DICT = Object.freeze({
 });
 
 export const PATTERNS = Object.freeze([
+  // ---- v5.2.3: stale-page update toast (lib/freshness.js) ----
+  { "src": "^面板已更新到\\ v([\\d.]+)\\ ·\\ 点击刷新$", "en": "Panel updated to v$1 · Click to refresh" },
   // ---- v5.2.1: dynamic composite strings observed live (audit 2026-12-22) ----
   { "src": "^当前\\ v(.*?)\\ ·\\ (.*?)\\ 检查$", "en": "Current v$1 · checked $2" },
   { "src": "^当前\\ v(.*?)$", "en": "Current v$1" },
@@ -1931,6 +1935,8 @@ export const PATTERNS = Object.freeze([
  * words; longer sentences belong in DICT or PATTERNS instead.
  */
 export const FRAGMENTS = Object.freeze({
+  "面板已更新到": "Panel updated to",
+  "点击刷新": "Click to refresh",
   "在线": "Online",
   "离线": "Offline",
   "已启用": "Enabled",

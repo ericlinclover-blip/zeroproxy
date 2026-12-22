@@ -540,6 +540,32 @@ dialog.modal-mask::backdrop { background: transparent; }
   transition: opacity 0.22s var(--ease), transform 0.22s var(--ease); z-index: 99;
 }
 .toast.show { opacity: 1; transform: translateY(0); }
+
+/* ---------- v5.2.3: 陈旧页面更新提示 ----------
+   升级后旧标签页仍在跑旧 JS/CSS 时, 右下角给出可点击刷新的提示。
+   与 .toast 同一套设计语言, 但可点击 (整条刷新) 且带关闭按钮。 */
+.zp-update-toast {
+  position: fixed; right: 20px; bottom: 20px; z-index: 100;
+  display: flex; align-items: center; gap: 10px;
+  max-width: min(420px, calc(100vw - 32px));
+  background: var(--card); color: var(--text);
+  border: 1px solid var(--border); border-left: 3px solid var(--accent);
+  padding: 10px 12px 10px 16px; border-radius: var(--radius-sm);
+  font-size: 13px; line-height: 1.45; box-shadow: var(--shadow);
+  cursor: pointer;
+  opacity: 0; transform: translateY(8px); pointer-events: none;
+  transition: opacity 0.22s var(--ease), transform 0.22s var(--ease);
+}
+.zp-update-toast.show { opacity: 1; transform: none; pointer-events: auto; }
+.zp-update-toast-close {
+  flex: none; width: 22px; height: 22px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--sub); font-size: 15px; line-height: 1;
+  cursor: pointer;
+}
+.zp-update-toast-close:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+@media (prefers-reduced-motion: reduce) {
+  .zp-update-toast { transition: none; }
+}
 .footer { text-align: center; color: var(--sub); font-size: 12px; margin-top: 40px; }
 
 /* ---------- 入场动画 (renderDash 里逐块加 .reveal) ---------- */

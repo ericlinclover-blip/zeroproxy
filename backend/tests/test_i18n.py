@@ -120,6 +120,13 @@ def test_i18n_wiring_is_complete() -> None:  # noqa: D103
     assert "zp-lang-fade" in css  # noqa: S101
     assert "zp-lang-pulse" in css  # noqa: S101
     assert "prefers-reduced-motion" in css  # noqa: S101
+    # v5.2.3: 陈旧页面自检的接线不得丢失 (模块 + 入口调用 + 提示样式)
+    assert (APP / "lib" / "freshness.js").is_file()  # noqa: S101
+    freshness = (APP / "lib" / "freshness.js").read_text(encoding="utf-8")
+    assert "/api/info" in freshness  # noqa: S101
+    assert 'import { startFreshnessCheck } from "./lib/freshness.js";' in main_js  # noqa: S101
+    assert "startFreshnessCheck();" in main_js  # noqa: S101
+    assert "zp-update-toast" in css  # noqa: S101
 
 
 def test_i18n_dict_and_patterns_are_sane() -> None:  # noqa: D103
@@ -253,6 +260,9 @@ assert.equal(i18n.t('已连接的落地端 (0)'), 'Connected exits (0)');
 assert.equal(i18n.t('TCP + Vision · XTLS-Reality (无证书)'), 'TCP + Vision · XTLS-Reality (no certificate)');
 assert.equal(i18n.t('初始化部署'), 'Initial setup');
 assert.equal(i18n.t('申请证书'), 'Request certificate');
+
+// v5.2.3: 陈旧页面更新提示 (lib/freshness.js) — 整串模式, 版本号保留
+assert.equal(i18n.t('面板已更新到 v5.2.3 · 点击刷新'), 'Panel updated to v5.2.3 · Click to refresh');
 
 // 切回中文: 恢复恒等
 i18n.setLang('zh', false);
