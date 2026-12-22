@@ -4,6 +4,7 @@
    Liquid Droplet Switches & Symmetrical Architectural Bento Grids
    ============================================================ */
 html { scroll-padding-top: 96px; }
+[hidden] { display: none !important; }
 
 /* Ambient atmospheric light canvas so clear & frosted glass truly refracts light */
 body {

@@ -3,19 +3,21 @@ import { api } from "../lib/api.js";
 import { S, redrawDash } from "../lib/state.js";
 import { assertApplyResult } from "../lib/jobs.js";
 
-let timer, polling = false, deadline = 0, identity = "", busy = false, lastState = "";
+let timer, polling = false, deadline = 0, identity = "", busy = false, lastState = "", dismissedId = "";
 const active = new Set(["applying", "awaiting_confirmation", "rollback_pending", "rolling_back"]);
+const terminal = new Set(["confirmed", "rolled_back"]);
 export function renderChangePanel() {
   const box = $("#network-change-panel"), change = S.dash?.pending_change;
   if (!box) return;
   clearInterval(timer);
-  if (!change) { box.classList.add("hidden"); identity = ""; return; }
+  if (!change || (terminal.has(change.state) && dismissedId === change.id)) { box.classList.add("hidden"); identity = ""; return; }
   box.classList.remove("hidden");
   box.classList.toggle("operation-notice", active.has(change.state) || change.state === "rollback_failed");
   if (!box.querySelector("[data-change-text]")) {
-    box.innerHTML = '<p data-change-text></p><div class="row"><button class="btn small" data-change-confirm>保留变更</button><button class="btn ghost small" data-change-rollback>立即回滚</button></div>';
+    box.innerHTML = '<p data-change-text></p><div class="row"><button class="btn primary small" data-change-confirm>保留变更</button><button class="btn ghost small" data-change-rollback>立即回滚</button><button class="btn ghost small" data-change-dismiss>知道了</button></div>';
     box.querySelector("[data-change-confirm]").onclick = () => act("confirm");
     box.querySelector("[data-change-rollback]").onclick = () => act("rollback");
+    box.querySelector("[data-change-dismiss]").onclick = () => { dismissedId = identity; box.classList.add("hidden"); };
   }
   identity = change.id;
   lastState = change.state;
@@ -25,11 +27,13 @@ export function renderChangePanel() {
     const label = { nodes: "节点", chain: "链路", wireguard: "WireGuard", hopping: "端口跳跃", settings: "高级设置", domain: "域名" }[change.kind] || "网络";
     const texts = { applying: "网络变更正在应用；验证成功后开始确认倒计时。", awaiting_confirmation: `临时${label}配置已应用：请测试连接，${remaining} 秒内保留变更；超时将自动恢复旧配置。`, rollback_pending: "应用失败，正在等待自动回滚。", rolling_back: "正在恢复并验证旧配置…", rolled_back: "临时变更已回滚，已恢复并验证旧配置。", confirmed: "已保留网络变更。", rollback_failed: `自动回滚未完成：${change.error || "请查看诊断并重试回滚"}` };
     box.querySelector("[data-change-text]").textContent = texts[change.state] || change.state;
-    const confirm = box.querySelector("[data-change-confirm]"), rollback = box.querySelector("[data-change-rollback]");
+    const confirm = box.querySelector("[data-change-confirm]"), rollback = box.querySelector("[data-change-rollback]"), dismiss = box.querySelector("[data-change-dismiss]");
     confirm.hidden = change.state !== "awaiting_confirmation";
-    confirm.disabled = busy || remaining <= 0;
+    confirm.disabled = busy || remaining <= 0 || confirm.hidden;
     rollback.hidden = !active.has(change.state) && change.state !== "rollback_failed";
-    rollback.disabled = busy || ["applying", "rolling_back"].includes(change.state);
+    rollback.disabled = busy || ["applying", "rolling_back"].includes(change.state) || rollback.hidden;
+    dismiss.hidden = !terminal.has(change.state);
+    dismiss.disabled = busy || dismiss.hidden;
   };
   tick();
   if (active.has(change.state)) timer = setInterval(() => { tick(); poll(); }, 1000);
