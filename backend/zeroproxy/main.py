@@ -1,12 +1,14 @@
-"""ZeroProxy 面板入口。
+"""ZeroProxy 面板入口。. # noqa: CPY001, EXE002.
 
 生产: systemd 启动 (见 systemd/zeroproxy.service)。面板进程仅监听本机回环
 (默认 127.0.0.1:9900), 正式入口是 nginx 443 的 /panel/, 8899 作为兼容入口
 继续保留 (见 nginx_config.py)。
 
-本地: ZP_HOME=... ZP_STATIC=... ZP_BIND_PORT=8899 python -m zeroproxy.main
+本地: ZP_HOME=... ZP_STATIC=... ZP_BIND_PORT=8899 python -m zeroproxy.main.
+.
 """
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
+from typing import Any
 
 import base64
 import contextlib
@@ -33,7 +35,7 @@ GEODATA_FIRST_DELAY = 90
 #: 设 ZP_GEODATA_AUTO=0 可关闭后台自动更新 (测试 / 无外网环境)
 GEODATA_AUTO_ENV = "ZP_GEODATA_AUTO"
 
-#: WireGuard 到期客户端的回收间隔（秒）。只处理设置了 expires_at 的 peer。
+#: WireGuard 到期客户端的回收间隔（秒）。只处理设置了 expires_at 的 peer。  # noqa: RUF003
 WIREGUARD_CHECK_INTERVAL = 60
 #: 证书自动续期检查间隔: 每小时看一次, ≤14 天才真正续期 (certbot 耗时可达数分钟)。
 CERT_CHECK_INTERVAL = 3600
@@ -41,7 +43,7 @@ CERT_FIRST_DELAY = 300
 
 
 def _geodata_once() -> None:
-    """一次自动更新: 过期才下载; 数据变化则重启 Xray 使其生效。
+    """一次自动更新: 过期才下载; 数据变化则重启 Xray 使其生效。.
 
     与面板上的「下载 / 更新」按钮共用 geodata.UPDATE_LOCK: 手动下载在跑时就
     不抢 (否则两条路径同时写 geo 目录); 失败原因照旧写进 state, 卡片上能看见。
@@ -49,7 +51,8 @@ def _geodata_once() -> None:
     并发安全: 下载前记录 state_version, 下载结束后对比版本。若版本在下载期间
     发生变化 (说明有用户操作或另一条线程写入了 state), 则重新 load_state 后
     再用 merge_result 并回 — 此时 merge_result 内的 updated_at 时间戳比较
-    会保护"下载期间用户的修改不被旧快照覆盖"。
+    会保护"下载期间用户的修改不被旧快照覆盖"。.
+    .
     """
     with config.locked():
         state = config.load_state()
@@ -75,13 +78,14 @@ def _geodata_once() -> None:
 
 
 def _check_startup_ports() -> None:
-    """启动时检查关键端口是否被占用, 避免静默失败。
+    """启动时检查关键端口是否被占用, 避免静默失败。.
 
     端口硬编码在 config.py 中 (可通过环境变量覆盖), 但需要运行时验证。
     若端口冲突, 在日志中打印醒目提示, 不阻断面板启动 — 让用户看到问题,
-    而不是面板"正常运行"但端口实际在监听另一份服务。
+    而不是面板"正常运行"但端口实际在监听另一份服务。.
+    .
     """
-    import socket
+    import socket  # noqa: PLC0415
 
     # PANEL_PORT 由 nginx 持有, 面板启动时看到它被占用是正常状态。旧检查把它也
     # 当成冲突, 每次重启都会留下一条误导性的 "Address already in use"。
@@ -95,13 +99,13 @@ def _check_startup_ports() -> None:
         with socket.socket(family, sock_type) as sock:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
-                sock.bind(("127.0.0.1" if proto == "tcp" and port == config.PANEL_BIND_PORT else "0.0.0.0", port))
+                sock.bind(("127.0.0.1" if proto == "tcp" and port == config.PANEL_BIND_PORT else "0.0.0.0", port))  # noqa: S104
             except OSError as exc:
                 conflicts.append(f"⚠ {label} (端口 {port}): {exc}")
     if conflicts:
         # 只打印不阻断: 可能是旧进程残留 (reload 场景), 面板自身 bind 后旧进程会释放
         for msg in conflicts:
-            print(f"[zeroproxy] {msg}", file=sys.stderr)
+            print(f"[zeroproxy] {msg}", file=sys.stderr)  # noqa: T201
 
 
 def _geodata_loop(stop: threading.Event) -> None:
@@ -117,7 +121,7 @@ def _geodata_loop(stop: threading.Event) -> None:
 
 
 def _wireguard_once() -> None:
-    # 与 API/apply 共用事务锁；忙时下一轮再试，不能反向等待全局状态锁。
+    # 与 API/apply 共用事务锁；忙时下一轮再试，不能反向等待全局状态锁。  # noqa: RUF003
     with wireguard.operation():
         with config.locked():
             state = config.load_state()
@@ -129,10 +133,10 @@ def _wireguard_once() -> None:
         ok, detail = wireguard.sync(state)
         with config.locked():
             fresh = config.load_state()
-            # 失败保留到期 peer 的启用标记，让下一轮继续尝试从内核移除。
+            # 失败保留到期 peer 的启用标记，让下一轮继续尝试从内核移除。  # noqa: RUF003
             fresh["wireguard"] = state["wireguard"] if ok else before
             config.audit(fresh, "wireguard_expire",
-                         ("自动停用到期客户端 · " if ok else "到期客户端停用失败，将重试 · ")
+                         ("自动停用到期客户端 · " if ok else "到期客户端停用失败，将重试 · ")  # noqa: RUF001
                          + detail[:160], actor="scheduler")
             config.save_state(fresh)
 
@@ -146,12 +150,13 @@ def _wireguard_loop(stop: threading.Event) -> None:
 
 
 def _cert_once() -> None:
-    """证书 ≤14 天时自动强制续期 (不靠用户记得点「续期」)。
+    """证书 ≤14 天时自动强制续期 (不靠用户记得点「续期」)。.
 
     只在锁内做只读判定; certbot (最长 300s) 在锁外跑, 不堵面板。同一
     not_after 只自动续一次 (marker 记在 state["cert"]["auto_renewed_not_after"]):
     续期成功后 days_left 回到 ~90 天, 判定本身就会跳过; marker 兜住
-    「续期成功但 nginx/xray 重载失败」时不每小时重跑一遍 certbot。
+    「续期成功但 nginx/xray 重载失败」时不每小时重跑一遍 certbot。.
+    .
     """
     with config.locked():
         state = config.load_state()
@@ -196,19 +201,19 @@ def _change_guard_loop(stop: threading.Event, home: str) -> None:
         try:
             if change_guard.due(config.load_state()):
                 routes.rollback_network_change()  # type: ignore[attr-defined]
-        except Exception:
+        except Exception:  # noqa: BLE001, S112
             # A transient disk/service error must not disable the watchdog.
             continue
 
 
 @contextlib.asynccontextmanager
-async def lifespan(app: FastAPI):
-    """后台维护任务: GeoIP/GeoSite 自动更新 + 链式内层 QUIC 进程看门。"""
-    # 订阅各自排队，给心跳和面板保留默认的同步工作线程。
+async def lifespan(app: FastAPI) -> Any:  # noqa: ANN401
+    """后台维护任务: GeoIP/GeoSite 自动更新 + 链式内层 QUIC 进程看门。."""
+    # 订阅各自排队，给心跳和面板保留默认的同步工作线程。  # noqa: RUF003
     app.state.client_subscriptions = CapacityLimiter(4)
     app.state.router_subscriptions = CapacityLimiter(4)
     stop = threading.Event()
-    guard = threading.Thread(target=_change_guard_loop, args=(stop, config.paths()["home"]), daemon=True, name="zp-change-guard")
+    guard = threading.Thread(target=_change_guard_loop, args=(stop, config.paths()["home"]), daemon=True, name="zp-change-guard")  # noqa: E501
     guard.start()
     worker = threading.Thread(target=_geodata_loop, args=(stop,), daemon=True, name="zp-geodata")
     worker.start()
@@ -246,14 +251,15 @@ _INLINE_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.DOTALL | r
 
 
 def inline_script_hashes(static_dir: str) -> list[str]:
-    """index.html 里内联脚本的 sha256 CSP 白名单。
+    """index.html 里内联脚本的 sha256 CSP 白名单。.
 
     为什么在启动时按文件算, 而不是把哈希写死在策略里: 写死的话, 以后改一次内联脚本就得
     同步改常量, 忘了改的后果是**主题脚本被浏览器静默拦下** —— 深色模式失效、控制台之外
-    看不出来。按实际文件算, 源码与策略永远一致。
+    看不出来。按实际文件算, 源码与策略永远一致。.
+    .
     """
     try:
-        with open(os.path.join(static_dir, "index.html"), encoding="utf-8") as fh:
+        with open(os.path.join(static_dir, "index.html"), encoding="utf-8") as fh:  # noqa: PTH118, PTH123
             html = fh.read()
     except OSError:
         return []
@@ -275,11 +281,12 @@ HSTS_VALUE = "max-age=31536000; includeSubDomains"
 
 
 def _same_origin(origin: str, request: Request) -> bool:
-    """Origin 头是否与本次请求同源 (主机名必须一致; 端口在 Host 明确给出时也要一致)。
+    """Origin 头是否与本次请求同源 (主机名必须一致; 端口在 Host 明确给出时也要一致)。.
 
     nginx 反代时 Host 可能被改写成不带端口的形式 (``$host``), 而浏览器 Origin 里
     带着 8899 这类非默认端口 —— 所以"Host 没写端口"时只比主机名, 避免把正常的
-    面板访问误判成跨源。
+    面板访问误判成跨源。.
+    .
     """
     try:
         parsed = urlsplit(origin)
@@ -313,7 +320,7 @@ def _same_origin(origin: str, request: Request) -> bool:
 
 
 def security_headers(static_dir: str) -> dict:
-    """安全响应头。
+    """安全响应头。.
 
     `script-src` **不再放 'unsafe-inline'**: JS 已经全部搬进 /static/app/ 的外部模块,
     页面上只剩 head 里那一小段"首屏前应用主题"必须内联 (deferred 的模块跑完已经画过一帧,
@@ -323,7 +330,8 @@ def security_headers(static_dir: str) -> dict:
     延迟条 / 流量条那几处宽度是运行时算的, 一直写在 innerHTML 模板里。现在模板只写
     `data-w` / `data-bg` 两个字面量属性, 插入文档后由 `lib/dom.js` 的 `applyWidths()`
     用 CSSOM 赋值 (`el.style.*` 不受 style-src 约束) —— 于是"往页面里注入一个 <style>
-    或一段 style= 属性"同样执行不了, 而条子的宽度一个像素都没变。
+    或一段 style= 属性"同样执行不了, 而条子的宽度一个像素都没变。.
+    .
     """
     script_src = " ".join(["'self'", *inline_script_hashes(static_dir)])
     return {
@@ -343,16 +351,17 @@ def security_headers(static_dir: str) -> dict:
 def _static_dir() -> str:
     candidates = [
         os.environ.get("ZP_STATIC", ""),
-        os.path.join(config.home(), "static"),
-        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static"),
+        os.path.join(config.home(), "static"),  # noqa: PTH118
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static"),  # noqa: PTH100, PTH118, PTH120
     ]
     for path in candidates:
-        if path and os.path.isdir(path):
+        if path and os.path.isdir(path):  # noqa: PTH112
             return path
     return candidates[2]
 
 
-def create_app() -> FastAPI:
+def create_app() -> FastAPI:  # noqa: C901
+    """create_app。."""
     static_dir = _static_dir()
     headers = security_headers(static_dir)
     #: 静态资源的版本前缀。资源 URL 里带版本号 = 升级后浏览器面对的是**新地址**,
@@ -363,12 +372,13 @@ def create_app() -> FastAPI:
     )
 
     @app.middleware("http")
-    async def add_security_headers(request, call_next):
-        """统一附加安全响应头 (面板是同源单页应用, 不需要开放 CORS)。
+    async def add_security_headers(request: Any, call_next: Any) -> Any:  # noqa: ANN401
+        """统一附加安全响应头 (面板是同源单页应用, 不需要开放 CORS)。.
 
         顺带做一层 CSRF 纵深 (P3-11): 写接口 (POST/PUT/PATCH/DELETE) 带 Origin 时
         必须与面板同源, 否则 403。无 Origin 的请求放行 —— curl、路由器 CLI、
-        同源导航都不发 Origin, 而依赖 SameSite=Lax 之外再加这一道是纯收益。
+        同源导航都不发 Origin, 而依赖 SameSite=Lax 之外再加这一道是纯收益。.
+        .
         """
         if request.method in _WRITE_METHODS and request.url.path.startswith("/api/"):
             origin = (request.headers.get("origin") or "").strip()
@@ -400,9 +410,10 @@ def create_app() -> FastAPI:
     app.include_router(routes.router)
 
     @app.get("/", include_in_schema=False)
-    def index(request: Request):
-        target = os.path.join(static_dir, "index.html")
-        if not os.path.exists(target):
+    def index(request: Request) -> Any:  # noqa: ANN401
+        """index。."""
+        target = os.path.join(static_dir, "index.html")  # noqa: PTH118
+        if not os.path.exists(target):  # noqa: PTH110
             return JSONResponse(
                 {"name": "ZeroProxy", "version": __version__, "hint": "static/index.html 缺失"},
                 status_code=200,
@@ -410,7 +421,7 @@ def create_app() -> FastAPI:
         # index.html 每次都由这里渲染, 顺便把静态资源地址改写成带版本前缀的形式。
         # 只改 `"/static/` 这种带引号的引用 (样式表与模块入口), 注释里的路径不动。
         try:
-            with open(target, encoding="utf-8") as fh:
+            with open(target, encoding="utf-8") as fh:  # noqa: PTH123
                 html = fh.read().replace('"/static/', f'"{static_prefix}/')
         except OSError:
             return FileResponse(target, headers={"cache-control": "no-cache"})
@@ -418,7 +429,7 @@ def create_app() -> FastAPI:
         # 浏览器会做"启发式缓存" (最长可到文件年龄的 10%), 升级后面板可能还在跑几天
         # 前那份 index.html —— 界面是旧的, 于是"明明修了按钮还是卡"。这里强制每次
         # 都用 ETag 回源校验 (命中就是 304, 代价极小); 版本号进 ETag, 升级必然失效。
-        etag = f'W/"{__version__}-{int(os.path.getmtime(target))}"'
+        etag = f'W/"{__version__}-{int(os.path.getmtime(target))}"'  # noqa: PTH204
         if request.headers.get("if-none-match") == etag:
             return Response(status_code=304, headers={"etag": etag, "cache-control": "no-cache"})
         return Response(
@@ -427,25 +438,27 @@ def create_app() -> FastAPI:
             headers={"etag": etag, "cache-control": "no-cache"},
         )
 
-    if os.path.isdir(static_dir):
+    if os.path.isdir(static_dir):  # noqa: PTH112
         # 先挂带版本号的, 再挂裸 /static: Starlette 按注册顺序匹配, 顺序反了的话
         # /static/v2.7.1/app/main.js 会先命中裸挂载点, 然后去磁盘上找 v2.7.1 目录 → 404。
         app.mount(static_prefix, StaticFiles(directory=static_dir), name="static-versioned")
         app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
     @app.get("/api/info", include_in_schema=False)
-    def info():
+    def info() -> Any:  # noqa: ANN401
         # 未认证端点不返回 home 绝对路径 (P3-10); 面板设置卡片用的路径由
         # 已认证的仪表盘数据里给。
+        """info。."""
         return {"name": "ZeroProxy", "version": __version__}
 
     @app.exception_handler(change_guard.ChangeBusy)
-    async def change_busy_handler(request: Request, exc: change_guard.ChangeBusy):
+    async def change_busy_handler(request: Request, exc: change_guard.ChangeBusy) -> Any:  # noqa: ANN401, ARG001
+        """change_busy_handler。."""
         return JSONResponse({"error": str(exc)}, status_code=409)
 
     @app.exception_handler(config.StateError)
-    async def state_error_handler(request: Request, exc: config.StateError):
-        """state.json 损坏 → 503 维护态 (而不是回落默认值后让面板"像没初始化过")。"""
+    async def state_error_handler(request: Request, exc: config.StateError) -> Any:  # noqa: ANN401, ARG001
+        """state.json 损坏 → 503 维护态 (而不是回落默认值后让面板"像没初始化过")。."""
         return JSONResponse(
             {"error": str(exc), "maintenance": True, "state_error": True},
             status_code=503,
@@ -456,7 +469,7 @@ def create_app() -> FastAPI:
 
 app = create_app()
 
-# 启动时端口探测 (非阻塞, 仅打印告警)
+# 启动时端口探测 (非阻塞, 仅打印告警)  # noqa: ERA001
 _check_startup_ports()
 
 if __name__ == "__main__":

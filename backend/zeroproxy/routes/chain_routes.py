@@ -1,14 +1,16 @@
-"""链式代理路由: 落地端与入口条目。"""
-from .common import *  # noqa: F401,F403
-from .panel import _dashboard_body, _landing_body  # noqa: F401
+"""链式代理路由: 落地端与入口条目。."""  # noqa: CPY001.
+from typing import Any
+
+from .common import *  # noqa: F403
+from .panel import _dashboard_body, _landing_body
 
 # ---------------------------------------------------------------- 链式代理
 
 def _random_password(length: int = 24) -> str:
-    """给专用凭据用的随机密码 (与面板密码无关, 泄露了只影响这一条链)。"""
+    """给专用凭据用的随机密码 (与面板密码无关, 泄露了只影响这一条链)。."""
     return secrets.token_urlsafe(length)[:length]
 
-class ChainExitIn(BaseModel):
+class ChainExitIn(BaseModel):  # noqa: D101
     action: str = "generate"      # generate | rotate | disable
     port: int | None = None
     label: str | None = None
@@ -17,11 +19,12 @@ class ChainExitIn(BaseModel):
     hy_port: int | None = None
 
 @router.post("/api/chain/exit")
-def chain_exit(payload: ChainExitIn, request: Request):
-    """本机作为落地端: 生成 / 轮换配对码, 改端口, 或直接关闭。
+def chain_exit(payload: ChainExitIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912, PLR0915
+    """本机作为落地端: 生成 / 轮换配对码, 改端口, 或直接关闭。.
 
     凭据是**专用的** (独立 UUID + 独立端口), 与订阅里那份完全分开 ——
-    所以把配对码给出去、或随时「重新生成」作废旧的, 都不影响自己的用户。
+    所以把配对码给出去、或随时「重新生成」作废旧的, 都不影响自己的用户。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -55,7 +58,7 @@ def chain_exit(payload: ChainExitIn, request: Request):
             if host_error:
                 return _err(host_error)
             port = int(payload.port or exit_cfg.get("port") or chain.DEFAULT_EXIT_PORT)
-            if not 1 <= port <= 65535:
+            if not 1 <= port <= 65535:  # noqa: PLR2004
                 return _err("端口需在 1-65535 之间")
             if port != int(exit_cfg.get("port") or 0):
                 occupied = chain.used_ports(state) - {int(exit_cfg.get("port") or 0)}
@@ -86,7 +89,7 @@ def chain_exit(payload: ChainExitIn, request: Request):
                     exit_cfg["hy_password"] = ""
             if payload.hy_port is not None and int(payload.hy_port) != int(exit_cfg.get("hy_port") or 0):
                 hy_port = int(payload.hy_port)
-                if not 1 <= hy_port <= 65535:
+                if not 1 <= hy_port <= 65535:  # noqa: PLR2004
                     return _err("QUIC 端口需在 1-65535 之间")
                 if hy_port != int(exit_cfg.get("port") or 0) and hy_port in chain.used_ports(state):
                     return _err(f"QUIC 端口 {hy_port} 已被本机其它节点/链式条目占用, 换一个")
@@ -112,6 +115,7 @@ def chain_exit(payload: ChainExitIn, request: Request):
         config.audit(state, "chain_exit", "; ".join(changed), actor=_client_ip(request))
 
         def open_exit_port() -> list[dict]:
+            """open_exit_port。."""
             if not exit_cfg.get("enabled"):
                 return []
             rows = [
@@ -136,7 +140,7 @@ def chain_exit(payload: ChainExitIn, request: Request):
 
         return _landing_body(state, request, after=open_exit_port)
 
-class ChainEntryIn(BaseModel):
+class ChainEntryIn(BaseModel):  # noqa: D101
     code: str = ""
     label: str | None = None
     local_port: int | None = None
@@ -151,16 +155,16 @@ def _chain_transport_error(target: dict, transport: str) -> str:
         return f"不支持的内层传输: {transport}"
     if transport == "hysteria2":
         if not target.get("hy_port") or not target.get("hy_pw"):
-            return "这份配对码里没有 QUIC 凭据，请到落地端开启内层 QUIC 后复制新码"
+            return "这份配对码里没有 QUIC 凭据，请到落地端开启内层 QUIC 后复制新码"  # noqa: RUF001
         if not re.fullmatch(r"[0-9a-f]{64}", str(target.get("hy_cert_sha256") or "")):
-            return "配对码缺少有效 QUIC 证书指纹，请升级落地端后复制带证书指纹的新码"
+            return "配对码缺少有效 QUIC 证书指纹，请升级落地端后复制带证书指纹的新码"  # noqa: RUF001
         if not chain_quic.binary():
-            return "本机没有 hysteria 二进制，用不了 QUIC 内层"
+            return "本机没有 hysteria 二进制，用不了 QUIC 内层"  # noqa: RUF001
     return ""
 
 @router.post("/api/chain/entries")
-def chain_entry_add(payload: ChainEntryIn, request: Request):
-    """中转端: 粘贴落地端的配对码 → 校验 → 真实握手 → 落地成新节点。"""
+def chain_entry_add(payload: ChainEntryIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912
+    """中转端: 粘贴落地端的配对码 → 校验 → 真实握手 → 落地成新节点。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -217,15 +221,15 @@ def chain_entry_add(payload: ChainEntryIn, request: Request):
             return _err("未登录", 401)
         entries = state.setdefault("chain", {}).setdefault("entries", [])
         if any(chain.same_target(entry, target) for entry in entries):
-            return _err("这个落地端已被另一项操作添加，请刷新列表后使用现有条目", 409)
-        # 探测是在锁外跑的 (起临时客户端 + 真实出网, 好几秒), 期间本机状态可能已经
+            return _err("这个落地端已被另一项操作添加，请刷新列表后使用现有条目", 409)  # noqa: RUF001
+        # 探测是在锁外跑的 (起临时客户端 + 真实出网, 好几秒), 期间本机状态可能已经  # noqa: ERA001
         # 变了。落地这一瞬间必须重新确认当初挑的端口还空着, 否则两条链会撞到同一个
         # 端口, 落地时 `xray -test` 直接失败。
         if int(local_port) in chain.used_ports(state) or not services.port_available(
             int(local_port), "tcp",
         ):
             if payload.local_port is not None:
-                return _err("指定的本机端口在探测期间已被占用，请选择其它端口", 409)
+                return _err("指定的本机端口在探测期间已被占用，请选择其它端口", 409)  # noqa: RUF001
             try:
                 local_port = chain.pick_port(state)
             except ValueError as exc:
@@ -287,9 +291,10 @@ def chain_entry_add(payload: ChainEntryIn, request: Request):
         )
 
         def after_landing() -> list[dict]:
+            """after_landing。."""
             return [
                 {
-                    "name": "强制添加链路 (出网未验证)" if payload.force and probe_ran and not probe.get("ok") else "链路测试 (真实出口往返)",
+                    "name": "强制添加链路 (出网未验证)" if payload.force and probe_ran and not probe.get("ok") else "链路测试 (真实出口往返)",  # noqa: E501
                     # An explicitly accepted probe failure is a warning, not a service-apply failure.
                     "ok": bool(probe.get("ok")) or not probe_ran or bool(payload.force),
                     "probe_observation": True,
@@ -309,7 +314,7 @@ def chain_entry_add(payload: ChainEntryIn, request: Request):
 
         return _landing_body(state, request, after=after_landing)
 
-class ChainEntryPatch(BaseModel):
+class ChainEntryPatch(BaseModel):  # noqa: D101
     enabled: bool | None = None
     default_out: bool | None = None
     label: str | None = None
@@ -325,8 +330,8 @@ def _find_chain_entry(state: dict, entry_id: str) -> dict | None:
     return None
 
 @router.post("/api/chain/entries/{entry_id}")
-def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request):
-    """启用/停用某条链式连接、设为默认出口、改名。"""
+def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912
+    """启用/停用某条链式连接、设为默认出口、改名。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -419,11 +424,11 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
         config.audit(state, action, "; ".join(changed), actor=_client_ip(request))
         return _landing_body(state, request)
 
-class ChainPairIn(BaseModel):
+class ChainPairIn(BaseModel):  # noqa: D101
     code: str
 
 @router.post("/api/chain/entries/{entry_id}/pair")
-def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request):
+def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912, PLR0915
     """Preflight new credentials, then replace them without changing node identity."""
     with config.locked():
         state = load_state()
@@ -442,7 +447,7 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request):
         if error:
             return _err(error)
         if target["host"] in (state["domain"], "127.0.0.1", "localhost") and target["port"] in chain.used_ports(state):
-            return _err("配对码指向本机自己的端口，落地端应为另一台服务器")
+            return _err("配对码指向本机自己的端口，落地端应为另一台服务器")  # noqa: RUF001
         if any(e is not entry and chain.same_target(e, target) for e in state["chain"]["entries"]):
             return _err("这个落地端已经由其它条目使用", 409)
         previous = chain.probe_fingerprint(entry)
@@ -450,7 +455,7 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request):
 
     probe = chain.probe_target(target, state=state)
     if not probe.get("ok") and probe.get("probe_ok", True):
-        return _err("新配对码验证失败，原条目保留: " + str(probe.get("detail") or "链路不通"))
+        return _err("新配对码验证失败，原条目保留: " + str(probe.get("detail") or "链路不通"))  # noqa: RUF001
 
     with config.locked():
         state = load_state()
@@ -460,11 +465,11 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request):
         if entry is None:
             return _err("链式条目已被删除", 409)
         if chain.probe_fingerprint(entry) != previous:
-            return _err("验证期间条目配置已变化，请刷新后重新配对", 409)
+            return _err("验证期间条目配置已变化，请刷新后重新配对", 409)  # noqa: RUF001
         if any(e is not entry and chain.same_target(e, target) for e in state["chain"]["entries"]):
-            return _err("这个落地端已被其它操作添加，原条目保留", 409)
+            return _err("这个落地端已被其它操作添加，原条目保留", 409)  # noqa: RUF001
         if transport == "hysteria2":
-            others = {**state, "chain": {**state["chain"], "entries": [e for e in state["chain"]["entries"] if e is not entry]}}
+            others = {**state, "chain": {**state["chain"], "entries": [e for e in state["chain"]["entries"] if e is not entry]}}  # noqa: E501
             socks_port = int(entry.get("hy_socks_port") or 0)
             if not socks_port or socks_port in chain.used_ports(others) or socks_port == entry["local_port"]:
                 try:
@@ -482,33 +487,34 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request):
             "ms": probe.get("ms"), "tcp_ms": probe.get("tcp_ms"),
             "exit_ip": probe.get("exit_ip") or "", "detail": probe.get("detail") or "",
         }
-        config.audit(state, "chain_repair", f"更新配对参数 · {entry.get('label') or entry['host']}", actor=_client_ip(request))
+        config.audit(state, "chain_repair", f"更新配对参数 · {entry.get('label') or entry['host']}", actor=_client_ip(request))  # noqa: E501
         submitted = chain.probe_fingerprint(entry)
 
         def compensate(steps: list[dict], error: str) -> list[dict]:
+            """compensate。."""
             if not error and all(step.get("ok") for step in steps):
                 return []
             with config.locked():
                 fresh = load_state()
                 current = _find_chain_entry(fresh, entry_id)
                 if current is None or chain.probe_fingerprint(current) != submitted:
-                    return [{"name": "恢复原配对参数", "ok": False, "detail": "条目已被其它操作修改，未覆盖并发更改，请核对实际配置", "ms": 0}]
+                    return [{"name": "恢复原配对参数", "ok": False, "detail": "条目已被其它操作修改，未覆盖并发更改，请核对实际配置", "ms": 0}]  # noqa: E501, RUF001
                 if any(e is not current and chain.same_target(e, original_pair) for e in fresh["chain"]["entries"]):
-                    return [{"name": "恢复原配对参数", "ok": False, "detail": "原落地已被其它条目使用，请核对实际配置", "ms": 0}]
+                    return [{"name": "恢复原配对参数", "ok": False, "detail": "原落地已被其它条目使用，请核对实际配置", "ms": 0}]  # noqa: E501, RUF001
                 for key in ("host", "port", "uuid", "pbk", "sid", "sni", "flow", "hy_port", "hy_pw",
                             "hy_sni", "hy_cert_sha256", "hy_socks_port", "last_probe"):
                     if key in original_pair:
                         current[key] = copy.deepcopy(original_pair[key])
                     else:
                         current.pop(key, None)
-                config.audit(fresh, "chain_repair_failed", "配对应用失败，恢复原凭据", actor="system")
+                config.audit(fresh, "chain_repair_failed", "配对应用失败，恢复原凭据", actor="system")  # noqa: RUF001
                 save_state(fresh)
             try:
                 recovered = apply.reapply(fresh)
                 ok = all(step.get("ok") for step in recovered)
-                detail = "已恢复原配对参数并重新应用" if ok else "原配对参数已恢复，但服务恢复失败，请查看诊断"
+                detail = "已恢复原配对参数并重新应用" if ok else "原配对参数已恢复，但服务恢复失败，请查看诊断"  # noqa: RUF001
             except Exception as exc:  # noqa: BLE001
-                ok, detail = False, f"原配对参数已恢复，但服务恢复异常: {exc}"
+                ok, detail = False, f"原配对参数已恢复，但服务恢复异常: {exc}"  # noqa: RUF001
             result = {"name": "恢复原配对参数", "ok": ok, "detail": detail, "ms": 0}
             with config.locked():
                 final = load_state()
@@ -519,8 +525,8 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request):
         return _landing_body(state, request, on_result=compensate)
 
 @router.post("/api/chain/entries/{entry_id}/probe")
-def chain_entry_probe(entry_id: str, request: Request):
-    """单条链式连接的测速: 真的穿过落地端出网一次, 读回落地出口 IP。"""
+def chain_entry_probe(entry_id: str, request: Request) -> Any:  # noqa: ANN401
+    """单条链式连接的测速: 真的穿过落地端出网一次, 读回落地出口 IP。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -541,7 +547,7 @@ def chain_entry_probe(entry_id: str, request: Request):
         if entry is None:
             return _err("链式条目不存在", 404)
         if chain.probe_fingerprint(entry) != tested_fingerprint:
-            return _err("探测期间链路配置已变化，结果已丢弃，请重新验证", 409)
+            return _err("探测期间链路配置已变化，结果已丢弃，请重新验证", 409)  # noqa: RUF001
         entry["last_probe"] = {
             "config_fingerprint": tested_fingerprint,
             "ts": int(time.time()),
@@ -552,7 +558,7 @@ def chain_entry_probe(entry_id: str, request: Request):
             "exit_ip": probe.get("exit_ip") or "",
             "detail": probe.get("detail") or "",
         }
-        config.audit(state, "chain_probe", f"{label}: {'ok' if probe.get('ok') else 'failed'}", actor=_client_ip(request))
+        config.audit(state, "chain_probe", f"{label}: {'ok' if probe.get('ok') else 'failed'}", actor=_client_ip(request))  # noqa: E501
         save_state(state)
         body = _dashboard_body(state, request)
         probe_ran = bool(probe.get("probe_ok", True))
@@ -569,8 +575,8 @@ def chain_entry_probe(entry_id: str, request: Request):
         return body
 
 @router.delete("/api/chain/entries/{entry_id}")
-def chain_entry_delete(entry_id: str, request: Request):
-    """断开并删除一条链式连接 (落地端的凭据不受影响)。"""
+def chain_entry_delete(entry_id: str, request: Request) -> Any:  # noqa: ANN401
+    """断开并删除一条链式连接 (落地端的凭据不受影响)。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):

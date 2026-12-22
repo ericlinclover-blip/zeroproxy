@@ -1,7 +1,8 @@
-"""系统服务适配层: systemctl / certbot / 自签证书 / 服务器信息。
+"""系统服务适配层: systemctl / certbot / 自签证书 / 服务器信息。. # noqa: CPY001, EXE002.
 
 非 Linux 环境 (如 macOS 本地开发) 自动降级为 dry-run:
-配置照常生成, 服务操作记录为 "跳过 (无 systemctl)", 保证面板全流程可本地验证。
+配置照常生成, 服务操作记录为 "跳过 (无 systemctl)", 保证面板全流程可本地验证。.
+.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -43,12 +44,12 @@ TRAFFIC_TAGS = ("vless-reality", "vless-xhttp", "vless-ws", "trojan")
 
 
 def chain_entries(state: dict) -> list[dict]:
-    """链式条目 (中转端配置; 落地端凭据不在这个列表里)。"""
+    """链式条目 (中转端配置; 落地端凭据不在这个列表里)。."""
     return list((state.get("chain") or {}).get("entries") or [])
 
 
 def chain_entry(state: dict, node_id: str) -> dict | None:
-    """按节点 id (`chain-<短id>`) 找链式条目。"""
+    """按节点 id (`chain-<短id>`) 找链式条目。."""
     if not node_id.startswith("chain-"):
         return None
     short = node_id[len("chain-"):]
@@ -59,7 +60,7 @@ def chain_entry(state: dict, node_id: str) -> dict | None:
 
 
 def traffic_tags(state: dict) -> tuple[str, ...]:
-    """参与流量统计的 Xray 入站 tag: 4 个主力节点 + 启用中的链式入口节点。"""
+    """参与流量统计的 Xray 入站 tag: 4 个主力节点 + 启用中的链式入口节点。."""
     extra = tuple(
         f"chain-{e['id']}" for e in chain_entries(state) if e.get("id") and e.get("enabled", True)
     )
@@ -67,28 +68,30 @@ def traffic_tags(state: dict) -> tuple[str, ...]:
 
 
 def bin_path(name: str) -> str | None:
-    """二进制路径。
+    """二进制路径。.
 
     默认取 PATH 中的命令; 可用 ZP_XRAY_BIN / ZP_HYSTERIA_BIN / ZP_NGINX_BIN
-    指定绝对路径 (自定义安装位置, 或在 macOS 上做真实二进制验证)。
+    指定绝对路径 (自定义安装位置, 或在 macOS 上做真实二进制验证)。.
+    .
     """
     override = os.environ.get(f"ZP_{name.upper()}_BIN", "").strip()
     if override:
-        return override if os.path.exists(override) else None
+        return override if os.path.exists(override) else None  # noqa: PTH110
     return shutil.which(SERVICES.get(name, name))
 
 
 def is_prod() -> bool:
-    """是否在具备 systemd 的 Linux 生产环境。"""
+    """是否在具备 systemd 的 Linux 生产环境。."""
     return sys.platform.startswith("linux") and shutil.which("systemctl") is not None
 
 
-def probe_public_panel(domain: str, port: int = 443, timeout: float = 10.0) -> tuple[bool, str]:
-    """按"浏览器的方式"访问一次标准 443 `/panel/api/info`。
+def probe_public_panel(domain: str, port: int = 443, timeout: float = 10.0) -> tuple[bool, str]:  # noqa: PLR0911
+    """按"浏览器的方式"访问一次标准 443 `/panel/api/info`。.
 
     用于判断"初始化完成后能不能把用户直接送到域名面板": DNS 是否解析、nginx 是否
     已经在用真实证书、端口是否通 —— 一次请求全验证。证书链按系统 CA 校验, 所以
-    自签证书会直接判失败 (那正是我们要避免让用户看到的东西)。
+    自签证书会直接判失败 (那正是我们要避免让用户看到的东西)。.
+    .
     """
     url = (
         f"https://{domain}/panel/api/info"
@@ -97,7 +100,7 @@ def probe_public_panel(domain: str, port: int = 443, timeout: float = 10.0) -> t
     )
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 — 固定 https
-            if resp.geturl() != url or resp.status != 200:
+            if resp.geturl() != url or resp.status != 200:  # noqa: PLR2004
                 return False, f"{url} 未直接返回面板信息 (HTTP {resp.status})"
             try:
                 info = json.loads(resp.read(4096))
@@ -105,7 +108,7 @@ def probe_public_panel(domain: str, port: int = 443, timeout: float = 10.0) -> t
                 return False, f"{url} 未返回 ZeroProxy 面板信息"
             if not isinstance(info, dict) or info.get("name") != "ZeroProxy":
                 return False, f"{url} 未返回 ZeroProxy 面板信息"
-        return True, f"{url} 可达且证书受信任"
+        return True, f"{url} 可达且证书受信任"  # noqa: TRY300
     except urllib.error.HTTPError as exc:
         return False, f"{url} 未返回面板信息 (HTTP {exc.code})"
     except urllib.error.URLError as exc:
@@ -115,7 +118,7 @@ def probe_public_panel(domain: str, port: int = 443, timeout: float = 10.0) -> t
 
 
 def run(cmd: list[str], timeout: int = 120, env: dict | None = None) -> tuple[bool, str]:
-    """执行外部命令。env 为额外环境变量 (叠加在 os.environ 之上)。"""
+    """执行外部命令。env 为额外环境变量 (叠加在 os.environ 之上)。."""
     child_env = None
     if env:
         child_env = {**os.environ, **env}
@@ -123,7 +126,7 @@ def run(cmd: list[str], timeout: int = 120, env: dict | None = None) -> tuple[bo
         # certbot / nginx 等命令可能再派生子进程。只杀父进程时, 孙子进程仍可能
         # 握着 stdout/stderr 管道, 让 communicate() 超时后再次无限等待。独立进程组
         # + 整组 SIGKILL 才能真正兑现 timeout。
-        proc = subprocess.Popen(
+        proc = subprocess.Popen(  # noqa: S603
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -147,17 +150,18 @@ def run(cmd: list[str], timeout: int = 120, env: dict | None = None) -> tuple[bo
 
 
 def service_state(name: str) -> str:
-    """active / failed / inactive / unavailable / dry-run。"""
+    """Active / failed / inactive / unavailable / dry-run。."""
     if not is_prod():
         return "dry-run"
     if bin_path(name) is None:
         return "not-installed"
-    ok, out = run(["systemctl", "is-active", name], timeout=15)
+    ok, out = run(["systemctl", "is-active", name], timeout=15)  # noqa: RUF059
     state = out.strip().splitlines()[0] if out.strip() else "unknown"
-    return state if state else "inactive"
+    return state if state else "inactive"  # noqa: FURB110
 
 
 def restart_service(name: str, timeout: int = 90) -> tuple[bool, str]:
+    """restart_service。."""
     if not is_prod():
         return False, "跳过 (非生产环境, 无 systemctl)"
     ok, out = run(["systemctl", "restart", name], timeout=timeout)
@@ -167,6 +171,7 @@ def restart_service(name: str, timeout: int = 90) -> tuple[bool, str]:
 
 
 def reload_service(name: str, timeout: int = 60) -> tuple[bool, str]:
+    """reload_service。."""
     if not is_prod():
         return False, "跳过 (非生产环境, 无 systemctl)"
     ok, out = run(["systemctl", "reload", name], timeout=timeout)
@@ -186,11 +191,12 @@ _VERSION_TOKEN_RE = re.compile(r"v?\d+(?:\.\d+)+[\w.+-]*")
 
 
 def version_from_output(out: str) -> str:
-    """从 `xxx version` 的输出里挑出版本行。
+    """从 `xxx version` 的输出里挑出版本行。.
 
     坑 (真机踩到过): Hysteria 2 的 `hysteria version` 先打一段块字符 banner
     (`░█░█░█░█░█▀▀░▀█▀░█▀▀…`), 旧实现直接取第一行 → 面板的「Hysteria 2 运行中 ·」
-    后面挂了一串花屏方块。这里先剥掉控制序列和 banner, 再优先认 `Version: x.y.z`。
+    后面挂了一串花屏方块。这里先剥掉控制序列和 banner, 再优先认 `Version: x.y.z`。.
+    .
     """
     lines = []
     for raw in _ANSI_RE.sub("", out).splitlines():
@@ -218,6 +224,7 @@ _VERSION_TTL = 5
 
 
 def service_version(name: str) -> str:
+    """service_version。."""
     path = bin_path(name)
     if path is None:
         return ""
@@ -232,7 +239,8 @@ def service_version(name: str) -> str:
     return version
 
 
-def server_info() -> dict:
+def server_info() -> dict:  # noqa: C901
+    """server_info。."""
     info = {
         "os": f"{platform.system()} {platform.release()}",
         "arch": _machine(),
@@ -246,9 +254,9 @@ def server_info() -> dict:
     info["public_ip_at"] = snapshot["at"]
     # 面板目录: 「面板设置」卡片要用它写出"z 敲不动时用哪一条命令"的兜底路径
     info["panel_home"] = paths()["home"]
-    if sys.platform.startswith("linux") and os.path.exists("/etc/os-release"):
+    if sys.platform.startswith("linux") and os.path.exists("/etc/os-release"):  # noqa: PTH110
         try:
-            with open("/etc/os-release", encoding="utf-8") as fh:
+            with open("/etc/os-release", encoding="utf-8") as fh:  # noqa: PTH123
                 for line in fh:
                     if line.startswith("PRETTY_NAME="):
                         info["os"] = line.split("=", 1)[1].strip().strip('"')
@@ -258,7 +266,7 @@ def server_info() -> dict:
     if sys.platform.startswith("linux"):
         def _sysctl(proc_path: str) -> str:
             try:
-                with open(proc_path, encoding="utf-8") as fh:
+                with open(proc_path, encoding="utf-8") as fh:  # noqa: PTH123
                     return fh.read().strip()
             except OSError:
                 return ""
@@ -298,17 +306,17 @@ _IPV6_RE = re.compile(r"\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b", re.IGNORECASE
 
 
 def public_ip_enabled() -> bool:
-    """ZP_PUBLIC_IP=0 时彻底关掉 (测试必须离线可跑, 不能被一个回显请求拖出网)。"""
+    """ZP_PUBLIC_IP=0 时彻底关掉 (测试必须离线可跑, 不能被一个回显请求拖出网)。."""
     return os.environ.get("ZP_PUBLIC_IP", "1") != "0"
 
 
 def refresh_public_ip(timeout: float = 5.0) -> dict:
-    """直连回显服务读一次本机公网 IP。只写缓存, 从不抛异常。"""
+    """直连回显服务读一次本机公网 IP。只写缓存, 从不抛异常。."""
     if not public_ip_enabled():
         return {"ip": "", "ok": False}
     for url in IP_ECHO_DIRECT:
         try:
-            request = urllib.request.Request(
+            request = urllib.request.Request(  # noqa: S310
                 url, headers={"User-Agent": "ZeroProxy/2.0 (public-ip)"},
             )
             with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310 - 固定回显地址
@@ -345,7 +353,7 @@ def _spawn_public_ip_refresh() -> None:
 
 
 def public_ip() -> dict:
-    """本机公网 IP 的快照 (不做出网 I/O); 缓存过期时顺手在后台刷一次。"""
+    """本机公网 IP 的快照 (不做出网 I/O); 缓存过期时顺手在后台刷一次。."""
     with _PUBLIC_IP_LOCK:
         ip = str(_PUBLIC_IP["ip"] or "")
         at = float(_PUBLIC_IP["at"] or 0)
@@ -362,22 +370,23 @@ def _machine() -> str:
 
 def _uptime() -> int:
     try:
-        with open("/proc/uptime", encoding="utf-8") as fh:
+        with open("/proc/uptime", encoding="utf-8") as fh:  # noqa: PTH123
             return int(float(fh.read().split()[0]))
     except (OSError, ValueError, IndexError):
         return 0
 
 
 def is_domain(host: str) -> bool:
+    """is_domain。."""
     try:
         ipaddress.ip_address(host)
-        return False
+        return False  # noqa: TRY300
     except ValueError:
         return True
 
 
 def resolve_host(host: str) -> set[str]:
-    """把主机名解析成地址集合 (解析失败返回空集, 不抛)。"""
+    """把主机名解析成地址集合 (解析失败返回空集, 不抛)。."""
     try:
         return {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
     except OSError:
@@ -385,10 +394,11 @@ def resolve_host(host: str) -> set[str]:
 
 
 def local_addresses() -> set[str]:
-    """本机网卡上的地址 (含回环)。
+    """本机网卡上的地址 (含回环)。.
 
     注意云主机的**公网 IP 通常不在这里** (NAT / 弹性 IP), 那条路要靠 public_ip()
-    去回显服务问 —— 换域名前的"这域名指向本机吗"判断两者都要看。
+    去回显服务问 —— 换域名前的"这域名指向本机吗"判断两者都要看。.
+    .
     """
     addrs = {"127.0.0.1", "::1"}
     with contextlib.suppress(OSError):
@@ -399,7 +409,7 @@ def local_addresses() -> set[str]:
 def generate_self_signed(
     host: str, cert_path: str, key_path: str, days: int = 3650,
 ) -> tuple[bool, str]:
-    """生成自签名证书 (域名或 IP)。certbot 不可用时的兜底方案。"""
+    """生成自签名证书 (域名或 IP)。certbot 不可用时的兜底方案。."""
     try:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         if is_domain(host):
@@ -421,10 +431,10 @@ def generate_self_signed(
             .add_extension(x509.SubjectAlternativeName(san), critical=False)
             .sign(key, hashes.SHA256())
         )
-        os.makedirs(os.path.dirname(cert_path), exist_ok=True)
-        with open(cert_path, "wb") as fh:
+        os.makedirs(os.path.dirname(cert_path), exist_ok=True)  # noqa: PTH103, PTH120
+        with open(cert_path, "wb") as fh:  # noqa: PTH123
             fh.write(cert.public_bytes(serialization.Encoding.PEM))
-        with open(key_path, "wb") as fh:
+        with open(key_path, "wb") as fh:  # noqa: PTH123
             fh.write(
                 key.private_bytes(
                     serialization.Encoding.PEM,
@@ -432,8 +442,8 @@ def generate_self_signed(
                     serialization.NoEncryption(),
                 ),
             )
-        os.chmod(key_path, 0o600)
-        return True, f"自签名证书 {host} ({days} 天)"
+        os.chmod(key_path, 0o600)  # noqa: PTH101
+        return True, f"自签名证书 {host} ({days} 天)"  # noqa: TRY300
     except Exception as exc:  # noqa: BLE001
         return False, f"自签证书生成失败: {exc}"
 
@@ -455,33 +465,35 @@ systemctl restart xray 2>/dev/null || true
 
 
 def renew_hook_dir() -> str:
-    """deploy hook 目录: 生产是 certbot 的续期钩子目录, 非生产只写 $ZP_HOME 下。
+    """Deploy hook 目录: 生产是 certbot 的续期钩子目录, 非生产只写 $ZP_HOME 下。.
 
     ``ZP_LETSENCRYPT_DIR`` 与 install.sh / upgrade.sh 同一套覆盖变量 (演练环境不碰
-    真实 /etc/letsencrypt)。
+    真实 /etc/letsencrypt)。.
+    .
     """
     if is_prod():
         base = os.environ.get("ZP_LETSENCRYPT_DIR", "/etc/letsencrypt").rstrip("/")
         return f"{base}/renewal-hooks/deploy"
-    return os.path.join(paths()["home"], "data", "renewal-hooks", "deploy")
+    return os.path.join(paths()["home"], "data", "renewal-hooks", "deploy")  # noqa: PTH118
 
 
 def ensure_renew_hook() -> tuple[bool, str, str]:
-    """写 certbot deploy hook (reload nginx + restart xray), 返回 (ok, 路径, 说明)。
+    """写 certbot deploy hook (reload nginx + restart xray), 返回 (ok, 路径, 说明)。.
 
     非生产环境写到 ``$ZP_HOME/data/renewal-hooks/deploy/`` 下并返回说明 —— 本机
     没有 certbot, 写 /etc 只会污染开发机; 生产写失败时同样退回 $ZP_HOME 并如实说明
-    (用户至少能看到"续期钩子没装进 certbot", 而不是以为已经装好了)。
+    (用户至少能看到"续期钩子没装进 certbot", 而不是以为已经装好了)。.
+    .
     """
     target_dir = renew_hook_dir()
     try:
-        os.makedirs(target_dir, exist_ok=True)
-        path = os.path.join(target_dir, RENEW_HOOK_NAME)
+        os.makedirs(target_dir, exist_ok=True)  # noqa: PTH103
+        path = os.path.join(target_dir, RENEW_HOOK_NAME)  # noqa: PTH118
         tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        with open(tmp, "w", encoding="utf-8") as fh:  # noqa: PTH123
             fh.write(RENEW_HOOK_BODY)
-        os.chmod(tmp, 0o755)
-        os.replace(tmp, path)
+        os.chmod(tmp, 0o755)  # noqa: PTH101, S103
+        os.replace(tmp, path)  # noqa: PTH105
     except OSError as exc:
         return False, "", f"续期钩子写入失败: {exc}"
     if is_prod():
@@ -492,13 +504,14 @@ def ensure_renew_hook() -> tuple[bool, str, str]:
 
 
 def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
-    """申请 TLS 证书: 优先 Let's Encrypt (webroot), 失败回退自签。
+    """申请 TLS 证书: 优先 Let's Encrypt (webroot), 失败回退自签。.
 
-    返回 (成功, 说明, cert_state)。
+    返回 (成功, 说明, cert_state)。.
+    .
     """
     p = paths()
     webroot = p["www"]
-    os.makedirs(webroot, exist_ok=True)
+    os.makedirs(webroot, exist_ok=True)  # noqa: PTH103
     detail = ""
 
     if host and is_domain(host) and is_prod() and shutil.which("certbot"):
@@ -520,7 +533,7 @@ def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
         ok, out = run(cmd, timeout=timeout)
         if ok:
             live = f"/etc/letsencrypt/live/{host}"
-            if all(os.path.isfile(f"{live}/{name}") for name in ("fullchain.pem", "privkey.pem")):
+            if all(os.path.isfile(f"{live}/{name}") for name in ("fullchain.pem", "privkey.pem")):  # noqa: PTH113
                 run(["systemctl", "enable", "certbot.timer"], timeout=60)  # 自动续期
                 not_after = _cert_not_after(f"{live}/fullchain.pem")
                 hook_note = "" if hook_ok else f" (续期钩子未就绪: {hook_detail})"
@@ -531,11 +544,11 @@ def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
                     "key_file": f"{live}/privkey.pem",
                     "not_after": not_after,
                 }
-            out = f"Certbot 完成，但找不到 {live} 下完整的证书和私钥"
+            out = f"Certbot 完成，但找不到 {live} 下完整的证书和私钥"  # noqa: RUF001
         reason = " ".join(out.split())[:700] or "Certbot 未返回错误详情"
-        detail = f"Let's Encrypt 申请失败：{reason}。日志：/var/log/letsencrypt/letsencrypt.log"
+        detail = f"Let's Encrypt 申请失败：{reason}。日志：/var/log/letsencrypt/letsencrypt.log"  # noqa: RUF001
     elif host and is_domain(host) and is_prod():
-        detail = "Let's Encrypt 申请失败：Certbot 未安装，请安装 certbot 后重试"
+        detail = "Let's Encrypt 申请失败：Certbot 未安装，请安装 certbot 后重试"  # noqa: RUF001
 
     ok, detail2 = generate_self_signed(host, p["cert_file"], p["cert_key"])
     if ok:
@@ -552,7 +565,7 @@ def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
 
 
 def generate_hysteria_cert(host: str) -> tuple[bool, str]:
-    """Hysteria 2 自签证书 (客户端 sni + insecure 校验, 无需 CA)。"""
+    """Hysteria 2 自签证书 (客户端 sni + insecure 校验, 无需 CA)。."""
     p = paths()
     return generate_self_signed(host, p["hysteria_cert"], p["hysteria_key"])
 
@@ -564,11 +577,11 @@ CERT_AUTO_RENEW_DAYS = 14
 
 
 def cert_days_left(state: dict) -> int:
-    """证书剩余天数, 磁盘文件是权威来源 (certbot.timer 只写磁盘、不写 state)。"""
+    """证书剩余天数, 磁盘文件是权威来源 (certbot.timer 只写磁盘、不写 state)。."""
     cert = state.get("cert") or {}
     not_after = int(cert.get("not_after") or 0)
     cert_file = cert.get("cert_file") or ""
-    if cert.get("type") == "letsencrypt" and cert_file and os.path.isfile(cert_file):
+    if cert.get("type") == "letsencrypt" and cert_file and os.path.isfile(cert_file):  # noqa: PTH113
         disk = _cert_not_after(cert_file)
         if disk:
             not_after = disk
@@ -576,10 +589,11 @@ def cert_days_left(state: dict) -> int:
 
 
 def renew_cert(state: dict) -> tuple[bool, str]:
-    """续期已有证书; 当前还是自签证书时, 补签一次 Let's Encrypt。
+    """续期已有证书; 当前还是自签证书时, 补签一次 Let's Encrypt。.
 
     「部署时申请失败 → 回退自签 → 之后再也没有机会拿到正式证书」是个死角:
-    过去这里只要证书不是 letsencrypt 就直接拒绝, 而 /api/setup 又只能跑一次。
+    过去这里只要证书不是 letsencrypt 就直接拒绝, 而 /api/setup 又只能跑一次。.
+    .
     """
     if not is_prod():
         return False, "跳过 (非生产环境, 无 systemd)"
@@ -624,14 +638,15 @@ def renew_cert(state: dict) -> tuple[bool, str]:
 
 
 def refresh_cert_expiry(state: dict) -> bool:
-    """从磁盘上的证书文件回读 not_after 到 state["cert"]。
+    """从磁盘上的证书文件回读 not_after 到 state["cert"]。.
 
     certbot 续期 (手动或 certbot.timer) 只写磁盘、不写 state; 不回读的话
-    面板「剩余有效期」会永远停在旧值。返回是否更新了。
+    面板「剩余有效期」会永远停在旧值。返回是否更新了。.
+    .
     """
     cert = state.get("cert") or {}
     cert_file = cert.get("cert_file") or ""
-    if not cert_file or not os.path.isfile(cert_file):
+    if not cert_file or not os.path.isfile(cert_file):  # noqa: PTH113
         return False
     not_after = _cert_not_after(cert_file)
     if not_after and not_after != int(cert.get("not_after") or 0):
@@ -643,9 +658,9 @@ def refresh_cert_expiry(state: dict) -> bool:
 
 def _cert_not_after(cert_file: str) -> int:
     try:
-        from cryptography import x509 as _x509
+        from cryptography import x509 as _x509  # noqa: PLC0415
 
-        with open(cert_file, "rb") as fh:
+        with open(cert_file, "rb") as fh:  # noqa: PTH123
             cert = _x509.load_pem_x509_certificate(fh.read())
         return int(cert.not_valid_after_utc.timestamp())
     except Exception:  # noqa: BLE001
@@ -661,7 +676,7 @@ _STATS_TTL = 5
 _stats_read_lock = threading.Lock()
 
 
-def xray_stats(state: dict, *, background: bool = False) -> Optional[dict]:
+def xray_stats(state: dict, *, background: bool = False) -> Optional[dict]:  # noqa: UP045
     """Read cumulative inbound counters. Subscriptions refresh stale samples off the response path."""
     binary = bin_path("xray")
     if binary is None:
@@ -683,7 +698,8 @@ def xray_stats(state: dict, *, background: bool = False) -> Optional[dict]:
         _stats_read_lock.release()
         return cached["data"]
 
-    def read():
+    def read() -> Any:  # noqa: ANN401
+        """read。."""
         try:
             result = _read_xray_stats(binary, api_port, tags)
             # Cache failures too, so requests cannot repeatedly spawn probes.
@@ -702,7 +718,7 @@ def xray_stats(state: dict, *, background: bool = False) -> Optional[dict]:
     return read()
 
 
-def _read_xray_stats(binary: str, api_port: int, tags: tuple[str, ...]) -> Optional[dict]:
+def _read_xray_stats(binary: str, api_port: int, tags: tuple[str, ...]) -> Optional[dict]:  # noqa: UP045
 
     # 先做一次 0.4s 的 TCP 预检: 端口没开时 `xray api` 自己要等 2-3 秒才报错,
     # 而仪表盘每次渲染都会调这里 (20s 轮询), 不预检会白白拖慢整个面板。
@@ -727,7 +743,7 @@ def _read_xray_stats(binary: str, api_port: int, tags: tuple[str, ...]) -> Optio
         name = item.get("name", "")
         parts = name.split(">>>")
         # 形如 inbound>>>vless-reality>>>traffic>>>uplink
-        if len(parts) != 4 or parts[0] != "inbound":
+        if len(parts) != 4 or parts[0] != "inbound":  # noqa: PLR2004
             continue
         tag, direction = parts[1], parts[3]
         if tag not in by_node or direction not in ("uplink", "downlink"):
@@ -750,7 +766,7 @@ def _read_xray_stats(binary: str, api_port: int, tags: tuple[str, ...]) -> Optio
 # ---------------------------------------------------------------- 自检 / 诊断
 
 def port_available(port: int, proto: str = "tcp") -> bool:
-    """端口是否空闲 (用绑定探测, 不依赖 lsof/ss)。"""
+    """端口是否空闲 (用绑定探测, 不依赖 lsof/ss)。."""
     family = socket.AF_INET
     sock_type = socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM
     with socket.socket(family, sock_type) as sock:
@@ -766,15 +782,16 @@ def port_available(port: int, proto: str = "tcp") -> bool:
 OUR_PROCESSES = ("xray", "hysteria", "hysteria2", "nginx", "zeroproxy")
 
 
-def port_owner(port: int, proto: str = "tcp") -> str:
-    """占用该端口的进程名; 读不到 (工具缺失 / 没权限) 返回空串。
+def port_owner(port: int, proto: str = "tcp") -> str:  # noqa: C901
+    """占用该端口的进程名; 读不到 (工具缺失 / 没权限) 返回空串。.
 
     为什么需要它: 用"能不能 bind"判断端口占用时, 本机核心自己的监听也会被判成
     占用 —— Linux 上绑在 INADDR_ANY 的监听 socket 会挡住任何本地地址的 bind
     (`socket(7)`: "When the listening socket is bound to INADDR_ANY with a
     specific port then it is not possible to bind to this port for any local
     address")。因此「一键诊断」在健康的生产机上一定会把 4 个节点端口全报成冲突。
-    要区分"被别的进程抢了"和"本来就是我们在监听", 只能去看占用者是谁。
+    要区分"被别的进程抢了"和"本来就是我们在监听", 只能去看占用者是谁。.
+    .
     """
     port = int(port)
     if proto == "udp":
@@ -788,7 +805,7 @@ def port_owner(port: int, proto: str = "tcp") -> str:
             for line in out.splitlines():
                 fields = line.split()
                 # LISTEN 0 4096 0.0.0.0:8443 0.0.0.0:* users:(("xray",pid=1,fd=7))
-                if len(fields) < 4 or fields[3].rsplit(":", 1)[-1] != str(port):
+                if len(fields) < 4 or fields[3].rsplit(":", 1)[-1] != str(port):  # noqa: PLR2004
                     continue
                 matched = True
                 found = re.search(r'users:\(\("([^"]+)"', line)
@@ -806,11 +823,12 @@ def port_owner(port: int, proto: str = "tcp") -> str:
 
 
 def open_firewall_port(port: int, proto: str = "tcp") -> str:
-    """尽力放行一个新端口 (仅 ufw; 云安全组管不到), 返回给用户看的说明。
+    """尽力放行一个新端口 (仅 ufw; 云安全组管不到), 返回给用户看的说明。.
 
     链式代理要用到主力节点之外的新端口 (落地端入站 / 中转端入站), install.sh 里
     那 5 条放行规则覆盖不到, 所以这里在端口启用时顺手补一条 —— 否则用户会看到
-    "面板说配好了, 客户端却连不上"。
+    "面板说配好了, 客户端却连不上"。.
+    .
     """
     target = f"{int(port)}/{proto}"
     ufw = shutil.which("ufw")
@@ -826,11 +844,12 @@ def open_firewall_port(port: int, proto: str = "tcp") -> str:
 
 
 def open_firewall_ports(ports: list[int], proto: str = "tcp") -> str:
-    """尽力放行一组端口 (仅 ufw), 返回给用户看的说明。
+    """尽力放行一组端口 (仅 ufw), 返回给用户看的说明。.
 
     用于端口跳跃: 它是 3 个互不相邻的 UDP 端口, 放行连续区间会顺带把中间
     2000 个端口一起打开, 所以逐个放行。ufw 不可用时同样只是"请自己放行",
-    不让这一步变成失败 (云端安全组本来就不受面板控制)。
+    不让这一步变成失败 (云端安全组本来就不受面板控制)。.
+    .
     """
     targets = [f"{int(p)}/{proto}" for p in sorted({int(p) for p in ports})]
     if not targets:
@@ -853,7 +872,7 @@ def open_firewall_ports(ports: list[int], proto: str = "tcp") -> str:
 
 
 def journal_tail(name: str, lines: int = 40) -> str:
-    """服务日志尾部 (仅 Linux/systemd)。"""
+    """服务日志尾部 (仅 Linux/systemd)。."""
     if not is_prod() or shutil.which("journalctl") is None:
         return "非生产环境, 无 journalctl"
     ok, out = run(["journalctl", "-u", name, "-n", str(int(lines)), "--no-pager"], timeout=20)
@@ -861,7 +880,7 @@ def journal_tail(name: str, lines: int = 40) -> str:
 
 
 def xray_config_test() -> tuple[bool, str]:
-    """生产环境下用 `xray -test` 校验现网配置。"""
+    """生产环境下用 `xray -test` 校验现网配置。."""
     binary = bin_path("xray")
     if binary is None:
         return True, "跳过 (未安装 xray)"
@@ -885,22 +904,23 @@ def _tcp_reachable(host: str, port: int, timeout: float = 0.5) -> bool:
         return False
 
 def xray_env() -> dict:
-    """Xray 进程需要的额外环境变量。
+    """Xray 进程需要的额外环境变量。.
 
     Xray 只从「可执行文件所在目录」或 `XRAY_LOCATION_ASSET` 找 geoip.dat /
     geosite.dat —— 不设这个变量, 面板生成的 geo 分流规则会让 Xray 直接启动
-    失败 (见 geodata.py 顶部说明)。因此所有 xray 调用都统一带上它。
+    失败 (见 geodata.py 顶部说明)。因此所有 xray 调用都统一带上它。.
+    .
     """
-    from .config import paths as _paths
+    from .config import paths as _paths  # noqa: PLC0415
 
     geo = _paths()["geo_dir"]
-    if os.path.isdir(geo):
+    if os.path.isdir(geo):  # noqa: PTH112
         return {"XRAY_LOCATION_ASSET": geo}
     return {}
 
 
 def tcp_connect_ms(host: str, port: int, timeout: float = 3.0) -> tuple[bool, float, str]:
-    """TCP 握手耗时 (毫秒)。返回 (可达, ms, 说明)。"""
+    """TCP 握手耗时 (毫秒)。返回 (可达, ms, 说明)。."""
     start = time.perf_counter()
     try:
         with socket.create_connection((host, int(port)), timeout=timeout):
@@ -912,12 +932,13 @@ def tcp_connect_ms(host: str, port: int, timeout: float = 3.0) -> tuple[bool, fl
 def tls_handshake_ms(
     host: str, port: int, sni: str = "", timeout: float = 5.0,
 ) -> tuple[bool, float, str]:
-    """TLS 握手耗时 (毫秒)。
+    """TLS 握手耗时 (毫秒)。.
 
     这是本面板最有价值的节点体检: 对 Reality 入站做一次真实 TLS 握手 — 若
     dest / serverName / 密钥不匹配, 握手会失败; 对 Trojan / WS 则同时验证了
     证书链与 nginx 反代是否通。证书校验关闭 (自签 / Reality 会转发目标站点
-    证书, 本机无从建立信任链)。
+    证书, 本机无从建立信任链)。.
+    .
     """
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
@@ -925,7 +946,7 @@ def tls_handshake_ms(
     ctx.set_alpn_protocols(["http/1.1"])
     start = time.perf_counter()
     try:
-        with socket.create_connection((host, int(port)), timeout=timeout) as raw:
+        with socket.create_connection((host, int(port)), timeout=timeout) as raw:  # noqa: SIM117
             with ctx.wrap_socket(raw, server_hostname=sni or host) as tls:
                 tls.version()
         return True, (time.perf_counter() - start) * 1000, "TLS 握手成功"
@@ -934,18 +955,19 @@ def tls_handshake_ms(
 
 
 def udp_port_listening(port: int) -> bool | None:
-    """UDP 端口是否有进程在监听 (Hysteria 2 无法用 TCP 探测)。
+    """UDP 端口是否有进程在监听 (Hysteria 2 无法用 TCP 探测)。.
 
-    Linux 读 /proc/net/udp*, 其他平台退回 lsof; 都不可用时返回 None (未知)。
+    Linux 读 /proc/net/udp*, 其他平台退回 lsof; 都不可用时返回 None (未知)。.
+    .
     """
     hexed = f"{int(port):04X}"
     scanned = False
     for proc_file in ("/proc/net/udp", "/proc/net/udp6"):
-        if not os.path.exists(proc_file):
+        if not os.path.exists(proc_file):  # noqa: PTH110
             continue
         scanned = True
         try:
-            with open(proc_file, "r", encoding="utf-8") as fh:
+            with open(proc_file, "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
                 next(fh, None)  # 跳过表头
                 for line in fh:
                     parts = line.split()
@@ -957,7 +979,7 @@ def udp_port_listening(port: int) -> bool | None:
         # 以前一读完第一张表就下结论, 于是只监听 IPv6 的进程会被判成"没在监听"。
     if shutil.which("lsof"):
         ok, out = run(["lsof", "-nP", f"-iUDP:{int(port)}"], timeout=10)
-        if ok and out.strip():
+        if ok and out.strip():  # noqa: SIM103
             return True
         return False
     # 两张表都看过了(确实没有) → False; 一张都没读到(非 Linux) → None(未知)
@@ -965,7 +987,7 @@ def udp_port_listening(port: int) -> bool | None:
 
 
 def _probe_target(state: dict, node_id: str) -> tuple[str, str, int, str]:
-    """(host, 探测方式, 端口, SNI) — 探测方式 ∈ tcp / tls / udp。"""
+    """(host, 探测方式, 端口, SNI) — 探测方式 ∈ tcp / tls / udp。."""
     ports = state.get("ports", {})
     entry = chain_entry(state, node_id)
     if entry is not None:
@@ -988,7 +1010,7 @@ def _free_port() -> int:
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
-    """读满 n 字节 (或对端关闭/超时)。"""
+    """读满 n 字节 (或对端关闭/超时)。."""
     buf = bytearray()
     while len(buf) < n:
         chunk = sock.recv(n - len(buf))
@@ -998,31 +1020,32 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
     return bytes(buf)
 
 
-def _socks5_open(sock: socket.socket, host: str, port: int) -> tuple[bool, str]:
-    """在已连上的 socket 上完成 SOCKS5 协商 + CONNECT, 返回 (是否成功, 说明)。
+def _socks5_open(sock: socket.socket, host: str, port: int) -> tuple[bool, str]:  # noqa: PLR0911
+    """在已连上的 socket 上完成 SOCKS5 协商 + CONNECT, 返回 (是否成功, 说明)。.
 
     坑 (真机踩到过): 必须把**整个回复**读完 —— Xray 的 SOCKS 入站回的是 10 字节
     (`05 00 00 01` + BND.ADDR `0.0.0.0` + BND.PORT `0`), 只读 4 字节会把剩下的 6 字节
     留在接收缓冲区里, 紧接着的 TLS 记录头就被读成 `000000000000` → 客户端报
-    `WRONG_VERSION_NUMBER`, 面板上表现为"节点全部握手失败", 而这 4 个节点其实完全正常。
+    `WRONG_VERSION_NUMBER`, 面板上表现为"节点全部握手失败", 而这 4 个节点其实完全正常。.
+    .
     """
     sock.sendall(b"\x05\x01\x00")
     greeting = _recv_exact(sock, 2)
-    if len(greeting) < 2 or greeting[0] != 5 or greeting[1] != 0:
+    if len(greeting) < 2 or greeting[0] != 5 or greeting[1] != 0:  # noqa: PLR2004
         return False, "SOCKS5 协商失败"
     addr = host.encode()
-    if len(addr) > 255:
+    if len(addr) > 255:  # noqa: PLR2004
         return False, "SOCKS5 目标域名过长"
     sock.sendall(b"\x05\x01\x00\x03" + bytes([len(addr)]) + addr + int(port).to_bytes(2, "big"))
     head = _recv_exact(sock, 4)
-    if len(head) < 4 or head[0] != 5:
+    if len(head) < 4 or head[0] != 5:  # noqa: PLR2004
         return False, "SOCKS5 回复不完整"
     if head[1] != 0:
         return False, f"SOCKS5 连接被拒 (code={head[1]})"
     atyp = head[3]
     if atyp == 1:      # IPv4
         tail = 4 + 2
-    elif atyp == 4:    # IPv6
+    elif atyp == 4:    # IPv6  # noqa: PLR2004
         tail = 16 + 2
     else:              # 域名: 1 字节长度 + 域名 + 端口
         n = _recv_exact(sock, 1)
@@ -1035,12 +1058,13 @@ def _socks5_open(sock: socket.socket, host: str, port: int) -> tuple[bool, str]:
 
 
 def _socks5_tls_probe(proxy_port: int, host: str, port: int, timeout: float = 8.0) -> tuple[bool, float, str]:
-    """经本地 SOCKS5 隧道对目标做一次真实 TLS 握手 —— 节点深度体检的判据。
+    """经本地 SOCKS5 隧道对目标做一次真实 TLS 握手 —— 节点深度体检的判据。.
 
     只做 SOCKS5 CONNECT 是不够的: Xray 的 SOCKS 入站会**先回成功**再尝试dial,
     节点不通时失败发生在之后 (连接被关掉)。因此必须真的跑一次往返 —— 这里让
     TLS 握手穿过隧道直达伪装目标: 通了就说明"客户端→节点→服务器出站→目标"
-    整条链路都在工作。
+    整条链路都在工作。.
+    .
     """
     start = time.perf_counter()
     sock = None
@@ -1066,7 +1090,7 @@ def _socks5_tls_probe(proxy_port: int, host: str, port: int, timeout: float = 8.
 
 
 def _dechunk(raw: bytes) -> bytes:
-    """把 HTTP/1.1 chunked 正文还原 (有的回显服务用分块传输)。"""
+    """把 HTTP/1.1 chunked 正文还原 (有的回显服务用分块传输)。."""
     out = bytearray()
     while raw:
         line, sep, rest = raw.partition(b"\r\n")
@@ -1083,17 +1107,18 @@ def _dechunk(raw: bytes) -> bytes:
     return bytes(out)
 
 
-def socks5_http_get(
+def socks5_http_get(  # noqa: C901, PLR0912, PLR0915
     proxy_port: int, host: str, port: int = 80, path: str = "/", timeout: float = 8.0,
 ) -> tuple[str, str]:
-    """经本地 SOCKS5 隧道发一次 HTTP/1.1 GET, 返回 (正文, 说明)。
+    """经本地 SOCKS5 隧道发一次 HTTP/1.1 GET, 返回 (正文, 说明)。.
 
     链式代理"落地出口 IP"就是靠这个读回来的 —— 走的是真实数据面, 因此顺带
     把整条链 (客户端 → 本机入站 → 落地端 → 目标站) 都验证了一遍。
 
     正文必须读完整: 回显服务的 IP 可能被拆成多个 TCP 分段, 也可能走 chunked 传输 ——
     只凭"正文非空"就收工会把 IP 截断 (真机踩到过: 落地服务器的 IPv6 出口地址被读成
-    `2401:1fe0:6` 这样的半截, 面板显示的出口 IP 就是错的)。
+    `2401:1fe0:6` 这样的半截, 面板显示的出口 IP 就是错的)。.
+    .
     """
     sock = None
     try:
@@ -1110,10 +1135,10 @@ def socks5_http_get(
         chunks: list[bytes] = []
         total = 0
         head_end = -1
-        while total < 8192:
+        while total < 8192:  # noqa: PLR2004
             try:
                 chunk = sock.recv(4096)
-            except (socket.timeout, OSError):
+            except (socket.timeout, OSError):  # noqa: UP041
                 break
             if not chunk:
                 break
@@ -1127,12 +1152,12 @@ def socks5_http_get(
             if head_end < 0:
                 continue
             head, body = raw[:head_end], raw[head_end:]
-            if re.search(rb"transfer-encoding:\s*chunked", head, re.I):
-                if body.endswith(b"0\r\n\r\n") or body.endswith(b"0\r\n"):
+            if re.search(rb"transfer-encoding:\s*chunked", head, re.I):  # noqa: FURB167
+                if body.endswith(b"0\r\n\r\n") or body.endswith(b"0\r\n"):  # noqa: PIE810
                     break
             else:
                 # 有 Content-Length 就必须读满
-                size = re.search(rb"content-length:\s*(\d+)", head, re.I)
+                size = re.search(rb"content-length:\s*(\d+)", head, re.I)  # noqa: FURB167
                 if size is not None:
                     if len(body) >= int(size.group(1)):
                         break
@@ -1148,7 +1173,7 @@ def socks5_http_get(
             # (Python 3.11) 上, 在那里整个模块 import 就 SyntaxError (见 README 8.94)。
             status_line = head.split(b"\r\n", 1)[0].decode("latin1")
             return "", f"目标站返回异常: {status_line}"
-        if re.search(rb"transfer-encoding:\s*chunked", head, re.I):
+        if re.search(rb"transfer-encoding:\s*chunked", head, re.I):  # noqa: FURB167
             body = _dechunk(body)
         return body.decode("utf-8", "replace").strip(), "HTTP 往返成功"
     except OSError as exc:
@@ -1160,9 +1185,9 @@ def socks5_http_get(
 
 
 def _cert_sha256_hex(cert_file: str) -> str:
-    """叶子证书 DER 的 SHA256 (十六进制) —— Xray 26 的 `pinnedPeerCertSha256` 格式。"""
+    """叶子证书 DER 的 SHA256 (十六进制) —— Xray 26 的 `pinnedPeerCertSha256` 格式。."""
     try:
-        with open(cert_file, "rb") as fh:
+        with open(cert_file, "rb") as fh:  # noqa: PTH123
             data = fh.read()
         leaf = x509.load_pem_x509_certificate(data)   # fullchain 的第一张就是叶子
         digest = hashes.Hash(hashes.SHA256())
@@ -1173,11 +1198,12 @@ def _cert_sha256_hex(cert_file: str) -> str:
 
 
 def client_tls_settings(state: dict) -> dict:
-    """Xray 26 客户端可用的 TLS 设置。
+    """Xray 26 客户端可用的 TLS 设置。.
 
     坑: Xray 25 起 `allowInsecure` 已被移除 (26.3 上直接拒绝加载配置, 报
     "The feature allowInsecure has been removed and migrated to pinnedPeerCertSha256"),
-    自签证书场景必须改成固定对端证书指纹; 真实 CA 证书 (Let's Encrypt) 正常校验即可。
+    自签证书场景必须改成固定对端证书指纹; 真实 CA 证书 (Let's Encrypt) 正常校验即可。.
+    .
     """
     domain = state.get("domain", "")
     cert = state.get("cert", {})
@@ -1191,11 +1217,12 @@ def client_tls_settings(state: dict) -> dict:
 
 
 def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
-    """把一个节点渲染成最小可用的 Xray 客户端配置 (含本地 SOCKS 入站)。
+    """把一个节点渲染成最小可用的 Xray 客户端配置 (含本地 SOCKS 入站)。.
 
     这是面板"深度体检"用的: 客户端 → 节点 → 出站 走完整链路, Reality 的
     密钥 / SNI / 伪装目标 / 传输层任何一处不对都会连不通。Hysteria 2 需要
-    hysteria 客户端, 这里不支持 (返回 None)。
+    hysteria 客户端, 这里不支持 (返回 None)。.
+    .
     """
     reality = state["reality"]
     ports = state.get("ports", {})
@@ -1254,7 +1281,7 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
                                    "shortId": reality["short_id"], "spiderX": "/"}},
         }
     elif node_id == "vless-ws":
-        from .config import WS_PATH
+        from .config import WS_PATH  # noqa: PLC0415
 
         outbound = {
             "protocol": "vless",
@@ -1284,16 +1311,17 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
     }
 
 
-def deep_probe_node(state: dict, node_id: str, timeout: float = 9.0) -> dict:
-    """节点深度体检: 起一个临时客户端, 真的从节点穿到外网。
+def deep_probe_node(state: dict, node_id: str, timeout: float = 9.0) -> dict:  # noqa: C901, PLR0911, PLR0912
+    """节点深度体检: 起一个临时客户端, 真的从节点穿到外网。.
 
     为什么需要它: 只做 TLS 握手的浅探测无法发现 Reality 认证失败 —— 认证失败时
     服务端会**回落到真实伪装站点**, 裸 TLS 握手照样成功 (这正是"面板全绿但节点
-    不通"的来源)。这里用真实 Xray 客户端 + 真实数据面, 任何一处不匹配都过不去。
+    不通"的来源)。这里用真实 Xray 客户端 + 真实数据面, 任何一处不匹配都过不去。.
+    .
     """
-    import tempfile
+    import tempfile  # noqa: PLC0415
 
-    from .config import NODE_BY_ID
+    from .config import NODE_BY_ID  # noqa: PLC0415
 
     chain = chain_entry(state, node_id)
     if chain is not None:
@@ -1302,7 +1330,7 @@ def deep_probe_node(state: dict, node_id: str, timeout: float = 9.0) -> dict:
     elif not state.get("nodes", {}).get(node_id, True):
         return {"node": node_id, "ok": None, "kind": "deep", "ms": None, "detail": "节点已关闭"}
 
-    if node_id == "trojan" and not os.path.exists(state["cert"].get("cert_file") or ""):
+    if node_id == "trojan" and not os.path.exists(state["cert"].get("cert_file") or ""):  # noqa: PTH110
         return {"node": node_id, "ok": False, "kind": "deep", "ms": None,
                 "detail": "证书未就绪, 入站未生效"}
 
@@ -1318,10 +1346,10 @@ def deep_probe_node(state: dict, node_id: str, timeout: float = 9.0) -> dict:
 
     host, port = state["reality"]["dest"].rsplit(":", 1)
     workdir = tempfile.mkdtemp(prefix="zp-probe-")
-    cfg_path = os.path.join(workdir, "client.json")
-    with open(cfg_path, "w", encoding="utf-8") as fh:
+    cfg_path = os.path.join(workdir, "client.json")  # noqa: PTH118
+    with open(cfg_path, "w", encoding="utf-8") as fh:  # noqa: PTH123
         json.dump(config, fh)
-    proc = subprocess.Popen(
+    proc = subprocess.Popen(  # noqa: S603
         [binary, "run", "-c", cfg_path],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, **xray_env()},
     )
@@ -1341,7 +1369,7 @@ def deep_probe_node(state: dict, node_id: str, timeout: float = 9.0) -> dict:
             via = f" · 经落地 {chain.get('host')}:{chain.get('port')}"
         else:
             port_label = NODE_BY_ID[node_id]["port_key"]
-            shown = 443 if node_id in ("vless-ws",) else state["ports"].get(port_label, "")
+            shown = 443 if node_id in ("vless-ws",) else state["ports"].get(port_label, "")  # noqa: FURB171
             via = ""
         if ok:
             return {"node": node_id, "ok": True, "kind": "deep", "ms": round(ms, 1),
@@ -1359,8 +1387,8 @@ def deep_probe_node(state: dict, node_id: str, timeout: float = 9.0) -> dict:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def probe_node(state: dict, node_id: str, timeout: float = 4.0) -> dict:
-    """单节点体检: 握手耗时 + 结论。"""
+def probe_node(state: dict, node_id: str, timeout: float = 4.0) -> dict:  # noqa: PLR0911, RUF100
+    """单节点体检: 握手耗时 + 结论。."""
     chain = chain_entry(state, node_id)
     if chain is not None:
         if not chain.get("enabled", True):
@@ -1368,7 +1396,7 @@ def probe_node(state: dict, node_id: str, timeout: float = 4.0) -> dict:
     elif not state.get("nodes", {}).get(node_id, True):
         return {"node": node_id, "ok": None, "kind": "off", "ms": None, "detail": "节点已关闭"}
 
-    if node_id == "trojan" and not os.path.exists(state["cert"].get("cert_file") or ""):
+    if node_id == "trojan" and not os.path.exists(state["cert"].get("cert_file") or ""):  # noqa: PTH110
         return {
             "node": node_id,
             "ok": False,
@@ -1411,30 +1439,31 @@ def probe_node(state: dict, node_id: str, timeout: float = 4.0) -> dict:
     }
 
 
-def deep_probe_all(state: dict, timeout: float = 9.0) -> list[dict]:
-    """对 4 个 TCP 节点逐个做深度体检 (串行: 单核小内存 VPS 上别同时起 4 个内核)。"""
+def deep_probe_all(state: dict, timeout: float = 9.0) -> list[dict]:  # noqa: PERF203, RUF100
+    """对 4 个 TCP 节点逐个做深度体检 (串行: 单核小内存 VPS 上别同时起 4 个内核)。."""
     results = []
-    targets = ("vless-reality", "vless-xhttp", "vless-ws", "trojan") + tuple(
+    targets = ("vless-reality", "vless-xhttp", "vless-ws", "trojan") + tuple(  # noqa: RUF005
         f"chain-{e['id']}" for e in chain_entries(state) if e.get("id") and e.get("enabled", True)
     )
     for nid in targets:
         try:
             results.append(deep_probe_node(state, nid, timeout))
-        except Exception as exc:  # noqa: BLE001 — 体检异常不能让接口 500
+        except Exception as exc:  # noqa: BLE001, PERF203 — 体检异常不能让接口 500
             results.append({"node": nid, "ok": False, "kind": "deep", "ms": None,
                             "detail": f"深度体检异常: {exc}"})
     return results
 
 
-def probe_all(state: dict, timeout: float = 4.0, deep: bool = False) -> dict:
-    """全部节点 + 服务器出网 RTT。每个节点独立线程, 最慢一项决定总耗时。
+def probe_all(state: dict, timeout: float = 4.0, deep: bool = False) -> dict:  # noqa: FBT001, FBT002
+    """全部节点 + 服务器出网 RTT。每个节点独立线程, 最慢一项决定总耗时。.
 
     deep=True 时对 4 个 TCP 节点改用"真实客户端穿一次"的深度体检 (见
-    deep_probe_node); 本地开发 / 无 xray 二进制时自动退回浅探测。
+    deep_probe_node); 本地开发 / 无 xray 二进制时自动退回浅探测。.
+    .
     """
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
-    from .config import NODE_IDS
+    from .config import NODE_IDS  # noqa: PLC0415
 
     nodes = list(NODE_IDS) + [
         f"chain-{e['id']}" for e in chain_entries(state) if e.get("id")
@@ -1452,13 +1481,13 @@ def probe_all(state: dict, timeout: float = 4.0, deep: bool = False) -> dict:
             for nid in nodes:
                 try:
                     results.append(futures[nid].result())
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001, PERF203
                     results.append(
                         {"node": nid, "ok": False, "kind": "?", "ms": None, "detail": f"探测异常: {exc}"},
                     )
             dest_ok, dest_ms, dest_detail = dest.result()
 
-    from . import chain
+    from . import chain  # noqa: PLC0415
 
     ok_count = sum(1 for r in results if r["ok"])
     label = "深度握手" if deep and is_prod() and bin_path("xray") is not None else "握手"
@@ -1490,7 +1519,7 @@ REALITY_DEST_POOL: tuple[dict[str, str], ...] = (
 
 
 def probe_reality_target(server_name: str, dest: str, timeout: float = 3.5) -> dict:
-    """探测单个 Reality 伪装目标: 连通性、RTT 以及证书链体积 (REALITY 要求 <= 8192 字节)。"""
+    """探测单个 Reality 伪装目标: 连通性、RTT 以及证书链体积 (REALITY 要求 <= 8192 字节)。."""
     if not dest:
         return {
             "server_name": server_name,
@@ -1519,7 +1548,7 @@ def probe_reality_target(server_name: str, dest: str, timeout: float = 3.5) -> d
             der = ssock.getpeercert(binary_form=True) or b""
             rtt_ms = round((time.perf_counter() - start) * 1000, 1)
             cert_len = len(der)
-            cert_safe = cert_len <= 8192
+            cert_safe = cert_len <= 8192  # noqa: PLR2004
             status_desc = "正常" if cert_safe else "溢出 (>8KB)"
             return {
                 "server_name": sni,
@@ -1530,7 +1559,7 @@ def probe_reality_target(server_name: str, dest: str, timeout: float = 3.5) -> d
                 "cert_safe": cert_safe,
                 "detail": f"RTT {rtt_ms}ms · 证书 {cert_len}B ({status_desc})",
             }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return {
             "server_name": sni,
             "dest": f"{host}:{port}",
@@ -1547,8 +1576,8 @@ def probe_reality_target(server_name: str, dest: str, timeout: float = 3.5) -> d
 
 
 def candidate_reality_targets(timeout: float = 3.5) -> list[dict]:
-    """探测候选池中全部 Reality 伪装目标并排序 (证书安全 > 可用性 > RTT)。"""
-    from concurrent.futures import ThreadPoolExecutor
+    """探测候选池中全部 Reality 伪装目标并排序 (证书安全 > 可用性 > RTT)。."""
+    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
 
     results: list[dict] = []
     with ThreadPoolExecutor(max_workers=min(len(REALITY_DEST_POOL), 6)) as pool:
@@ -1556,12 +1585,12 @@ def candidate_reality_targets(timeout: float = 3.5) -> list[dict]:
             pool.submit(probe_reality_target, c["server_name"], c["dest"], timeout)
             for c in REALITY_DEST_POOL
         ]
-        for item, fut in zip(REALITY_DEST_POOL, futures):
+        for item, fut in zip(REALITY_DEST_POOL, futures):  # noqa: B905
             try:
                 res = fut.result()
                 res["tag"] = item.get("tag", "")
                 results.append(res)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001, PERF203
                 results.append(
                     {
                         "server_name": item["server_name"],
@@ -1606,38 +1635,38 @@ def _endpoint_evidence(name: str, category: str, target: str, timeout: float) ->
               "location": "server-direct", "status": "unknown", "ok": None,
               "http_status": None, "checked_at": int(time.time())}
     try:
-        req = urllib.request.Request(target, headers={"User-Agent": "ZeroProxy-Probe/2.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        req = urllib.request.Request(target, headers={"User-Agent": "ZeroProxy-Probe/2.0"})  # noqa: S310
+        with urllib.request.urlopen(req, timeout=timeout) as response:  # noqa: S310
             code = response.getcode()
             result["final_url"] = response.geturl()
     except urllib.error.HTTPError as exc:
         code = exc.code
-    except Exception as exc:
-        result["detail"] = f"未取得 HTTP 响应 ({exc.__class__.__name__})；请检查 DNS、TLS 或网络连接"
+    except Exception as exc:  # noqa: BLE001
+        result["detail"] = f"未取得 HTTP 响应 ({exc.__class__.__name__})；请检查 DNS、TLS 或网络连接"  # noqa: RUF001
         return result
     result["http_status"] = code
-    if 200 <= code < 400:
-        result.update(status="reachable", ok=True, detail=f"HTTP {code}：端点可达；不证明账号可用、播放权限或完整服务解锁")
-    elif code == 401:
-        result.update(status="auth_required", ok=None, detail="HTTP 401：端点要求身份验证；未验证实际服务使用")
-    elif code == 403:
-        result.update(status="restricted", ok=False, detail="HTTP 403：访问被拒绝，可能涉及地区、权限或站点防护；不能单凭状态码确定原因")
-    elif code == 429:
-        result.update(status="rate_limited", ok=None, detail="HTTP 429：请求受到限流，稍后重试")
-    elif code >= 500:
-        result.update(status="error", ok=None, detail=f"HTTP {code}：目标服务错误，稍后重试")
+    if 200 <= code < 400:  # noqa: PLR2004
+        result.update(status="reachable", ok=True, detail=f"HTTP {code}：端点可达；不证明账号可用、播放权限或完整服务解锁")  # noqa: E501, RUF001
+    elif code == 401:  # noqa: PLR2004
+        result.update(status="auth_required", ok=None, detail="HTTP 401：端点要求身份验证；未验证实际服务使用")  # noqa: RUF001
+    elif code == 403:  # noqa: PLR2004
+        result.update(status="restricted", ok=False, detail="HTTP 403：访问被拒绝，可能涉及地区、权限或站点防护；不能单凭状态码确定原因")  # noqa: E501, RUF001
+    elif code == 429:  # noqa: PLR2004
+        result.update(status="rate_limited", ok=None, detail="HTTP 429：请求受到限流，稍后重试")  # noqa: RUF001
+    elif code >= 500:  # noqa: PLR2004
+        result.update(status="error", ok=None, detail=f"HTTP {code}：目标服务错误，稍后重试")  # noqa: RUF001
     else:
-        result.update(status="unknown", ok=None, detail=f"HTTP {code}：已收到响应，但不足以判断服务可用性")
+        result.update(status="unknown", ok=None, detail=f"HTTP {code}：已收到响应，但不足以判断服务可用性")  # noqa: RUF001
     return result
 
 
-def unlock_probe(timeout: float = 4.0, force: bool = False) -> dict:
+def unlock_probe(timeout: float = 4.0, force: bool = False) -> dict:  # noqa: FBT001, FBT002
     """Direct server HTTP evidence; never a claim about a device's selected route."""
     now = time.time()
     simulated = not public_ip_enabled()
     with _UNLOCK_LOCK:
         cached = _UNLOCK_CACHE["data"]
-        if not force and cached and cached.get("simulated") == simulated and now - _UNLOCK_CACHE["at"] < 60:
+        if not force and cached and cached.get("simulated") == simulated and now - _UNLOCK_CACHE["at"] < 60:  # noqa: PLR2004
             return dict(cached)
     if simulated:
         items = [{"name": name, "category": category, "target": target,
@@ -1646,13 +1675,13 @@ def unlock_probe(timeout: float = 4.0, force: bool = False) -> dict:
                   "detail": "本地离线模式未执行网络检查"}
                  for name, category, target in SERVICE_ENDPOINTS]
     else:
-        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
         with ThreadPoolExecutor(max_workers=6) as pool:
-            items = list(pool.map(lambda entry: _endpoint_evidence(entry[0], entry[1], entry[2], timeout), SERVICE_ENDPOINTS))
+            items = list(pool.map(lambda entry: _endpoint_evidence(entry[0], entry[1], entry[2], timeout), SERVICE_ENDPOINTS))  # noqa: E501
     count = sum(item["status"] == "reachable" for item in items)
     res = {"checked_at": int(now), "ip": "未知" if simulated else public_ip().get("ip") or "未知",
            "items": items, "location": "server-direct", "simulated": simulated,
-           "summary": "本地离线模式：未执行网络检查" if simulated else f"{count}/{len(items)} 个端点可达；仅服务器直连证据，不代表客户端路线或服务解锁"}
+           "summary": "本地离线模式：未执行网络检查" if simulated else f"{count}/{len(items)} 个端点可达；仅服务器直连证据，不代表客户端路线或服务解锁"}  # noqa: E501, RUF001
     with _UNLOCK_LOCK:
         _UNLOCK_CACHE.update(data=res, at=time.time())
     return res

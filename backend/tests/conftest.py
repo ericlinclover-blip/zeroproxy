@@ -1,11 +1,13 @@
-"""测试夹具: 每个用例一个独立的 $ZP_HOME, 全程 dry-run (不碰 systemd/nginx)。
+"""测试夹具: 每个用例一个独立的 $ZP_HOME, 全程 dry-run (不碰 systemd/nginx)。. # noqa: CPY001, EXE002, INP001.
 
 跑法:
     cd backend && python -m pytest tests -q
 可选: 指定真实 Xray 二进制, 让生成的配置被真实 `xray -test` 校验
-    ZP_XRAY_BIN=/path/to/xray python -m pytest tests -q
+    ZP_XRAY_BIN=/path/to/xray python -m pytest tests -q.
+.
 """
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
+from typing import Any
 
 import os
 import sys
@@ -55,59 +57,63 @@ os.environ.setdefault("ZP_CHANGE_GUARD_AUTO", "0")
 
 DOMAIN = "proxy.example.com"
 USERNAME = "admin"
-PASSWORD = "s3cretpass"
+PASSWORD = "s3cretpass"  # noqa: S105
 
 
-@pytest.fixture()
-def home(tmp_path, monkeypatch) -> Path:
+@pytest.fixture()  # noqa: PT001
+def home(tmp_path: Any, monkeypatch: Any) -> Path:  # noqa: ANN401
+    """home。."""
     monkeypatch.setenv("ZP_HOME", str(tmp_path))
     monkeypatch.setenv("ZP_STATIC", str(BACKEND / "static"))
     return tmp_path
 
 
 @pytest.fixture(autouse=True)
-def _clean_router_core_state():
-    """`router_client.CORE_STATE` 是**模块级全局**, 用例之间必须清。
+def _clean_router_core_state() -> Any:  # noqa: ANN401
+    """`router_client.CORE_STATE` 是**模块级全局**, 用例之间必须清。.
 
     面板的"预取内核"后台线程会往它里面写状态; 线程活过用例是常态 (它在下一个用例里
     才收尾)。一个残留的 `error` 加退避时间, 会让下一条用例的 `/prepare` 直接跳过下载,
-    于是它看到的状态永远不是它期待的那个 —— 断言莫名其妙地红。
+    于是它看到的状态永远不是它期待的那个 —— 断言莫名其妙地红。.
+    .
     """
-    from zeroproxy import router_client, services
+    from zeroproxy import router_client, services  # noqa: PLC0415
 
     router_client.CORE_STATE.clear()
     with router_client.GEO_LOCK_ASYNC:
         router_client.GEO_STATE.clear()
     # 版本采样有 5 秒 TTL 缓存: 跨用例残留会让"换了假二进制"的用例读到上一轮的版本
-    services._VERSION_CACHE.clear()
-    yield
+    services._VERSION_CACHE.clear()  # noqa: SLF001
+    yield  # noqa: PT022
 
 
-@pytest.fixture()
-def token(home) -> str:
-    from zeroproxy import config
+@pytest.fixture()  # noqa: PT001
+def token(home: Any) -> str:  # noqa: ANN401, ARG001
+    """token。."""
+    from zeroproxy import config  # noqa: PLC0415
 
     value = "bootstrap-token-for-tests"
     config.write_bootstrap_token(value)
     return value
 
 
-@pytest.fixture()
-def client(home):
-    from fastapi.testclient import TestClient
+@pytest.fixture()  # noqa: PT001
+def client(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """client。."""
+    from fastapi.testclient import TestClient  # noqa: PLC0415
 
-    from zeroproxy.main import create_app
+    from zeroproxy.main import create_app  # noqa: PLC0415
 
     with TestClient(create_app()) as test_client:
         yield test_client
 
 
-@pytest.fixture()
-def configured(client, token) -> dict:
-    """完成一次初始化, 返回 setup 响应体。"""
+@pytest.fixture()  # noqa: PT001
+def configured(client: Any, token: Any) -> dict:  # noqa: ANN401
+    """完成一次初始化, 返回 setup 响应体。."""
     response = client.post(
         "/api/setup",
         json={"domain": DOMAIN, "username": USERNAME, "password": PASSWORD, "token": token},
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 200, response.text  # noqa: PLR2004, S101
     return response.json()

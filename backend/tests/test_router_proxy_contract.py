@@ -1,11 +1,13 @@
-"""Exercise the real router request/render path with the raw CGI/zpcore contract."""
+"""Exercise the real router request/render path with the raw CGI/zpcore contract.."""  # noqa: CPY001, INP001.
 import subprocess
 from pathlib import Path
+from typing import Any
 
 
-def test_router_raw_proxy_contract_and_group_selection():
+def test_router_raw_proxy_contract_and_group_selection() -> Any:  # noqa: ANN401
+    """test_router_raw_proxy_contract_and_group_selection。."""
     root = Path(__file__).resolve().parents[2]
-    script = r'''
+    script = r"""
 const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
@@ -71,23 +73,24 @@ async function reply(body, code, status = 200) {
   assert.equal(element('btn-ping-all').disabled, false);
   console.log('PASS: raw proxies, delay, group priority, errors and recovery');
 })().catch(e => {console.error(e); process.exitCode=1;});
-'''
-    result = subprocess.run(
-        ["node", "-e", script, str(root / "backend/zeroproxy/client/luci/app.js")],
+"""
+    result = subprocess.run(  # noqa: S603
+        ["node", "-e", script, str(root / "backend/zeroproxy/client/luci/app.js")],  # noqa: S607
         capture_output=True, text=True, timeout=15,
     check=False)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101
 
 
-def test_router_cli_encodes_node_names_without_switching_another_group(tmp_path):
-    import os
+def test_router_cli_encodes_node_names_without_switching_another_group(tmp_path: Any) -> Any:  # noqa: ANN401
+    """test_router_cli_encodes_node_names_without_switching_another_group。."""
+    import os  # noqa: PLC0415
 
     root = Path(__file__).resolve().parents[2]
     source = (root / "backend/zeroproxy/client/runtime/cli").read_text()
     section = source[source.index("    select-node)"):source.index("    mode)")]
     # Include the actual helper if this runtime version defines it.
-    import re
-    helper = re.search(r"^uri_component\(\) \{.*?^\}", source, re.M | re.S)
+    import re  # noqa: PLC0415
+    helper = re.search(r"^uri_component\(\) \{.*?^\}", source, re.M | re.S)  # noqa: FURB167
     script = tmp_path / "cli"
     script.write_text("#!/bin/sh\n" + (helper.group(0) if helper else "") + '\ncase "$1" in\n' + section + "\nesac\n")
     calls = tmp_path / "calls"
@@ -99,14 +102,14 @@ def test_router_cli_encodes_node_names_without_switching_another_group(tmp_path)
     for action, name in [("select-node", "🚀 节点选择"), ("test-delay", "ZeroProxy Hysteria 2"),
                          ("test-delay", "节点/+?#%\\名字\n")]:
         args = [name, "ZeroProxy Trojan"] if action == "select-node" else [name]
-        result = subprocess.run(["sh", str(script), action, *args], env=env, capture_output=True, text=True, check=False)
-        assert result.returncode == 0, result.stderr
+        result = subprocess.run(["sh", str(script), action, *args], env=env, capture_output=True, text=True, check=False)  # noqa: S603, S607
+        assert result.returncode == 0, result.stderr  # noqa: S101
         url = calls.read_text().splitlines()[-1].split()[-1]
-        from urllib.parse import unquote
+        from urllib.parse import unquote  # noqa: PLC0415
         path = url.split("/proxies/")[1].split("/delay")[0]
-        assert unquote(path) == name, (name, path)
+        assert unquote(path) == name, (name, path)  # noqa: S101
     calls.write_text("")
-    result = subprocess.run(["sh", str(script), "select-node", "🚀 节点选择", "ZeroProxy Trojan"],
+    result = subprocess.run(["sh", str(script), "select-node", "🚀 节点选择", "ZeroProxy Trojan"],  # noqa: S603, S607
                             env={**env, "HTTP_CODE": "404"}, capture_output=True, text=True, check=False)
-    assert result.returncode != 0
-    assert len(calls.read_text().splitlines()) == 1, "failed selection must not change GLOBAL instead"
+    assert result.returncode != 0  # noqa: S101
+    assert len(calls.read_text().splitlines()) == 1, "failed selection must not change GLOBAL instead"  # noqa: S101

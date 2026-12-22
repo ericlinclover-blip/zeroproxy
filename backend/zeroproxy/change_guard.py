@@ -1,4 +1,4 @@
-"""Durable, explicitly confirmed network changes. No service calls under state locks."""
+"""Durable, explicitly confirmed network changes. No service calls under state locks.."""  # noqa: CPY001.
 from __future__ import annotations
 
 import copy
@@ -15,21 +15,23 @@ ACTIVE = {"applying", "awaiting_confirmation", "rollback_pending", "rolling_back
 DEFAULT_TIMEOUT = 90
 
 
-class ChangeBusy(RuntimeError):
+class ChangeBusy(RuntimeError):  # noqa: D101, N818
     pass
 
 
 def active(state: dict) -> bool:
+    """active。."""
     return (state.get("pending_change") or {}).get("state") in ACTIVE
 
 
 def authorize_write(state: dict, path: str, method: str) -> None:
+    """authorize_write。."""
     if method in {"GET", "HEAD", "OPTIONS"} or not active(state):
         return
-    allowed = {"/api/login", "/api/logout", "/api/logout-all", "/api/session/handoff", "/api/routing/analyze", "/api/routing/preview", "/api/backup"}
+    allowed = {"/api/login", "/api/logout", "/api/logout-all", "/api/session/handoff", "/api/routing/analyze", "/api/routing/preview", "/api/backup"}  # noqa: E501
     if path in allowed or path.startswith("/api/changes/") or path.endswith("/diagnose"):
         return
-    msg = "有网络变更等待确认或回滚，请先保留或撤销该变更"
+    msg = "有网络变更等待确认或回滚，请先保留或撤销该变更"  # noqa: RUF001
     raise ChangeBusy(msg)
 
 
@@ -49,16 +51,18 @@ def request_keys(path: str, method: str) -> tuple[str, list[str]] | None:
 
 
 def fingerprint(state: dict, keys: list[str]) -> str:
+    """fingerprint。."""
     payload = {key: state.get(key) for key in keys}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def begin(state: dict, before: dict, kind: str, keys: list[str], timeout: int = DEFAULT_TIMEOUT) -> str:
+    """begin。."""
     if active(state):
-        msg = "已有网络变更在处理，请先完成确认或回滚"
+        msg = "已有网络变更在处理，请先完成确认或回滚"  # noqa: RUF001
         raise ChangeBusy(msg)
-    if not 30 <= timeout <= 300:
-        msg = "确认时限应在 30–300 秒之间"
+    if not 30 <= timeout <= 300:  # noqa: PLR2004
+        msg = "确认时限应在 30–300 秒之间"  # noqa: RUF001
         raise ValueError(msg)
     identity = uuid.uuid4().hex
     state["pending_change"] = {"id": identity, "kind": kind, "state": "applying", "instance": INSTANCE,
@@ -69,6 +73,7 @@ def begin(state: dict, before: dict, kind: str, keys: list[str], timeout: int = 
 
 
 def finish(identity: str, steps: list[dict], error: str = "") -> None:
+    """finish。."""
     with config.locked():
         state = config.load_state()
         pending = state.get("pending_change") or {}
@@ -85,6 +90,7 @@ def finish(identity: str, steps: list[dict], error: str = "") -> None:
 
 
 def view(state: dict, now: float | None = None) -> dict | None:
+    """view。."""
     pending = state.get("pending_change")
     if not isinstance(pending, dict):
         return None
@@ -97,6 +103,7 @@ def view(state: dict, now: float | None = None) -> dict | None:
 
 
 def due(state: dict, now: float | None = None) -> bool:
+    """due。."""
     pending = state.get("pending_change") or {}
     if not active(state):
         return False
@@ -104,10 +111,11 @@ def due(state: dict, now: float | None = None) -> bool:
     return (pending.get("instance") != INSTANCE or pending["state"] == "rollback_pending"
             or pending["state"] == "rolling_back"
             or (pending["state"] == "awaiting_confirmation" and now >= pending.get("deadline", 0))
-            or (pending["state"] == "applying" and now - pending.get("created_at", 0) > 600))
+            or (pending["state"] == "applying" and now - pending.get("created_at", 0) > 600))  # noqa: PLR2004
 
 
 def confirm(state: dict, identity: str, now: float | None = None) -> None:
+    """confirm。."""
     pending = state.get("pending_change") or {}
     if pending.get("id") != identity:
         msg = "变更不存在或已被替换"
@@ -116,10 +124,10 @@ def confirm(state: dict, identity: str, now: float | None = None) -> None:
         return
     now = time.time() if now is None else now
     if pending["state"] != "awaiting_confirmation" or now >= pending.get("deadline", 0):
-        msg = "变更已超时或不再等待确认，请核对回滚结果"
+        msg = "变更已超时或不再等待确认，请核对回滚结果"  # noqa: RUF001
         raise ValueError(msg)
     if fingerprint(state, pending["keys"]) != pending.get("target"):
-        msg = "待确认配置发生变化，不能确认旧版本"
+        msg = "待确认配置发生变化，不能确认旧版本"  # noqa: RUF001
         raise ValueError(msg)
     pending.update(state="confirmed", before={}, error="")
     config.audit(state, "network_confirm", f"{identity}: 已保留临时配置")

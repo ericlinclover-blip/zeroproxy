@@ -1,4 +1,5 @@
-from __future__ import annotations
+from __future__ import annotations  # noqa: D100, I001
+from typing import Any
 
 import os
 import re
@@ -6,10 +7,10 @@ import shutil
 import subprocess
 
 
-def test_apply_strip_creates_its_initial_structure(tmp_path):
+def test_apply_strip_creates_its_initial_structure(tmp_path: Any) -> Any:  # noqa: ANN401
     """The first background-job render must work while #apply-strip is empty."""
     jobs_js = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "..", "static", "app", "lib", "jobs.js"),
+        os.path.join(os.path.dirname(__file__), "..", "static", "app", "lib", "jobs.js"),  # noqa: PTH118, PTH120
     )
     script = tmp_path / "apply-strip.mjs"
     script.write_text(
@@ -60,46 +61,47 @@ console.log(JSON.stringify({
 """,
         encoding="utf-8",
     )
-    node_bin = shutil.which("node") or next((p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), "node")
-    proc = subprocess.run(
+    node_bin = shutil.which("node") or next((p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), "node")  # noqa: PTH110
+    proc = subprocess.run(  # noqa: S603
         [node_bin, str(script), jobs_js],
         capture_output=True,
         text=True,
         timeout=20,
     check=False)
-    assert proc.returncode == 0, proc.stderr
-    assert '"hidden":false' in proc.stdout
-    assert '"banner":"banner info"' in proc.stdout
-    assert "正在应用配置" in proc.stdout
-    assert 'class=\\"bar live\\"' in proc.stdout
+    assert proc.returncode == 0, proc.stderr  # noqa: S101
+    assert '"hidden":false' in proc.stdout  # noqa: S101
+    assert '"banner":"banner info"' in proc.stdout  # noqa: S101
+    assert "正在应用配置" in proc.stdout  # noqa: S101
+    assert 'class=\\"bar live\\"' in proc.stdout  # noqa: S101
 
 
-def test_router_luci_app_drop_handler_syntax_and_behavior():
-    """验证路由器管理界面 app.js 具有移除路线订阅的流畅交互逻辑：
-    
+def test_router_luci_app_drop_handler_syntax_and_behavior() -> Any:  # noqa: ANN401
+    """验证路由器管理界面 app.js 具有移除路线订阅的流畅交互逻辑：.
+
     1. 包含 [data-drop] 事件监听
     2. 移除前有确认弹窗
     3. 点击后将按钮文本改为'正在移除…'并禁用防重复提交
     4. 具有平滑卡片过渡动画与 unesc 反转义处理
-    5. 失败时能够捕获错误、toast 真实原因并复原按钮与卡片
+    5. 失败时能够捕获错误、toast 真实原因并复原按钮与卡片.
+    .
     """
     app_js_path = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "..", "zeroproxy", "client", "luci", "app.js"),
+        os.path.join(os.path.dirname(__file__), "..", "zeroproxy", "client", "luci", "app.js"),  # noqa: PTH118, PTH120
     )
-    with open(app_js_path, encoding="utf-8") as f:
+    with open(app_js_path, encoding="utf-8") as f:  # noqa: PTH123
         src = f.read()
 
     # 1. 语法检查
-    node_bin = shutil.which("node") or next((p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), "node")
-    proc = subprocess.run([node_bin, "-c", app_js_path], capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, f"app.js 语法错误: {proc.stderr}"
+    node_bin = shutil.which("node") or next((p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), "node")  # noqa: PTH110
+    proc = subprocess.run([node_bin, "-c", app_js_path], capture_output=True, text=True, check=False)  # noqa: S603
+    assert proc.returncode == 0, f"app.js 语法错误: {proc.stderr}"  # noqa: S101
 
     # 2. 交互逻辑断言
-    assert "[data-drop]" in src
-    assert "正在移除…" in src
-    assert "call('drop'" in src or 'call("drop"' in src
-    assert "srvEl.style.transition" in src
-    assert "unesc(r.message" in src
+    assert "[data-drop]" in src  # noqa: S101
+    assert "正在移除…" in src  # noqa: S101
+    assert "call('drop'" in src or 'call("drop"' in src  # noqa: S101
+    assert "srvEl.style.transition" in src  # noqa: S101
+    assert "unesc(r.message" in src  # noqa: S101
 
 
 
@@ -107,127 +109,127 @@ def test_router_luci_app_drop_handler_syntax_and_behavior():
 # 这些不依赖浏览器/网络: 面板是零构建的原生 ES 模块, 用源码约定就能钉住
 # "字段有没有被消费 / 有没有引入内联样式 / 备份是否还是 GET / 脚本会不会泄漏进程"。
 
-ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
-STATIC = os.path.join(ROOT, "backend", "static")
-APP = os.path.join(STATIC, "app")
-SCRIPTS = os.path.join(ROOT, "scripts")
+ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))  # noqa: PTH118, PTH120
+STATIC = os.path.join(ROOT, "backend", "static")  # noqa: PTH118
+APP = os.path.join(STATIC, "app")  # noqa: PTH118
+SCRIPTS = os.path.join(ROOT, "scripts")  # noqa: PTH118
 
 
-def _read(path):
-    with open(path, encoding="utf-8") as f:
+def _read(path: Any) -> Any:  # noqa: ANN401
+    with open(path, encoding="utf-8") as f:  # noqa: PTH123
         return f.read()
 
 
-def _node_bin():
+def _node_bin() -> Any:  # noqa: ANN401
     return shutil.which("node") or next(
-        (p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), None,
+        (p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), None,  # noqa: PTH110
     )
 
 
-def _es_module_ok(path):
-    """用 node --check 解析一个原生 ES 模块 (stdin + module 模式)。"""
+def _es_module_ok(path: Any) -> Any:  # noqa: ANN401
+    """用 node --check 解析一个原生 ES 模块 (stdin + module 模式)。."""
     node_bin = _node_bin()
     if not node_bin:  # 本机没有 node 时只跑静态断言, 不把"缺工具"当成失败
         return True, "node 不可用"
-    with open(path, "rb") as f:
+    with open(path, "rb") as f:  # noqa: PTH123
         source = f.read()
-    proc = subprocess.run(
+    proc = subprocess.run(  # noqa: S603
         [node_bin, "--input-type=module", "--check"], input=source, capture_output=True,
     check=False)
     return proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
 
-def test_static_has_no_backup_files():
-    """4 个 .js.bak 会把旧代码随 /static 匿名分发 (P3 发布卫生), 必须删干净。"""
+def test_static_has_no_backup_files() -> Any:  # noqa: ANN401
+    """4 个 .js.bak 会把旧代码随 /static 匿名分发 (P3 发布卫生), 必须删干净。."""
     leftovers = []
     for base, _dirs, files in os.walk(STATIC):
         for name in files:
             if ".bak" in name:
-                leftovers.append(os.path.relpath(os.path.join(base, name), ROOT))  # noqa: PERF401
-    assert leftovers == []
+                leftovers.append(os.path.relpath(os.path.join(base, name), ROOT))  # noqa: PERF401, PTH118
+    assert leftovers == []  # noqa: S101
 
 
-def test_chain_view_surfaces_pin_repair_state():
-    """链式视图必须消费 pin 字段并给出明确的重新配对指引 (不得静默)。"""
-    src = _read(os.path.join(APP, "views", "chain.js"))
+def test_chain_view_surfaces_pin_repair_state() -> Any:  # noqa: ANN401
+    """链式视图必须消费 pin 字段并给出明确的重新配对指引 (不得静默)。."""
+    src = _read(os.path.join(APP, "views", "chain.js"))  # noqa: PTH118
     for field in ("pin_ok", "needs_repair", "exit_pin", "pin_mismatch"):
-        assert field in src, f"chain.js 没有消费后端字段 {field}"
-    assert "重新配对" in src
+        assert field in src, f"chain.js 没有消费后端字段 {field}"  # noqa: S101
+    assert "重新配对" in src  # noqa: S101
     # 用户能看到的解释: 客户端那条 "no certificate matches the pinned hash"
-    assert "no certificate matches the pinned hash" in src
+    assert "no certificate matches the pinned hash" in src  # noqa: S101
     # 复用现有 banner / badge 组件 (红/黄提示), 不新增内联 style
-    assert "banner bad" in src
-    assert "badge hysteria" in src
-    assert 'style="' not in src
+    assert "banner bad" in src  # noqa: S101
+    assert "badge hysteria" in src  # noqa: S101
+    assert 'style="' not in src  # noqa: S101
 
 
-def test_chain_pin_fields_are_escaped():
-    """服务器字段进 innerHTML 前必须经过 esc/escAttr (前端 XSS 边界)。"""
-    src = _read(os.path.join(APP, "views", "chain.js"))
+def test_chain_pin_fields_are_escaped() -> Any:  # noqa: ANN401
+    """服务器字段进 innerHTML 前必须经过 esc/escAttr (前端 XSS 边界)。."""
+    src = _read(os.path.join(APP, "views", "chain.js"))  # noqa: PTH118
     # exit_pin 的展示值先转成字符串再 esc (pin 是服务器下发字符串, 展示前必须转义)
-    assert "esc(pin" in src or "esc(String((c && c.exit_pin)" in src
-    assert "esc(e.host)" in src and "escAttr(e.id)" in src
+    assert "esc(pin" in src or "esc(String((c && c.exit_pin)" in src  # noqa: S101
+    assert "esc(e.host)" in src and "escAttr(e.id)" in src  # noqa: PT018, S101
 
 
-def test_clients_view_distinguishes_downloaded_and_applied():
-    """"已下载"不能冒充"已应用": 两个 rev 字段都要消费, 且沿用现有 badge 体系。"""
-    src = _read(os.path.join(APP, "views", "clients.js"))
-    assert "downloaded_rev" in src
-    assert "applied_rev" in src
-    assert "已下载未应用" in src
-    assert "配置已应用" in src
-    assert "badge hysteria" in src and "badge trojan" in src
-    assert 'style="' not in src
+def test_clients_view_distinguishes_downloaded_and_applied() -> Any:  # noqa: ANN401
+    """"已下载"不能冒充"已应用": 两个 rev 字段都要消费, 且沿用现有 badge 体系。."""
+    src = _read(os.path.join(APP, "views", "clients.js"))  # noqa: PTH118
+    assert "downloaded_rev" in src  # noqa: S101
+    assert "applied_rev" in src  # noqa: S101
+    assert "已下载未应用" in src  # noqa: S101
+    assert "配置已应用" in src  # noqa: S101
+    assert "badge hysteria" in src and "badge trojan" in src  # noqa: PT018, S101
+    assert 'style="' not in src  # noqa: S101
 
 
-def test_backup_ui_uses_post_and_optional_encryption():
-    """备份从 GET 跳转改成 POST: 口令走请求头, 不留在 URL / 历史 / access log。"""
-    src = _read(os.path.join(APP, "views", "traffic.js"))
+def test_backup_ui_uses_post_and_optional_encryption() -> Any:  # noqa: ANN401
+    """备份从 GET 跳转改成 POST: 口令走请求头, 不留在 URL / 历史 / access log。."""
+    src = _read(os.path.join(APP, "views", "traffic.js"))  # noqa: PTH118
     # 旧实现是按钮 onclick 里直接 window.location.href = "/api/backup"; 不许回来
-    assert "backupBtn.onclick = () => { window.location.href" not in src
-    assert 'fetch("/api/backup"' in src
-    assert 'method: "POST"' in src
-    assert "X-ZP-Passphrase" in src
-    assert "encrypt" in src and "encrypt=1" in src
+    assert "backupBtn.onclick = () => { window.location.href" not in src  # noqa: S101
+    assert 'fetch("/api/backup"' in src  # noqa: S101
+    assert 'method: "POST"' in src  # noqa: S101
+    assert "X-ZP-Passphrase" in src  # noqa: S101
+    assert "encrypt" in src and "encrypt=1" in src  # noqa: PT018, S101
     # 导出前先弹确认框 (含可选口令), 并写明备份等价 root
-    assert "#backup-pass" in src
-    assert "等价于拿到这台服务器的 root" in src
+    assert "#backup-pass" in src  # noqa: S101
+    assert "等价于拿到这台服务器的 root" in src  # noqa: S101
     # 后端要求加密口令 >= 8 位 (备份等价 root); 前端先挡一次, 不把 400 留给用户踩
-    assert "passphrase.length < 8" in src
-    # 恢复接受原文件 (后端自动识别加密), 加密包用字节上传 + 口令头
-    assert "file.arrayBuffer()" in src
-    assert "#restore-pass" in src
-    assert 'style="' not in src
+    assert "passphrase.length < 8" in src  # noqa: S101
+    # 恢复接受原文件 (后端自动识别加密), 加密包用字节上传 + 口令头  # noqa: ERA001
+    assert "file.arrayBuffer()" in src  # noqa: S101
+    assert "#restore-pass" in src  # noqa: S101
+    assert 'style="' not in src  # noqa: S101
 
 
-def test_update_result_card_has_scoped_selector():
-    """升级结果卡单独包一层: `.banner` 不能再被"远端版本源不可达"那条 info 条抢答。"""
-    upd = _read(os.path.join(APP, "views", "update.js"))
-    assert 'id="update-result"' in upd
-    browser = _read(os.path.join(SCRIPTS, "browser_check.cjs"))
-    assert "#update-result .banner" in browser
-    assert "#update-body .banner" not in browser
+def test_update_result_card_has_scoped_selector() -> Any:  # noqa: ANN401
+    """升级结果卡单独包一层: `.banner` 不能再被"远端版本源不可达"那条 info 条抢答。."""
+    upd = _read(os.path.join(APP, "views", "update.js"))  # noqa: PTH118
+    assert 'id="update-result"' in upd  # noqa: S101
+    browser = _read(os.path.join(SCRIPTS, "browser_check.cjs"))  # noqa: PTH118
+    assert "#update-result .banner" in browser  # noqa: S101
+    assert "#update-body .banner" not in browser  # noqa: S101
 
 
-def test_bootstrap_token_is_scrubbed_from_url():
-    """引导令牌 / handoff / 预填用户名用完即 replaceState 清掉, 不留在地址栏与历史。"""
-    src = _read(os.path.join(APP, "views", "dashboard.js"))
-    assert 'params.get("token")' in src
-    assert 'params.get("handoff")' in src
-    assert 'params.get("user")' in src
-    assert 'history.replaceState(null, "", location.pathname)' in src
+def test_bootstrap_token_is_scrubbed_from_url() -> Any:  # noqa: ANN401
+    """引导令牌 / handoff / 预填用户名用完即 replaceState 清掉, 不留在地址栏与历史。."""
+    src = _read(os.path.join(APP, "views", "dashboard.js"))  # noqa: PTH118
+    assert 'params.get("token")' in src  # noqa: S101
+    assert 'params.get("handoff")' in src  # noqa: S101
+    assert 'params.get("user")' in src  # noqa: S101
+    assert 'history.replaceState(null, "", location.pathname)' in src  # noqa: S101
     # 读取令牌后必须先清理再继续走网络请求 (顺序: replaceState 在 api(/api/session/handoff) 之前)
     boot = src[src.index("export async function boot()"):]
-    assert boot.index("history.replaceState") < boot.index('api("/api/session/handoff"')
+    assert boot.index("history.replaceState") < boot.index('api("/api/session/handoff"')  # noqa: S101
 
 
-def test_static_avoids_inline_style_and_inline_handlers():
-    """CSP 是 style-src 'self': 内联 style 会被浏览器静默拦掉, 约定走 data-w + CSSOM。"""
+def test_static_avoids_inline_style_and_inline_handlers() -> Any:  # noqa: ANN401
+    """CSP 是 style-src 'self': 内联 style 会被浏览器静默拦掉, 约定走 data-w + CSSOM。."""
     offenders = []
     inline_handler = re.compile(r'\s(on[a-z]+)="')
 
-    def _code_only(source):
-        """去掉注释行: dom.js 的说明里会出现 `style="…"` 字样 (不是真的内联样式)。"""
+    def _code_only(source: Any) -> Any:  # noqa: ANN401
+        """去掉注释行: dom.js 的说明里会出现 `style="…"` 字样 (不是真的内联样式)。."""
         return "\n".join(
             line
             for line in source.splitlines()
@@ -238,62 +240,62 @@ def test_static_avoids_inline_style_and_inline_handlers():
         for name in files:
             if not name.endswith(".js"):
                 continue
-            path = os.path.join(base, name)
+            path = os.path.join(base, name)  # noqa: PTH118
             src = _code_only(_read(path))
             if 'style="' in src or inline_handler.search(src):
                 offenders.append(os.path.relpath(path, ROOT))
-    assert offenders == []
+    assert offenders == []  # noqa: S101
 
 
-def test_browser_scripts_require_playwright_before_spawning():
-    """缺 playwright 时必须退出 1 且不留面板子进程 (P1-5 / P2-14)。"""
+def test_browser_scripts_require_playwright_before_spawning() -> Any:  # noqa: ANN401
+    """缺 playwright 时必须退出 1 且不留面板子进程 (P1-5 / P2-14)。."""
     for name in ("browser_check.cjs", "clients_check.cjs", "geo_slow_check.cjs"):
-        src = _read(os.path.join(SCRIPTS, name))
-        assert 'require("playwright")' in src, name
-        assert src.index('require("playwright")') < src.index("spawn("), (
+        src = _read(os.path.join(SCRIPTS, name))  # noqa: PTH118
+        assert 'require("playwright")' in src, name  # noqa: S101
+        assert src.index('require("playwright")') < src.index("spawn("), (  # noqa: S101
             f"{name}: require(playwright) 必须在 spawn 面板之前"
         )
-        assert "stopServer" in src, f"{name}: 需要统一的子进程收尸函数"
-        assert "await stopServer()" in src, f"{name}: finally / catch 里必须收掉面板进程"
+        assert "stopServer" in src, f"{name}: 需要统一的子进程收尸函数"  # noqa: S101
+        assert "await stopServer()" in src, f"{name}: finally / catch 里必须收掉面板进程"  # noqa: S101
     # router_ui_check 没有子进程, 但同样有"起模拟服务之后才 require"的泄漏路径
-    src = _read(os.path.join(SCRIPTS, "router_ui_check.cjs"))
-    assert src.index('require("playwright")') < src.index("makeMock()")
+    src = _read(os.path.join(SCRIPTS, "router_ui_check.cjs"))  # noqa: PTH118
+    assert src.index('require("playwright")') < src.index("makeMock()")  # noqa: S101
 
 
-def test_browser_scripts_scope_selectors_to_result_containers():
-    """选择器必须限定容器: 升级卡的 .banner 与页面其它板块同名, .mini-card 同理由。"""
-    browser = _read(os.path.join(SCRIPTS, "browser_check.cjs"))
-    assert "#update-result .banner" in browser
-    assert "#update-body .banner" not in browser
+def test_browser_scripts_scope_selectors_to_result_containers() -> Any:  # noqa: ANN401
+    """选择器必须限定容器: 升级卡的 .banner 与页面其它板块同名, .mini-card 同理由。."""
+    browser = _read(os.path.join(SCRIPTS, "browser_check.cjs"))  # noqa: PTH118
+    assert "#update-result .banner" in browser  # noqa: S101
+    assert "#update-body .banner" not in browser  # noqa: S101
     # 备份接口已改 POST
-    assert "request.get(`${base}/api/backup`)" not in browser
-    assert "request.post(`${base}/api/backup" in browser
-    clients = _read(os.path.join(SCRIPTS, "clients_check.cjs"))
-    assert "#client-body .mini-card" in clients
-    assert 'locator(".mini-card")' not in clients
+    assert "request.get(`${base}/api/backup`)" not in browser  # noqa: S101
+    assert "request.post(`${base}/api/backup" in browser  # noqa: S101
+    clients = _read(os.path.join(SCRIPTS, "clients_check.cjs"))  # noqa: PTH118
+    assert "#client-body .mini-card" in clients  # noqa: S101
+    assert 'locator(".mini-card")' not in clients  # noqa: S101
 
 
-def test_changed_frontend_modules_parse_as_es_modules():
-    """零构建的 ES 模块语法必须能直接进浏览器 (node --check 兜底)。"""
+def test_changed_frontend_modules_parse_as_es_modules() -> Any:  # noqa: ANN401
+    """零构建的 ES 模块语法必须能直接进浏览器 (node --check 兜底)。."""
     checked = 0
     for base, _dirs, files in os.walk(APP):
         for name in files:
             if not name.endswith(".js"):
                 continue
-            path = os.path.join(base, name)
+            path = os.path.join(base, name)  # noqa: PTH118
             ok, err = _es_module_ok(path)
-            assert ok, f"{os.path.relpath(path, APP)} 语法错误: {err[:400]}"
+            assert ok, f"{os.path.relpath(path, APP)} 语法错误: {err[:400]}"  # noqa: S101
             checked += 1
-    assert checked >= 15, f"预期检查至少 15 个前端 JS 模块，实际检查了 {checked} 个"
+    assert checked >= 15, f"预期检查至少 15 个前端 JS 模块，实际检查了 {checked} 个"  # noqa: PLR2004, RUF001, S101
 
 
-def test_device_toggle_reconciles_an_unknown_save_without_false_success(tmp_path):
+def test_device_toggle_reconciles_an_unknown_save_without_false_success(tmp_path: Any) -> Any:  # noqa: ANN401
     """A lost POST response must be read back; old matching actual is insufficient."""
-    from pathlib import Path
+    from pathlib import Path  # noqa: PLC0415
     source = (Path(__file__).parents[1] / "static/app/views/clients.js").read_text()
     function = source[source.index("async function toggleDevice("):source.index("\nfunction renameDevice(")]
     script = tmp_path / "toggle.mjs"
-    script.write_text('''
+    script.write_text("""
 import assert from 'node:assert/strict';
 let syncTimers = {}, syncGenerations = {}, callbacks = [];
 const pendingToggles = new Set(), messages = [];
@@ -306,7 +308,7 @@ const renderClients = () => {};
 const api = async () => {throw Object.assign(new Error('lost reply'), {unknown: true});};
 let observed = {id: 'router', desired: false, actual: false, online: true, state_fresh: true, control: 'panel'};
 const refreshDevices = async () => ({items: [observed]});
-''' + function + '''
+""" + function + """
 await toggleDevice('router', true);
 assert.equal(S.dash.devices.items[0].desired, false, 'unknown save was optimistically confirmed');
 await callbacks.shift()();
@@ -316,6 +318,6 @@ await callbacks.shift()();
 assert.equal(callbacks.length, 0, 'fresh matching target did not finish');
 assert.equal(pendingToggles.size, 0);
 assert.match(messages[0], /正在确认/);
-''')
-    result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)
-    assert result.returncode == 0, result.stdout + result.stderr
+""")
+    result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
+    assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101

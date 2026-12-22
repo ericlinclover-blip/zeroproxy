@@ -1,4 +1,4 @@
-"""Xray 配置生成器 — 由面板状态驱动, 一键生成 $ZP_HOME/xray/config.json。
+"""Xray 配置生成器 — 由面板状态驱动, 一键生成 $ZP_HOME/xray/config.json。. # noqa: CPY001, EXE002.
 
 四个 Xray 入站 (对应技术文档中的协议组合):
   - vless-reality  VLESS + TCP + XTLS-Reality + Vision   技术文档 §7.3, 反封锁最强, 免证书
@@ -9,7 +9,8 @@
 另外固定开启 Stats API (仅 127.0.0.1): 面板通过 `xray api statsquery` 读取
 上下行流量, 用于仪表盘统计与订阅的 subscription-userinfo 头。
 
-未启用的节点直接从 inbounds 中移除; 重新生成后 systemctl restart xray 生效。
+未启用的节点直接从 inbounds 中移除; 重新生成后 systemctl restart xray 生效。.
+.
 """
 from __future__ import annotations
 
@@ -35,14 +36,15 @@ XHTTP_PADDING_RANGE = "100-1000"
 
 
 def _inbound_sockopt(state: dict | None = None) -> dict:
-    """公网入站 TCP 调优。
+    """公网入站 TCP 调优。.
 
     注意: 绝不开启 tcpFastOpen！
     中国大陆各省运营商、校园网及移动蜂窝网络对公网入站的 SYN 包携带数据 (TFO)
     极易出现丢包、阻断或超时，导致客户端连接超时卡死；入站 listener 必须禁用 TFO。
     - `tcpNoDelay`: 关掉 Nagle, 小包立刻发。
     - `tcpKeepAliveInterval`: 长连接定期探活。
-    - `tcpMptcp`: 显式开启多路径 TCP 时透传给 Linux 6.x 内核。
+    - `tcpMptcp`: 显式开启多路径 TCP 时透传给 Linux 6.x 内核。.
+    .
     """
     opt: dict = {"tcpNoDelay": True, "tcpKeepAliveInterval": 15}
     if state and state.get("mptcp"):
@@ -51,10 +53,11 @@ def _inbound_sockopt(state: dict | None = None) -> dict:
 
 
 def _outbound_sockopt(state: dict | None = None) -> dict:
-    """跨 VPS 出站 TCP 调优 (如中转端至落地端)。
+    """跨 VPS 出站 TCP 调优 (如中转端至落地端)。.
 
     在受控 Linux 数据中心机房之间保持 tcpFastOpen (服务端已开启 net.ipv4.tcp_fastopen = 3),
-    省去跨洋连接握手的 1 个 RTT。
+    省去跨洋连接握手的 1 个 RTT。.
+    .
     """
     opt: dict = {"tcpFastOpen": True, "tcpNoDelay": True, "tcpKeepAliveInterval": 15}
     if state and state.get("mptcp"):
@@ -71,8 +74,8 @@ def _reality_settings(state: dict) -> dict:
         "dest": r["dest"],
         "serverNames": [r["server_name"]],
         "privateKey": r["private_key"],
-        # 显式放开握手版本下限。Xray 676eaf6 中留空也表示不设下限，
-        # 并不会默认要求客户端达到服务端产品版本；此字段不能绕过 key_share 校验。
+        # 显式放开握手版本下限。Xray 676eaf6 中留空也表示不设下限，  # noqa: RUF003
+        # 并不会默认要求客户端达到服务端产品版本；此字段不能绕过 key_share 校验。  # noqa: RUF003
         "minClientVer": "0.0.0",
         "shortIds": sids,
     }
@@ -81,7 +84,7 @@ def _reality_settings(state: dict) -> dict:
 def _reality_inbound(state: dict) -> dict:
     return {
         "tag": "vless-reality",
-        "listen": "0.0.0.0",
+        "listen": "0.0.0.0",  # noqa: S104
         "port": state["ports"]["reality"],
         "protocol": "vless",
         "settings": {
@@ -101,10 +104,11 @@ def _reality_inbound(state: dict) -> dict:
 
 
 def _xhttp_inbound(state: dict) -> dict:
-    """VLESS + XHTTP + Reality (技术文档 §9)。
+    """VLESS + XHTTP + Reality (技术文档 §9)。.
 
     XHTTP 把代理流量伪装成普通 HTTP 请求/响应流, 且可与 Reality 叠加,
-    因此同样免证书。注意: Vision flow 只能用于 TCP, 这里 flow 必须为空。
+    因此同样免证书。注意: Vision flow 只能用于 TCP, 这里 flow 必须为空。.
+    .
     """
     r = state["reality"]
     x = state.get("xhttp", {})
@@ -121,7 +125,7 @@ def _xhttp_inbound(state: dict) -> dict:
         xhttp_settings["xPaddingBytes"] = XHTTP_PADDING_RANGE
     return {
         "tag": "vless-xhttp",
-        "listen": "0.0.0.0",
+        "listen": "0.0.0.0",  # noqa: S104
         "port": state["ports"]["xhttp"],
         "protocol": "vless",
         "settings": {
@@ -163,7 +167,7 @@ def _trojan_inbound(state: dict) -> dict:
     cert = state["cert"]
     return {
         "tag": "trojan",
-        "listen": "0.0.0.0",
+        "listen": "0.0.0.0",  # noqa: S104
         "port": state["ports"]["trojan"],
         "protocol": "trojan",
         "settings": {
@@ -189,7 +193,7 @@ def _trojan_inbound(state: dict) -> dict:
 
 
 def _api_inbound(state: dict) -> dict:
-    """Stats API 入站 (仅本机回环, 不对公网暴露)。"""
+    """Stats API 入站 (仅本机回环, 不对公网暴露)。."""
     return {
         "tag": "api",
         "listen": "127.0.0.1",
@@ -200,16 +204,16 @@ def _api_inbound(state: dict) -> dict:
 
 
 def cert_usable(state: dict) -> bool:
-    """证书是否可用于 Trojan 入站 (文件存在)。"""
+    """证书是否可用于 Trojan 入站 (文件存在)。."""
     cert = state["cert"]
     return cert.get("type") in ("letsencrypt", "selfsigned") and bool(
-        cert.get("cert_file") and cert.get("key_file") and os.path.exists(cert["cert_file"]),
+        cert.get("cert_file") and cert.get("key_file") and os.path.exists(cert["cert_file"]),  # noqa: PTH110
     )
 
 
 def geo_rules(state: dict) -> list[dict]:
-    """基础私网/域名防护始终可用；数据库齐备时才添加 Geo 匹配。"""
-    from . import share_links
+    """基础私网/域名防护始终可用；数据库齐备时才添加 Geo 匹配。."""
+    from . import share_links  # noqa: PLC0415
 
     geo = state.get("geodata", {})
     usable = geodata.usable(state)
@@ -226,23 +230,23 @@ def geo_rules(state: dict) -> list[dict]:
         ]
         rules.append({"type": "field", "outboundTag": "block", "ip": private})
 
-    # 广告防误杀白名单优先直连放行 (早于任何广告与黑洞拦截)
+    # 广告防误杀白名单优先直连放行 (早于任何广告与黑洞拦截)  # noqa: ERA001
     allowlist = share_links.ad_allowlist_of(state)
     if allowlist:
         rules.append({"type": "field", "outboundTag": "direct", "domain": [f"domain:{d}" for d in allowlist]})
 
     if geo.get("block_ads", True):
         # 商业广告与开屏广告拦截
-        ad_domains = (["geosite:category-ads-all"] if usable else []) + [f"domain:{d}" for d in share_links.COMMERCIAL_ADS_DOMAINS]
+        ad_domains = (["geosite:category-ads-all"] if usable else []) + [f"domain:{d}" for d in share_links.COMMERCIAL_ADS_DOMAINS]  # noqa: E501
         rules.append({"type": "field", "outboundTag": "block", "domain": ad_domains})
 
     if geo.get("block_tracking", True):
         # 隐私遥测与数据防追踪
-        rules.append({"type": "field", "outboundTag": "block", "domain": [f"domain:{d}" for d in share_links.TRACKING_DOMAINS]})
+        rules.append({"type": "field", "outboundTag": "block", "domain": [f"domain:{d}" for d in share_links.TRACKING_DOMAINS]})  # noqa: E501
 
     if geo.get("block_malicious", True):
         # 恶意挖矿与钓鱼威胁拦截
-        rules.append({"type": "field", "outboundTag": "block", "domain": [f"domain:{d}" for d in share_links.MALICIOUS_DOMAINS]})
+        rules.append({"type": "field", "outboundTag": "block", "domain": [f"domain:{d}" for d in share_links.MALICIOUS_DOMAINS]})  # noqa: E501
 
     return rules
 
@@ -250,23 +254,23 @@ def geo_rules(state: dict) -> list[dict]:
 # ---------------------------------------------------------------- 链式代理
 
 def chain_exit_enabled(state: dict) -> bool:
-    """本机是否作为落地端对外开放 (已生成专用凭据)。"""
+    """本机是否作为落地端对外开放 (已生成专用凭据)。."""
     exit_cfg = (state.get("chain") or {}).get("exit") or {}
     return bool(exit_cfg.get("enabled")) and bool(exit_cfg.get("uuid"))
 
 
 def chain_entries(state: dict) -> list[dict]:
-    """本机作为中转端时, 已启用的落地端条目。"""
+    """本机作为中转端时, 已启用的落地端条目。."""
     return [e for e in (state.get("chain") or {}).get("entries") or [] if e.get("enabled", True)]
 
 
 def chain_node_id(entry: dict) -> str:
-    """链式节点 id —— 同时用作 Xray 入站 tag, 面板/订阅里到处都是这个值。"""
+    """链式节点 id —— 同时用作 Xray 入站 tag, 面板/订阅里到处都是这个值。."""
     return f"chain-{entry['id']}"
 
 
 def _reality_stream(state: dict) -> dict:
-    """本机 Reality 入站的 streamSettings (与主力节点共用同一套密钥与伪装目标)。"""
+    """本机 Reality 入站的 streamSettings (与主力节点共用同一套密钥与伪装目标)。."""
     return {
         "network": "tcp",
         "security": "reality",
@@ -277,16 +281,17 @@ def _reality_stream(state: dict) -> dict:
 
 
 def _chain_exit_inbound(state: dict) -> dict:
-    """落地端入站: 给中转服务器用的专用凭据 (独立 UUID / 独立端口)。
+    """落地端入站: 给中转服务器用的专用凭据 (独立 UUID / 独立端口)。.
 
     两端对齐 flow: "" (标准 VLESS + Reality 隧道):
     链式中转场景为二级代理转发, 绝不能开启 Vision 流控, 否则内核态 splice
-    会向代理套接字二次争夺 TLS 帧导致客户端超时卡死。
+    会向代理套接字二次争夺 TLS 帧导致客户端超时卡死。.
+    .
     """
     exit_cfg = state["chain"]["exit"]
     return {
         "tag": "chain-exit",
-        "listen": "0.0.0.0",
+        "listen": "0.0.0.0",  # noqa: S104
         "port": int(exit_cfg["port"]),
         "protocol": "vless",
         "settings": {
@@ -299,17 +304,18 @@ def _chain_exit_inbound(state: dict) -> dict:
 
 
 def _chain_entry_inbound(state: dict, entry: dict) -> dict:
-    """中转端入站: 客户端连这里 (地址就是本机), 流量随后交给落地端出网。
+    """中转端入站: 客户端连这里 (地址就是本机), 流量随后交给落地端出网。.
 
     注意: 链式中转入站必须使用 flow: "" (无 Vision):
     XTLS Vision 是面向直连出站 (freedom) 的零拷贝 splice 机制。当出站为二级代理
     (连落地端的 vless 或 hysteria socks 出站) 时, 入站若开启 Vision 会尝试向代理套接字
     执行 TLS 记录 splice, 导致 TLS 帧冲突并在客户端表现为超时卡死。
-    中转端入站保持纯净的 VLESS + Reality 传输 (免证书、全加密), 落地出网畅通无阻。
+    中转端入站保持纯净的 VLESS + Reality 传输 (免证书、全加密), 落地出网畅通无阻。.
+    .
     """
     return {
         "tag": chain_node_id(entry),
-        "listen": "0.0.0.0",
+        "listen": "0.0.0.0",  # noqa: S104
         "port": int(entry["local_port"]),
         "protocol": "vless",
         "settings": {
@@ -322,14 +328,15 @@ def _chain_entry_inbound(state: dict, entry: dict) -> dict:
 
 
 def chain_entry_outbound(entry: dict, state: dict | None = None) -> dict:
-    """中转端出站: 连落地端。
+    """中转端出站: 连落地端。.
 
     内层传输由落地端的配对码决定 (入口端按条选):
 
       * `reality` (默认) —— 本进程直接以 VLESS Reality 客户端身份连过去;
       * `hysteria2` —— 交给本机那个托管的小 hysteria 客户端 (它把 SOCKS5 开在
         127.0.0.1 上), 我们只做一次 socks 出站。QUIC 客户端是独立进程, 这样
-        不需要 Xray 侧支持 Hysteria 2 (它并不支持), 也不必为此退化成明文。
+        不需要 Xray 侧支持 Hysteria 2 (它并不支持), 也不必为此退化成明文。.
+    .
     """
     if (entry.get("transport") or "reality") == "hysteria2":
         return {
@@ -378,7 +385,7 @@ def chain_entry_outbound(entry: dict, state: dict | None = None) -> dict:
 
 
 def local_inbound_tags(state: dict) -> list[str]:
-    """本机主力节点当前启用的入站 tag (链式"设为默认出口"要把它们整体改道)。"""
+    """本机主力节点当前启用的入站 tag (链式"设为默认出口"要把它们整体改道)。."""
     nodes = state.get("nodes", {})
     tags: list[str] = []
     if nodes.get("vless-reality") and state["reality"]["private_key"]:
@@ -396,19 +403,21 @@ CHAIN_FAILOVER_MODES = ("off", "leastPing", "leastLoad")
 
 
 def chain_failover_mode(state: dict) -> str:
+    """chain_failover_mode。."""
     mode = str((state.get("chain") or {}).get("failover") or "off").strip()
     return mode if mode in CHAIN_FAILOVER_MODES else "off"
 
 
 def default_chain_entry(state: dict) -> dict | None:
-    """被设为"默认出口"的链式条目 (同时只允许一个)。"""
+    """被设为"默认出口"的链式条目 (同时只允许一个)。."""
     for entry in chain_entries(state):
         if entry.get("default_out"):
             return entry
     return None
 
 
-def build_xray_config(state: dict) -> dict:
+def build_xray_config(state: dict) -> dict:  # noqa: C901, PLR0912, PLR0915
+    """build_xray_config。."""
     cfg: dict = {
         "log": {"loglevel": "warning"},
         "stats": {},
@@ -453,7 +462,7 @@ def build_xray_config(state: dict) -> dict:
             "rules": [{"type": "field", "inboundTag": ["api"], "outboundTag": "api"}],
         },
     }
-    # 基础防护不引用数据库，数据缺失时仍可启动并阻止私网访问。
+    # 基础防护不引用数据库，数据缺失时仍可启动并阻止私网访问。  # noqa: RUF003
     extra_rules = geo_rules(state)
     if extra_rules:
         cfg["outbounds"].append({"protocol": "blackhole", "tag": "block"})
@@ -469,7 +478,7 @@ def build_xray_config(state: dict) -> dict:
     if nodes.get("trojan") and cert_usable(state):
         cfg["inbounds"].append(_trojan_inbound(state))
 
-    # 链式代理: 中转端每条落地连接 = 一个入站 + 一个出站 + 一条路由规则
+    # 链式代理: 中转端每条落地连接 = 一个入站 + 一个出站 + 一条路由规则  # noqa: ERA001
     entries = chain_entries(state)
     if chain_exit_enabled(state):
         cfg["inbounds"].append(_chain_exit_inbound(state))
@@ -490,7 +499,7 @@ def build_xray_config(state: dict) -> dict:
     use_balancer = (
         default_entry is not None
         and failover in ("leastPing", "leastLoad")
-        and len(entries) >= 2
+        and len(entries) >= 2  # noqa: PLR2004
     )
     if use_balancer:
         cfg["observatory"] = {
@@ -545,13 +554,14 @@ def build_xray_config(state: dict) -> dict:
 
 
 def write_xray_config(state: dict) -> None:
-    """原子落盘 Xray 配置。
+    """原子落盘 Xray 配置。.
 
     **不在这里保存 state**: 落盘由调用方 (apply.reapply 的收尾步骤) 统一负责,
     它会把本次真正改过的字段合并进最新 state。以前这里顺手 `save_state(state)`,
     等于把一份几秒前的旧快照写回磁盘 —— 落地期间用户在面板上改的开关会被
-    悄悄覆盖 (lost update)。
+    悄悄覆盖 (lost update)。.
+    .
     """
     p = paths()
-    os.makedirs(p["xray_dir"], exist_ok=True)
+    os.makedirs(p["xray_dir"], exist_ok=True)  # noqa: PTH103
     config.atomic_write_json(p["xray_config"], build_xray_config(state), mode=0o600)

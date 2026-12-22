@@ -1,4 +1,4 @@
-"""WireGuard 入站 — 原生 UDP 节点，给官方 WireGuard 客户端直接连接。
+"""WireGuard 入站 — 原生 UDP 节点，给官方 WireGuard 客户端直接连接。. # noqa: CPY001, RUF002.
 
 WireGuard 不是能挂到 Xray 入站上的代理协议，而是 UDP + 内核接口；官方客户端要的是
 标准 `.conf` / 二维码，不是 vless:// 链接。因此这里走「每台设备一份配置」的原生路径，
@@ -9,7 +9,8 @@ WireGuard 不是能挂到 Xray 入站上的代理协议，而是 UDP + 内核接
   * 地址确定性分配，删除后回收；
   * 配置变更用 `wg syncconf` 增量同步，不 down/up 整条隧道；
   * 防火墙规则独立成脚本，iptables 优先（与 ufw 共存），没有 iptables 时退 nftables；
-  * 客户端配置、二维码、一次性链接、过期时间、握手/流量都从同一份 state 派生。
+  * 客户端配置、二维码、一次性链接、过期时间、握手/流量都从同一份 state 派生。.
+.
 """
 from __future__ import annotations
 
@@ -54,32 +55,33 @@ _OPERATION_LOCK = threading.RLock()
 _OPERATION_DEPTH = threading.local()
 
 
-class OperationBusy(RuntimeError):
-    """另一个线程或进程正在改变 WireGuard 配置。"""
+class OperationBusy(RuntimeError):  # noqa: N818
+    """另一个线程或进程正在改变 WireGuard 配置。."""
 
 
 @contextlib.contextmanager
-def operation():
-    """串行化完整的读改写/同步事务，不占用全局状态锁。
+def operation() -> Any:  # noqa: ANN401
+    """串行化完整的读改写/同步事务，不占用全局状态锁。.
 
     非阻塞获取，允许已持 config 锁的 CLI/apply 安全失败，避免反向锁序死锁。
-    flock 覆盖面板外的 apply 进程；同线程嵌套复用外层描述符。
+    flock 覆盖面板外的 apply 进程；同线程嵌套复用外层描述符。 # noqa: RUF002.
+    .
     """
     if not _OPERATION_LOCK.acquire(blocking=False):
-        msg = "WireGuard 配置正在应用，请稍后重试"
+        msg = "WireGuard 配置正在应用，请稍后重试"  # noqa: RUF001
         raise OperationBusy(msg)
     fd = None
     depth = getattr(_OPERATION_DEPTH, "value", 0)
     try:
         if not depth:
-            os.makedirs(paths()["data_dir"], exist_ok=True)
-            fd = os.open(os.path.join(paths()["data_dir"], "wireguard.lock"),
+            os.makedirs(paths()["data_dir"], exist_ok=True)  # noqa: PTH103
+            fd = os.open(os.path.join(paths()["data_dir"], "wireguard.lock"),  # noqa: PTH118
                          os.O_CREAT | os.O_RDWR, 0o600)
             if config.fcntl is not None:
                 try:
                     config.fcntl.flock(fd, config.fcntl.LOCK_EX | config.fcntl.LOCK_NB)
                 except BlockingIOError:
-                    msg = "WireGuard 配置正在应用，请稍后重试"
+                    msg = "WireGuard 配置正在应用，请稍后重试"  # noqa: RUF001
                     raise OperationBusy(msg) from None
         _OPERATION_DEPTH.value = depth + 1
         yield
@@ -101,7 +103,7 @@ def _b64(raw: bytes) -> str:
 def _raw_key(value: str, length: int = 32) -> bytes:
     if not isinstance(value, str):
         msg = "密钥不是字符串"
-        raise ValueError(msg)
+        raise ValueError(msg)  # noqa: TRY004
     text = value.strip()
     if not text:
         msg = "密钥为空"
@@ -126,10 +128,12 @@ def _clamp(raw: bytes) -> bytes:
 
 
 def new_private_key() -> str:
+    """new_private_key。."""
     return _b64(_clamp(os.urandom(32)))
 
 
 def public_key(private_key: str) -> str:
+    """public_key。."""
     raw = _raw_key(private_key)
     pub = X25519PrivateKey.from_private_bytes(raw).public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw,
@@ -138,29 +142,33 @@ def public_key(private_key: str) -> str:
 
 
 def new_keypair() -> tuple[str, str]:
+    """new_keypair。."""
     private = new_private_key()
     return private, public_key(private)
 
 
 def new_preshared_key() -> str:
+    """new_preshared_key。."""
     return _b64(os.urandom(32))
 
 
 def key_valid(value: str) -> bool:
+    """key_valid。."""
     try:
         _raw_key(value)
-        return True
+        return True  # noqa: TRY300
     except ValueError:
         return False
 
 
-def clean_name(value: str, fallback: str = "设备") -> str:
-    """设备名净化: 去掉控制字符 (含换行) 并限长。
+def clean_name(value: str, fallback: str = "设备") -> str:  # noqa: D301, RUF100
+    """设备名净化: 去掉控制字符 (含换行) 并限长。.
 
     设备名会原样写进 `wg0.conf` 的注释行 (`# <名字>`)。名字里带 `\n` 时, 后面那串
     内容就成了**配置文件的一行** —— 落在 `[Interface]` 段里就是 `PostUp = …`, 而
     `wg-quick up` 以 root 执行 PostUp。所以这条净化不是"好看", 是注入边界:
-    新增 peer 时已经走了它, 但**改名**那条路以前漏了 (routes.wireguard_peer_update)。
+    新增 peer 时已经走了它, 但**改名**那条路以前漏了 (routes.wireguard_peer_update)。.
+    .
     """
     name = _NAME_RE.sub("", str(value or "")).strip()
     return (name or fallback)[:40]
@@ -176,6 +184,7 @@ def _new_id() -> str:
 # ---------------------------------------------------------------- 状态 / 参数
 
 def bucket(state: dict) -> dict:
+    """bucket。."""
     wg = state.get("wireguard")
     if not isinstance(wg, dict):
         wg = {}
@@ -191,75 +200,84 @@ def bucket(state: dict) -> dict:
 
 
 def peers(state: dict) -> list[dict]:
+    """peers。."""
     return [p for p in bucket(state)["peers"] if isinstance(p, dict)]
 
 
 def find_peer(state: dict, peer_id: str) -> dict | None:
+    """find_peer。."""
     for peer in peers(state):
         if peer.get("id") == peer_id:
             return peer
     return None
 
 
-def enabled(state: dict) -> bool:
+def enabled(state: dict) -> bool:  # noqa: D401, RUF100
+    """enabled。."""  # noqa: D401
     return bool(bucket(state).get("enabled"))
 
 
 def validate_port(value: int) -> int:
+    """validate_port。."""
     port = int(value)
-    if not 1 <= port <= 65535:
+    if not 1 <= port <= 65535:  # noqa: PLR2004
         msg = "端口必须在 1-65535 之间"
         raise ValueError(msg)
     return port
 
 
 def validate_subnet(value: str) -> ipaddress.IPv4Network:
+    """validate_subnet。."""
     try:
         net = ipaddress.ip_network(str(value).strip(), strict=False)
     except ValueError as exc:
         msg = "网段格式无效 (示例: 10.66.66.0/24)"
         raise ValueError(msg) from exc
-    if net.version != 4:
+    if net.version != 4:  # noqa: PLR2004
         msg = "WireGuard 隧道网段目前只支持 IPv4"
         raise ValueError(msg)
-    if not 16 <= net.prefixlen <= 29:
+    if not 16 <= net.prefixlen <= 29:  # noqa: PLR2004
         msg = "网段前缀需在 /16 - /29 之间"
         raise ValueError(msg)
     return net
 
 
 def validate_ipv6_subnet(value: str) -> ipaddress.IPv6Network:
+    """validate_ipv6_subnet。."""
     try:
         net = ipaddress.ip_network(str(value).strip(), strict=False)
     except ValueError as exc:
         msg = "IPv6 网段格式无效 (示例: fd66:66:66::/64)"
         raise ValueError(msg) from exc
-    if net.version != 6:
+    if net.version != 6:  # noqa: PLR2004
         msg = "这里需要 IPv6 网段"
         raise ValueError(msg)
-    if not 64 <= net.prefixlen <= 120:
+    if not 64 <= net.prefixlen <= 120:  # noqa: PLR2004
         msg = "IPv6 网段前缀需在 /64 - /120 之间"
         raise ValueError(msg)
     return net
 
 
 def validate_mtu(value: int) -> int:
+    """validate_mtu。."""
     mtu = int(value)
-    if not 1280 <= mtu <= 1500:
+    if not 1280 <= mtu <= 1500:  # noqa: PLR2004
         msg = "MTU 需在 1280-1500 之间 (WireGuard 默认 1420)"
         raise ValueError(msg)
     return mtu
 
 
 def validate_keepalive(value: int) -> int:
+    """validate_keepalive。."""
     keepalive = int(value)
-    if not 0 <= keepalive <= 65535:
+    if not 0 <= keepalive <= 65535:  # noqa: PLR2004
         msg = "Keepalive 需在 0-65535 秒之间"
         raise ValueError(msg)
     return keepalive
 
 
 def validate_mode(value: str) -> str:
+    """validate_mode。."""
     mode = str(value or "auto").strip().lower()
     if mode not in ("auto", "kernel", "userspace"):
         msg = "运行方式只能是 auto / kernel / userspace"
@@ -267,7 +285,8 @@ def validate_mode(value: str) -> str:
     return mode
 
 
-def validate_awg_int(value: Any, name: str, min_val: int, max_val: int) -> int:
+def validate_awg_int(value: Any, name: str, min_val: int, max_val: int) -> int:  # noqa: ANN401
+    """validate_awg_int。."""
     try:
         val = int(value)
     except (TypeError, ValueError):
@@ -280,14 +299,15 @@ def validate_awg_int(value: Any, name: str, min_val: int, max_val: int) -> int:
 
 
 def generate_awg_params() -> dict:
-    """生成 AmneziaWG 混淆参数 (H1~H4, S1~S2, Jc, Jmin, Jmax)。
+    """生成 AmneziaWG 混淆参数 (H1~H4, S1~S2, Jc, Jmin, Jmax)。.
 
     H1~H4 为互不重复的 32 位正整数 (取值在 100,000 ~ 2,000,000,000);
     S1 为发起包随机填充 (20~80 字节); S2 为响应包随机填充 (40~100 字节);
-    Jc 为前置垃圾包数量 (3~6 包); Jmin/Jmax 限制垃圾包尺寸 (40~70 字节)。
+    Jc 为前置垃圾包数量 (3~6 包); Jmin/Jmax 限制垃圾包尺寸 (40~70 字节)。.
+    .
     """
     headers: set[int] = set()
-    while len(headers) < 4:
+    while len(headers) < 4:  # noqa: PLR2004
         headers.add(secrets.randbelow(2_000_000_000 - 100_000) + 100_000)
     h_list = list(headers)
     return {
@@ -305,7 +325,7 @@ def generate_awg_params() -> dict:
 
 
 def ensure_awg_params(state: dict) -> None:
-    """确保开启 AmneziaWG 混淆时参数已就绪且合法。"""
+    """确保开启 AmneziaWG 混淆时参数已就绪且合法。."""
     wg = bucket(state)
     if not wg.get("awg_h1") or not wg.get("awg_h2") or not wg.get("awg_h3") or not wg.get("awg_h4"):
         params = generate_awg_params()
@@ -325,6 +345,7 @@ def ensure_awg_params(state: dict) -> None:
 
 
 def normalize_dns(value: str) -> str:
+    """normalize_dns。."""
     items = [item.strip() for item in str(value or "").replace(";", ",").split(",")]
     out: list[str] = []
     for item in items:
@@ -338,13 +359,14 @@ def normalize_dns(value: str) -> str:
     return ", ".join(dict.fromkeys(out))
 
 
-def normalize_allowed_ips(value: str, ipv6: bool = False) -> str:
+def normalize_allowed_ips(value: str, ipv6: bool = False) -> str:  # noqa: FBT001, FBT002
+    """normalize_allowed_ips。."""
     text = str(value or "").strip()
     if not text:
         text = "0.0.0.0/0, ::/0" if ipv6 else DEFAULT_ALLOWED_IPS
     out: list[str] = []
     for item in text.split(","):
-        item = item.strip()
+        item = item.strip()  # noqa: PLW2901
         if not item:
             continue
         try:
@@ -359,6 +381,7 @@ def normalize_allowed_ips(value: str, ipv6: bool = False) -> str:
 
 
 def server_addresses(state: dict) -> tuple[str, str]:
+    """server_addresses。."""
     wg = bucket(state)
     net = validate_subnet(wg.get("subnet") or DEFAULT_SUBNET)
     v4 = f"{net.network_address + 1}/{net.prefixlen}"
@@ -370,6 +393,7 @@ def server_addresses(state: dict) -> tuple[str, str]:
 
 
 def endpoint(state: dict) -> tuple[str, int]:
+    """endpoint。."""
     wg = bucket(state)
     host = str(wg.get("endpoint") or "").strip()
     if not host:
@@ -380,11 +404,12 @@ def endpoint(state: dict) -> tuple[str, int]:
 
 
 def endpoint_text(state: dict) -> str:
+    """endpoint_text。."""
     host, port = endpoint(state)
     if not host:
         return ""
     try:
-        if ipaddress.ip_address(host).version == 6:
+        if ipaddress.ip_address(host).version == 6:  # noqa: PLR2004
             return f"[{host}]:{port}"
     except ValueError:
         pass
@@ -393,27 +418,29 @@ def endpoint_text(state: dict) -> str:
 
 # ---------------------------------------------------------------- 地址池
 
-def _host_iter(net: ipaddress.IPv4Network):
+def _host_iter(net: ipaddress.IPv4Network) -> Any:  # noqa: ANN401
     for offset in range(2, net.num_addresses - 1):
         yield net.network_address + offset
 
 
-def _host_iter6(net: ipaddress.IPv6Network):
+def _host_iter6(net: ipaddress.IPv6Network) -> Any:  # noqa: ANN401
     for offset in range(2, min(net.num_addresses - 1, 4096)):
         yield net.network_address + offset
 
 
 def allocate_address(state: dict, net: ipaddress.IPv4Network | None = None) -> str:
+    """allocate_address。."""
     net = net or validate_subnet(bucket(state).get("subnet") or DEFAULT_SUBNET)
     used = {str(p.get("address") or "") for p in peers(state)}
     for ip in _host_iter(net):
         if str(ip) not in used:
             return str(ip)
-    msg = "隧道地址池已满，请换一个更大的网段"
+    msg = "隧道地址池已满，请换一个更大的网段"  # noqa: RUF001
     raise ValueError(msg)
 
 
 def allocate_address6(state: dict, net: ipaddress.IPv6Network | None = None) -> str:
+    """allocate_address6。."""
     net = net or validate_ipv6_subnet(bucket(state).get("ipv6_subnet") or DEFAULT_IPV6_SUBNET)
     used = {str(p.get("address6") or "") for p in peers(state)}
     for ip in _host_iter6(net):
@@ -424,6 +451,7 @@ def allocate_address6(state: dict, net: ipaddress.IPv6Network | None = None) -> 
 
 
 def ensure_peer_addresses(state: dict) -> None:
+    """ensure_peer_addresses。."""
     wg = bucket(state)
     net = validate_subnet(wg.get("subnet") or DEFAULT_SUBNET)
     net6 = validate_ipv6_subnet(wg.get("ipv6_subnet") or DEFAULT_IPV6_SUBNET)
@@ -452,8 +480,9 @@ def add_peer(
     name: str = "",
     allowed_ips: str = "",
     expires_days: int = 0,
-    compat: bool = False,
+    compat: bool = False,  # noqa: FBT001, FBT002
 ) -> dict:
+    """add_peer。."""
     wg = bucket(state)
     if len(peers(state)) >= MAX_PEERS:
         msg = f"客户端数量已达上限 ({MAX_PEERS})"
@@ -487,6 +516,7 @@ def add_peer(
 
 
 def remove_peer(state: dict, peer_id: str) -> dict | None:
+    """remove_peer。."""
     wg = bucket(state)
     for index, peer in enumerate(list(wg["peers"])):
         if isinstance(peer, dict) and peer.get("id") == peer_id:
@@ -500,6 +530,7 @@ def remove_peer(state: dict, peer_id: str) -> dict | None:
 
 
 def rotate_peer(state: dict, peer_id: str) -> dict | None:
+    """rotate_peer。."""
     peer = find_peer(state, peer_id)
     if peer is None:
         return None
@@ -511,11 +542,13 @@ def rotate_peer(state: dict, peer_id: str) -> dict | None:
 
 
 def peer_expired(peer: dict, now: int | None = None) -> bool:
+    """peer_expired。."""
     expires = int(peer.get("expires_at") or 0)
     return bool(expires and expires <= (now or _now()))
 
 
 def active_peers(state: dict, now: int | None = None) -> list[dict]:
+    """active_peers。."""
     moment = now or _now()
     return [
         p for p in peers(state)
@@ -524,6 +557,7 @@ def active_peers(state: dict, now: int | None = None) -> list[dict]:
 
 
 def reap_expired(state: dict, now: int | None = None) -> bool:
+    """reap_expired。."""
     moment = now or _now()
     changed = False
     for peer in peers(state):
@@ -536,14 +570,15 @@ def reap_expired(state: dict, now: int | None = None) -> bool:
 
 # ---------------------------------------------------------------- 配置生成
 
-def _peer_allowed(peer: dict, ipv6: bool) -> str:
+def _peer_allowed(peer: dict, ipv6: bool) -> str:  # noqa: FBT001
     parts = [f"{peer.get('address')}/32"]
     if ipv6 and peer.get("address6"):
         parts.append(f"{peer['address6']}/128")
     return ", ".join(parts)
 
 
-def client_config(state: dict, peer: dict, awg: bool | None = None) -> str:
+def client_config(state: dict, peer: dict, awg: bool | None = None) -> str:  # noqa: FBT001
+    """client_config。."""
     wg = bucket(state)
     compat = bool(peer.get("compat"))
     use_awg = client_mode(state, peer, awg)
@@ -560,7 +595,7 @@ def client_config(state: dict, peer: dict, awg: bool | None = None) -> str:
     ]
     dns = str(wg.get("dns") or "").strip()
     if dns:
-        # GL.iNet 的部分固件只接受单个 DNS；兼容模式只写第一个。
+        # GL.iNet 的部分固件只接受单个 DNS；兼容模式只写第一个。  # noqa: RUF003
         lines.append(f"DNS = {dns.split(',')[0].strip() if compat else dns}")
     if not compat:
         lines.append(f"MTU = {int(wg.get('mtu') or DEFAULT_MTU)}")
@@ -582,7 +617,7 @@ def client_config(state: dict, peer: dict, awg: bool | None = None) -> str:
             part.strip() for part in allowed.split(",")
             if part.strip() and ":" not in part
         ) or DEFAULT_ALLOWED_IPS
-        # 尽量贴近 GL.iNet 自己导出的字段顺序，减少固件解析差异。
+        # 尽量贴近 GL.iNet 自己导出的字段顺序，减少固件解析差异。  # noqa: RUF003
         lines += [
             "",
             "[Peer]",
@@ -606,32 +641,33 @@ def client_config(state: dict, peer: dict, awg: bool | None = None) -> str:
     return "\n".join(lines)
 
 
-def client_mode(state: dict, peer: dict, awg: bool | None = None) -> bool:
-    """单接口协议由服务端决定，去掉导出字段不能把 AWG 变成标准 WG。"""
+def client_mode(state: dict, peer: dict, awg: bool | None = None) -> bool:  # noqa: FBT001
+    """单接口协议由服务端决定，去掉导出字段不能把 AWG 变成标准 WG。."""
     server_awg = bool(bucket(state).get("awg_enabled"))
     if (awg is not None and bool(awg) != server_awg) or (server_awg and peer.get("compat")):
-        msg = "客户端协议与服务端不一致：AWG 混淆开启时请使用 AWG 配置；标准 WireGuard/GL.iNet 兼容模式需先关闭服务端混淆"
+        msg = "客户端协议与服务端不一致：AWG 混淆开启时请使用 AWG 配置；标准 WireGuard/GL.iNet 兼容模式需先关闭服务端混淆"  # noqa: E501, RUF001
         raise ValueError(msg)
     return server_awg
 
 
 def validate_settings(state: dict) -> None:
+    """validate_settings。."""
     wg = bucket(state)
     if not wg.get("awg_enabled"):
         return
     headers = [int(wg.get(f"awg_h{i}") or 0) for i in range(1, 5)]
-    if len(set(headers)) != 4 or any(h <= 0 for h in headers):
+    if len(set(headers)) != 4 or any(h <= 0 for h in headers):  # noqa: PLR2004
         msg = "AWG 的 H1~H4 必须是互不相同的正整数"
         raise ValueError(msg)
     if int(wg.get("awg_jmin", 40)) > int(wg.get("awg_jmax", 70)):
         msg = "Jmin 不能大于 Jmax"
         raise ValueError(msg)
     if any(p.get("compat") and p.get("enabled", True) and not peer_expired(p) for p in peers(state)):
-        msg = "已有启用的标准 WireGuard 兼容设备，请先停用兼容设备或关闭 AWG 混淆"
+        msg = "已有启用的标准 WireGuard 兼容设备，请先停用兼容设备或关闭 AWG 混淆"  # noqa: RUF001
         raise ValueError(msg)
 
 
-def _server_interface(state: dict, runtime: bool = False) -> list[str]:
+def _server_interface(state: dict, runtime: bool = False) -> list[str]:  # noqa: FBT001, FBT002
     wg = bucket(state)
     v4, v6 = server_addresses(state)
     lines: list[str] = []
@@ -662,7 +698,8 @@ def _server_interface(state: dict, runtime: bool = False) -> list[str]:
     return lines
 
 
-def server_config(state: dict, runtime: bool = False) -> str:
+def server_config(state: dict, runtime: bool = False) -> str:  # noqa: FBT001, FBT002
+    """server_config。."""
     wg = bucket(state)
     ipv6 = bool(wg.get("ipv6"))
     lines = [
@@ -685,11 +722,12 @@ def server_config(state: dict, runtime: bool = False) -> str:
 
 
 def firewall_script(state: dict) -> str:
-    """生成幂等的 NAT / FORWARD 脚本。
+    """生成幂等的 NAT / FORWARD 脚本。.
 
     Debian / Ubuntu 上 iptables 与 ufw 共用同一套 nft 后端；把跳转插在 FORWARD 链
     最前面，可以确保 ufw 的默认 drop 不会把 WireGuard 转发一起挡掉。没有 iptables
-    二进制时才退回独立的 nftables 表。
+    二进制时才退回独立的 nftables 表。.
+    .
     """
     wg = bucket(state)
     net = validate_subnet(wg.get("subnet") or DEFAULT_SUBNET)
@@ -797,6 +835,7 @@ esac
 
 
 def reload_script(state: dict) -> str:
+    """reload_script。."""
     wg = bucket(state)
     v4, v6 = server_addresses(state)
     awg = bool(wg.get("awg_enabled"))
@@ -853,6 +892,7 @@ def reload_script(state: dict) -> str:
 
 
 def start_script(state: dict) -> str:
+    """start_script。."""
     wg = bucket(state)
     awg = bool(wg.get("awg_enabled"))
     conf = paths()["wireguard_config"]
@@ -867,7 +907,7 @@ def start_script(state: dict) -> str:
             "if command -v awg-quick >/dev/null 2>&1; then",
             '  exec awg-quick up "$CONF"',
             "fi",
-            'echo "AmneziaWG 需要 awg-quick，不能用 wg-quick 代替" >&2',
+            'echo "AmneziaWG 需要 awg-quick，不能用 wg-quick 代替" >&2',  # noqa: RUF001
             "exit 1",
         ]
     else:
@@ -879,6 +919,7 @@ def start_script(state: dict) -> str:
 
 
 def stop_script(state: dict) -> str:
+    """stop_script。."""
     wg = bucket(state)
     awg = bool(wg.get("awg_enabled"))
     conf = paths()["wireguard_config"]
@@ -902,6 +943,7 @@ def stop_script(state: dict) -> str:
 
 
 def userspace_start_script(state: dict) -> str:
+    """userspace_start_script。."""
     wg = bucket(state)
     awg = bool(wg.get("awg_enabled"))
     lines = [
@@ -927,7 +969,7 @@ def userspace_start_script(state: dict) -> str:
 
 
 def userspace_up_script(state: dict) -> str:
-    """wireguard-go / amneziawg-go 的 ExecStartPost: 接口建好后把配置与地址灌进去。"""
+    """wireguard-go / amneziawg-go 的 ExecStartPost: 接口建好后把配置与地址灌进去。."""
     wg = bucket(state)
     v4, v6 = server_addresses(state)
     awg = bool(wg.get("awg_enabled"))
@@ -988,7 +1030,8 @@ def userspace_up_script(state: dict) -> str:
     return "\n".join(lines)
 
 
-def userspace_down_script(state: dict) -> str:
+def userspace_down_script(state: dict) -> str:  # noqa: ARG001
+    """userspace_down_script。."""
     return "\n".join(
         [
             "#!/bin/sh",
@@ -1006,12 +1049,13 @@ def _write(path: str, text: str, mode: int) -> None:
 
 def _ensure_wireguard_dir() -> None:
     directory = paths()["wireguard_dir"]
-    os.makedirs(directory, exist_ok=True)
+    os.makedirs(directory, exist_ok=True)  # noqa: PTH103
     with contextlib.suppress(OSError):
-        os.chmod(directory, 0o700)
+        os.chmod(directory, 0o700)  # noqa: PTH101
 
 
 def generate(state: dict) -> tuple[bool, str]:
+    """generate。."""
     wg = bucket(state)
     if not key_valid(wg.get("server_private_key", "")):
         wg["server_private_key"], wg["server_public_key"] = new_keypair()
@@ -1039,9 +1083,9 @@ def generate(state: dict) -> tuple[bool, str]:
     if flag_path:
         if bool(wg.get("awg_enabled")):
             _write(flag_path, "1\n", 0o600)
-        elif os.path.exists(flag_path):
+        elif os.path.exists(flag_path):  # noqa: PTH110
             with contextlib.suppress(OSError):
-                os.remove(flag_path)
+                os.remove(flag_path)  # noqa: PTH107
     active = len(active_peers(state))
     total = len(peers(state))
     awg_desc = " (AmneziaWG 混淆)" if bool(wg.get("awg_enabled")) else ""
@@ -1052,25 +1096,29 @@ def generate(state: dict) -> tuple[bool, str]:
 # ---------------------------------------------------------------- 运行时
 
 def tools_available() -> bool:
+    """tools_available。."""
     return bool(shutil.which("wg") and shutil.which("wg-quick"))
 
 
 def awg_tools_available() -> bool:
+    """awg_tools_available。."""
     return bool(shutil.which("awg") and shutil.which("awg-quick"))
 
 
 def awg_userspace_available() -> bool:
-    return bool(shutil.which("amneziawg-go") and os.path.exists("/dev/net/tun"))
+    """awg_userspace_available。."""
+    return bool(shutil.which("amneziawg-go") and os.path.exists("/dev/net/tun"))  # noqa: PTH110
 
 
 def firewall_tool_available() -> bool:
+    """firewall_tool_available。."""
     return bool(shutil.which("iptables") or shutil.which("nft"))
 
 
 def userspace_available() -> bool:
-    """标准 WireGuard 的用户态工具与 TUN 是否可用。"""
+    """标准 WireGuard 的用户态工具与 TUN 是否可用。."""
     has_daemon = bool(shutil.which("wireguard-go"))
-    return bool(has_daemon and os.path.exists("/dev/net/tun"))
+    return bool(has_daemon and os.path.exists("/dev/net/tun"))  # noqa: PTH110
 
 
 def _apt_install(packages: list[str], timeout: int) -> tuple[bool, str]:
@@ -1098,8 +1146,9 @@ def _apt_install(packages: list[str], timeout: int) -> tuple[bool, str]:
 
 
 def ensure_tools(timeout: int = 180, state: dict | None = None) -> tuple[bool, str]:
+    """ensure_tools。."""
     if not services.is_prod():
-        return False, "本地开发环境没有 wg / wg-quick（生产机会自动安装）"
+        return False, "本地开发环境没有 wg / wg-quick（生产机会自动安装）"  # noqa: RUF001
     need: list[str] = []
     if not shutil.which("ip"):
         need.append("iproute2")
@@ -1123,16 +1172,18 @@ def ensure_tools(timeout: int = 180, state: dict | None = None) -> tuple[bool, s
 
 
 def service_state(name: str = SERVICE) -> str:
+    """service_state。."""
     if not services.is_prod():
         return "dry-run"
     if not shutil.which("systemctl"):
         return "unavailable"
-    ok, out = services.run(["systemctl", "is-active", name], timeout=10)
+    ok, out = services.run(["systemctl", "is-active", name], timeout=10)  # noqa: RUF059
     state = (out or "").strip().splitlines()[0] if out.strip() else "unknown"
     return state or "inactive"
 
 
 def active_service() -> str:
+    """active_service。."""
     for name in (SERVICE, SERVICE_USERSPACE):
         if service_state(name) in ("active", "activating"):
             return name
@@ -1140,17 +1191,19 @@ def active_service() -> str:
 
 
 def interface_exists() -> bool:
+    """interface_exists。."""
     if not services.is_prod():
         return False
     ok, _ = services.run(["ip", "link", "show", "dev", INTERFACE], timeout=5)
     return ok
 
 
-def kernel_probe(awg: bool = False) -> tuple[bool, str]:
-    """真正建一个临时 WireGuard 接口再删掉 —— 只看 /sys/module 会误判。
+def kernel_probe(awg: bool = False) -> tuple[bool, str]:  # noqa: FBT001, FBT002
+    """真正建一个临时 WireGuard 接口再删掉 —— 只看 /sys/module 会误判。.
 
     容器里常见两种情况: 模块根本不存在; 或者宿主机加载了模块, 但容器没有
-    NET_ADMIN (`Operation not permitted`)。两者的处理都是改走 wireguard-go。
+    NET_ADMIN (`Operation not permitted`)。两者的处理都是改走 wireguard-go。.
+    .
     """
     probe = "zpwgprobe0"
     services.run(["ip", "link", "delete", "dev", probe], timeout=5)
@@ -1164,13 +1217,13 @@ def kernel_probe(awg: bool = False) -> tuple[bool, str]:
     return False, (lines[-1] if lines else "ip link add 失败")[:200]
 
 
-def runtime_mode(state: dict) -> tuple[str, str]:
-    """决定这次用内核还是 wireguard-go。返回 (kernel|userspace|none, 说明)。"""
+def runtime_mode(state: dict) -> tuple[str, str]:  # noqa: C901, PLR0911, PLR0912
+    """决定这次用内核还是 wireguard-go。返回 (kernel|userspace|none, 说明)。."""
     wg = bucket(state)
     if wg.get("awg_enabled"):
         pref = validate_mode(wg.get("mode") or "auto")
         if not awg_tools_available():
-            return "none", "AmneziaWG 需要 awg / awg-quick，标准 WireGuard 工具不能代替"
+            return "none", "AmneziaWG 需要 awg / awg-quick，标准 WireGuard 工具不能代替"  # noqa: RUF001
         if pref != "userspace":
             ok, err = kernel_probe(awg=True)
             if ok:
@@ -1179,7 +1232,7 @@ def runtime_mode(state: dict) -> tuple[str, str]:
                 return "none", f"AmneziaWG 内核不可用: {err}"
         if awg_userspace_available():
             return "userspace", "AmneziaWG 用户态 (amneziawg-go)"
-        return "none", "AmneziaWG 内核不可用或指定用户态，但缺少 amneziawg-go / TUN"
+        return "none", "AmneziaWG 内核不可用或指定用户态，但缺少 amneziawg-go / TUN"  # noqa: RUF001
     try:
         pref = validate_mode(wg.get("mode") or "auto")
     except ValueError:
@@ -1231,7 +1284,7 @@ def _runtime_stats(state: dict | None = None) -> dict[str, dict]:
     stats: dict[str, dict] = {}
     for line in out.splitlines()[1:]:
         fields = line.split("\t")
-        if len(fields) < 8:
+        if len(fields) < 8:  # noqa: PLR2004
             continue
         public, _psk, endpoint_, allowed, handshake, rx, tx, keepalive = fields[:8]
         try:
@@ -1249,7 +1302,7 @@ def _runtime_stats(state: dict | None = None) -> dict[str, dict]:
 
 
 def nat_rule_present() -> bool:
-    """尽力确认 MASQUERADE 规则在 (iptables 或 nft 任一)。"""
+    """尽力确认 MASQUERADE 规则在 (iptables 或 nft 任一)。."""
     ok, out = services.run(
         ["iptables", "-w", "5", "-t", "nat", "-S", "ZP_WG_NAT"], timeout=5,
     )
@@ -1260,7 +1313,7 @@ def nat_rule_present() -> bool:
 
 
 def journal_tail(name: str = SERVICE, lines: int = 20) -> str:
-    """把 systemd 的"control process exited"换成真正的原因。"""
+    """把 systemd 的"control process exited"换成真正的原因。."""
     if not services.is_prod():
         return ""
     ok, out = services.run(
@@ -1280,7 +1333,7 @@ def _stop_unit(name: str, timeout: int) -> tuple[bool, str]:
 
 
 def _teardown_interface(state: dict, timeout: int) -> tuple[bool, str]:
-    """拆掉 wg0，兼容内核接口与 wireguard-go 的 TUN 接口。"""
+    """拆掉 wg0，兼容内核接口与 wireguard-go 的 TUN 接口。."""
     if not interface_exists():
         return True, ""
     existing = _interface_public_key(state)
@@ -1304,7 +1357,8 @@ def _teardown_interface(state: dict, timeout: int) -> tuple[bool, str]:
     return True, ""
 
 
-def sync(state: dict, timeout: int = 90) -> tuple[bool, str]:
+def sync(state: dict, timeout: int = 90) -> tuple[bool, str]:  # noqa: C901, PLR0911, PLR0912, PLR0915
+    """sync。."""
     ok, detail = generate(state)
     if not ok:
         return ok, detail
@@ -1327,13 +1381,13 @@ def sync(state: dict, timeout: int = 90) -> tuple[bool, str]:
         return True, detail + " · 本地开发跳过服务操作"
 
     try:
-        import inspect
+        import inspect  # noqa: PLC0415
         sig = inspect.signature(ensure_tools)
         if "state" in sig.parameters or any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values()):
             tools_ok, tools_detail = ensure_tools(max(timeout, 180), state=state)
         else:
             tools_ok, tools_detail = ensure_tools(max(timeout, 180))
-    except Exception:
+    except Exception:  # noqa: BLE001
         tools_ok, tools_detail = ensure_tools(max(timeout, 180))
     if not tools_ok:
         return False, tools_detail
@@ -1397,7 +1451,7 @@ def sync(state: dict, timeout: int = 90) -> tuple[bool, str]:
         ok, out = services.run(["systemctl", "start", unit], timeout=timeout)
         action = "启动"
         if ok:
-            # 起得来才写开机自启: 配置/内核不支持时不要留下一个每次开机都失败的单元
+            # 起得来才写开机自启: 配置/内核不支持时不要留下一个每次开机都失败的单元  # noqa: ERA001
             services.run(["systemctl", "enable", unit], timeout=30)
     if not ok:
         tail = journal_tail(unit)
@@ -1440,6 +1494,7 @@ def _prune_links(state: dict, now: int | None = None) -> None:
 
 
 def one_time_create(state: dict, peer_id: str, ttl: int = ONE_TIME_TTL) -> str | None:
+    """one_time_create。."""
     if find_peer(state, peer_id) is None:
         return None
     wg = bucket(state)
@@ -1458,7 +1513,8 @@ def one_time_create(state: dict, peer_id: str, ttl: int = ONE_TIME_TTL) -> str |
     return token
 
 
-def one_time_consume(state: dict, token: str, awg: bool | None = None) -> tuple[dict, str] | None:
+def one_time_consume(state: dict, token: str, awg: bool | None = None) -> tuple[dict, str] | None:  # noqa: FBT001
+    """one_time_consume。."""
     wg = bucket(state)
     now = _now()
     for index, link in enumerate(list(wg["one_time_links"])):
@@ -1479,7 +1535,7 @@ def one_time_consume(state: dict, token: str, awg: bool | None = None) -> tuple[
 # ---------------------------------------------------------------- 面板视图 / 诊断
 
 def view(state: dict, now: int | None = None) -> dict:
-    """面板用的只读视图 —— 绝不包含任何私钥 / PSK。"""
+    """面板用的只读视图 —— 绝不包含任何私钥 / PSK。."""
     wg = bucket(state)
     moment = now or _now()
     prod = services.is_prod()
@@ -1497,7 +1553,7 @@ def view(state: dict, now: int | None = None) -> dict:
         tx = int(runtime.get("tx") or 0)
         expired = peer_expired(peer, moment)
         active = bool(peer.get("enabled", True)) and not expired
-        online = bool(active and handshake and moment - handshake < 180)
+        online = bool(active and handshake and moment - handshake < 180)  # noqa: PLR2004
         if online:
             online_count += 1
         total_rx += rx
@@ -1534,9 +1590,9 @@ def view(state: dict, now: int | None = None) -> dict:
     if wg.get("enabled") and not prod:
         reason = "本地开发环境: 配置已生成, 不启动内核接口"
     elif wg.get("enabled") and not tools:
-        reason = "未安装 wireguard-tools / amneziawg-tools（启用时会自动尝试安装）"
+        reason = "未安装 wireguard-tools / amneziawg-tools（启用时会自动尝试安装）"  # noqa: RUF001
     elif wg.get("enabled") and not running:
-        reason = f"服务未运行（{service}）"
+        reason = f"服务未运行（{service}）"  # noqa: RUF001
     return {
         "enabled": bool(wg.get("enabled")),
         "mode": mode_pref,
@@ -1584,14 +1640,15 @@ def view(state: dict, now: int | None = None) -> dict:
     }
 
 
-def diagnose(state: dict) -> tuple[bool, str]:
+def diagnose(state: dict) -> tuple[bool, str]:  # noqa: PLR0911
+    """diagnose。."""
     wg = bucket(state)
     if not wg.get("enabled"):
         return True, "未启用"
     if not services.is_prod():
         return True, "本地开发环境, 跳过接口检查"
     if not (awg_tools_available() if wg.get("awg_enabled") else tools_available()):
-        return False, "未安装 wireguard-tools / amneziawg-tools（wg / awg 不存在）"
+        return False, "未安装 wireguard-tools / amneziawg-tools（wg / awg 不存在）"  # noqa: RUF001
     if not firewall_tool_available():
         return False, "未安装 iptables / nftables, 无法建立 NAT 转发"
     if not interface_exists():

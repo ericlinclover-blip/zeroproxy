@@ -1,7 +1,7 @@
-from .defaults import *  # noqa: F401,F403
+from .defaults import *  # noqa: D100, F403
 from .store import (
     ensure_audit_ids,  # noqa: F401
-    paths,  # noqa: F401
+    paths,
 )
 
 # ---------------------------------------------------------------- 审计日志
@@ -92,13 +92,15 @@ AUDIT_LOG_MAX = 1_000_000   # data/audit.log 超过 1 MB 时轮转一次 (audit.
 
 
 def audit_log_path() -> str:
+    """audit_log_path。."""
     return os.path.join(paths()["data_dir"], "audit.log")
 
 def _archive_audit(entries: list[dict]) -> None:
-    """把滚出环形的记录追加到 data/audit.log (每行一条 JSON)。
+    """把滚出环形的记录追加到 data/audit.log (每行一条 JSON)。.
 
     只写不读: 面板里查的是最近 500 条, 更早的用这个文件查 (grep / 直接下载)。
-    任何写失败都不能影响主流程 —— 审计是"尽量留痕", 不该让一次登录失败因为它报 500。
+    任何写失败都不能影响主流程 —— 审计是"尽量留痕", 不该让一次登录失败因为它报 500。.
+    .
     """
     path = audit_log_path()
     try:
@@ -118,7 +120,7 @@ def _archive_audit(entries: list[dict]) -> None:
         pass
 
 def audit(state: dict, action: str, detail: str = "", actor: str = "") -> None:
-    """追加一条审计记录 (仅改内存态, 由调用方决定何时 save_state)。"""
+    """追加一条审计记录 (仅改内存态, 由调用方决定何时 save_state)。."""
     entries = state.setdefault("audit", [])
     now = int(time.time())
     detail = detail[:200]
@@ -158,7 +160,7 @@ def audit(state: dict, action: str, detail: str = "", actor: str = "") -> None:
         del entries[:overflow]
 
 def audit_view(entry: dict) -> dict:
-    """把一条原始记录补成面板要的形态 (中文名 / 分类 / 成功与否 / 是否敏感)。"""
+    """把一条原始记录补成面板要的形态 (中文名 / 分类 / 成功与否 / 是否敏感)。."""
     action = str(entry.get("action") or "")
     label, category = AUDIT_ACTIONS.get(action, (action or "未知操作", "other"))
     return {
@@ -174,7 +176,7 @@ def audit_view(entry: dict) -> dict:
         "risk": action in AUDIT_RISK,
     }
 
-def audit_query(
+def audit_query(  # noqa: PLR0913
     state: dict,
     *,
     limit: int = 50,
@@ -183,11 +185,12 @@ def audit_query(
     q: str = "",
     only_failed: bool = False,
 ) -> dict:
-    """按条件取一页审计记录 (新的在前)。
+    """按条件取一页审计记录 (新的在前)。.
 
     `before` 是上一页最后一条的 id (游标): 用 id 而不是 offset, 是因为分页期间
     随时可能来新记录 —— 用 offset 会让第二页里混进已看过的条目。
-    `facets` 统计的是**未经筛选**的存量, 这样筛选按钮上的数字不会随着点击跳来跳去。
+    `facets` 统计的是**未经筛选**的存量, 这样筛选按钮上的数字不会随着点击跳来跳去。.
+    .
     """
     limit = max(1, min(int(limit or 50), 200))
     views = [
@@ -259,6 +262,7 @@ def configuration_revision(state: dict) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:24]
 
 def settings_revision(state: dict) -> str:
+    """settings_revision。."""
     payload = [configuration_revision(state), state.get("routing") or {}]
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:24]
 

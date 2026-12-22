@@ -1,16 +1,18 @@
-"""ZeroProxy API 路由包。
+"""ZeroProxy API 路由包。. # noqa: CPY001.
 
 拆分自原 routes.py (5926 行): common (共享 helper) + panel / chain_routes /
 wireguard / clients 四个领域模块。`from zeroproxy import routes` 仍可用:
 本包把各模块的公开/私有名字全部再导出, 兼容 routes._APPLY_JOBS、
-routes.rollback_network_change 等既有引用。
+routes.rollback_network_change 等既有引用。.
+.
 """
-import importlib as _importlib
+import importlib as _importlib  # noqa: I001
 
-from . import common  # noqa: F401
-from .common import *  # noqa: F401,F403
+from . import common
+from .common import *  # noqa: F403
+from typing import Any
 
-_common_all = dir(common)  # noqa: F401
+_common_all = dir(common)
 # 必须用 importlib: `from .common import *` 已把包属性 wireguard 设为
 # zeroproxy.wireguard 领域模块, `from . import wireguard` 会命中它而不再
 # 加载 routes.wireguard 子模块 (其 9 条路由就此不注册)。
@@ -23,7 +25,7 @@ _wireguard = _importlib.import_module(".wireguard", __package__)
 # 收集各子模块顶层名字, 供 routes.<name> 兼容访问
 import sys as _sys  # noqa: E402
 
-for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith("__")] + [n for n in dir(_chain_routes) if not n.startswith("__")] + [n for n in dir(_wireguard) if not n.startswith("__")] + [n for n in dir(_clients) if not n.startswith("__")]:
+for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith("__")] + [n for n in dir(_chain_routes) if not n.startswith("__")] + [n for n in dir(_wireguard) if not n.startswith("__")] + [n for n in dir(_clients) if not n.startswith("__")]:  # noqa: E501
     for _src in (_panel, _chain_routes, _wireguard, _clients, common):
         if hasattr(_src, _name):
             globals()[_name] = getattr(_src, _name)
@@ -36,7 +38,7 @@ del _name, _src
 class _RoutesPropagatingModule(_sys.modules[__name__].__class__):  # type: ignore[misc]
     _subs = (_panel, _chain_routes, _wireguard, _clients, common)
 
-    def __setattr__(self, name, value):
+    def __setattr__(self, name: Any, value: Any) -> Any:  # noqa: ANN401
         super().__setattr__(name, value)
         for _sub in self._subs:
             if hasattr(_sub, name):

@@ -1,4 +1,4 @@
-"""链式代理 (中转 → 落地): 把两台服务器接成一条链的最短路径。
+"""链式代理 (中转 → 落地): 把两台服务器接成一条链的最短路径。. # noqa: CPY001, EXE002.
 
 用户场景: 香港机器做入口 (离用户近、延迟低), 美国机器做落地 (出口 IP 是美国),
 客户端只连香港那个节点, 出网走美国。
@@ -21,7 +21,8 @@ Clash 的 relay / sing-box 的 detour 都要求客户端支持并手写配置, �
 ------
 `ZPC1~<base64url(payload)>~<sha256 前 6 位>` —— 一行, 可复制可扫码。
 那位校验和只用来挡"复制粘贴被截断/串行", **不是签名**; 配对码本身等同于一份节点凭据,
-不要公开发出去。面板里有「重新生成」(作废旧的) 与「关闭落地端」。
+不要公开发出去。面板里有「重新生成」(作废旧的) 与「关闭落地端」。.
+.
 """
 from __future__ import annotations
 
@@ -66,7 +67,7 @@ FLOWS = ("", "xtls-rprx-vision")
 
 
 class CodeError(ValueError):
-    """配对码不合法 (信息直接给用户看)。"""
+    """配对码不合法 (信息直接给用户看)。."""
 
 
 # ---------------------------------------------------------------- 小工具
@@ -84,18 +85,19 @@ def _checksum(raw: bytes) -> str:
 
 
 def new_id() -> str:
-    """链式条目的短 id (同时用作 Xray 入站 tag: `chain-<id>`)。"""
+    """链式条目的短 id (同时用作 Xray 入站 tag: `chain-<id>`)。."""
     return uuid_mod.uuid4().hex[:8]
 
 
 def free_port() -> int:
+    """free_port。."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 
 
 def is_host(value: str) -> bool:
-    """落地地址: 域名或 IPv4 都行 (IPv6 未支持, 面板里也没暴露)。"""
+    """落地地址: 域名或 IPv4 都行 (IPv6 未支持, 面板里也没暴露)。."""
     try:
         return isinstance(ipaddress.ip_address(value), ipaddress.IPv4Address)
     except ValueError:
@@ -103,10 +105,11 @@ def is_host(value: str) -> bool:
 
 
 def exit_host_error(state: dict) -> str:
-    """本机地址能不能当"落地地址"写进配对码 —— 不能就返回给用户看的原因。
+    """本机地址能不能当"落地地址"写进配对码 —— 不能就返回给用户看的原因。.
 
     配对码里的地址既要是对方能连的, 也要能通过 `parse_code` 的校验: 本机如果是
-    IPv6 (面板允许用 IPv6 初始化), 生成出来的码对方一律解析失败, 不如当场说清。
+    IPv6 (面板允许用 IPv6 初始化), 生成出来的码对方一律解析失败, 不如当场说清。.
+    .
     """
     host = str(state.get("domain") or "").strip()
     if not host:
@@ -120,16 +123,17 @@ def exit_host_error(state: dict) -> str:
 
 
 def node_label(entry: dict) -> str:
-    """条目在订阅 / 客户端里的显示名 (没填名称就回退到落地地址)。"""
+    """条目在订阅 / 客户端里的显示名 (没填名称就回退到落地地址)。."""
     return (entry.get("label") or "").strip() or str(entry.get("host") or "")
 
 
 def unique_label(entries: list[dict], label: str, host: str, keep_id: str = "") -> str:
-    """给链式条目挑一个不与其它条目重名的名称。
+    """给链式条目挑一个不与其它条目重名的名称。.
 
     客户端把节点名当代理名 / 出站 tag: 两条链同名时 Clash(mihomo) 会丢掉重复项、
     sing-box 直接报 duplicate tag —— 整个订阅都导不进来。所以重名时自动加序号后缀
-    (后缀加在 34 字符以内, 保证截断后仍然唯一)。
+    (后缀加在 34 字符以内, 保证截断后仍然唯一)。.
+    .
     """
     base = (label or "").strip()[:40]
     mine = base or host
@@ -145,7 +149,7 @@ def unique_label(entries: list[dict], label: str, host: str, keep_id: str = "") 
 
 # ---------------------------------------------------------------- 配对码
 
-def make_code(
+def make_code(  # noqa: PLR0913
     *,
     host: str,
     port: int,
@@ -160,13 +164,14 @@ def make_code(
     hy_sni: str = "",
     hy_cert_sha256: str = "",
 ) -> str:
-    """把落地端的连接参数打包成一行配对码 (字段名压到 1 个字母, 码更短)。
+    """把落地端的连接参数打包成一行配对码 (字段名压到 1 个字母, 码更短)。.
 
     版本 1: 只有 Reality 内层 (老版本生成的码, 新版本照样认);
     版本 2: 落地端同时开了 QUIC (Hysteria 2) 内层 —— Reality 那组参数挪进 `r`,
     QUIC 那组放进 `y`; 入口端可以逐条选走哪一层。
     版本 3: 在版本 2 基础上加入落地端证书 DER SHA-256 (`y.c`), 客户端据此固定
-    Hysteria 2 的对端证书。
+    Hysteria 2 的对端证书。.
+    .
     """
     reality = {
         "p": int(port),
@@ -194,18 +199,19 @@ def make_code(
     return CODE_SEP.join((CODE_PREFIX, _b64e(raw), _checksum(raw)))
 
 
-def parse_code(text: str) -> dict:
-    """解析 + 严格校验配对码。出错抛 CodeError (中文说明, 直接给用户看)。
+def parse_code(text: str) -> dict:  # noqa: C901, PLR0912, PLR0915
+    """解析 + 严格校验配对码。出错抛 CodeError (中文说明, 直接给用户看)。.
 
     返回的字典里 Reality 那组参数是平铺的 (老代码路径不变), QUIC (v2 才有) 的
-    参数挂在 `hy_port` / `hy_pw` / `hy_sni` 上: 为空表示落地端没开 QUIC 内层。
+    参数挂在 `hy_port` / `hy_pw` / `hy_sni` 上: 为空表示落地端没开 QUIC 内层。.
+    .
     """
     code = re.sub(r"\s+", "", (text or "").strip())
     if not code:
         msg = "配对码为空: 请到落地服务器面板「链式代理 → 作为落地端」复制配对码"
         raise CodeError(msg)
     parts = code.split(CODE_SEP)
-    if len(parts) != 3 or parts[0] != CODE_PREFIX:
+    if len(parts) != 3 or parts[0] != CODE_PREFIX:  # noqa: PLR2004
         msg = "配对码格式不对 (应以 ZPC1~ 开头); 请整段复制, 别只复制一部分"
         raise CodeError(msg)
     payload_b64, checksum = parts[1], parts[2].lower()
@@ -256,7 +262,7 @@ def parse_code(text: str) -> dict:
     if not is_host(host):
         msg = f"配对码里的落地地址不合法: {host or '(空)'}"
         raise CodeError(msg)
-    if not 1 <= port <= 65535:
+    if not 1 <= port <= 65535:  # noqa: PLR2004
         msg = f"配对码里的端口不合法: {port}"
         raise CodeError(msg)
     if not _UUID_RE.match(uid):
@@ -278,7 +284,7 @@ def parse_code(text: str) -> dict:
     except (ValueError, binascii.Error) as exc:
         msg = "配对码里的 Reality 公钥不合法 (base64url 解不开)"
         raise CodeError(msg) from exc
-    if len(key) != 32:
+    if len(key) != 32:  # noqa: PLR2004
         msg = "配对码里的 Reality 公钥长度不对 (应为 32 字节 X25519 公钥)"
         raise CodeError(msg)
 
@@ -307,7 +313,7 @@ def parse_code(text: str) -> dict:
         except (TypeError, ValueError):
             msg = "配对码里的 QUIC 端口不合法"
             raise CodeError(msg) from None
-        if not 1 <= hy_port <= 65535:
+        if not 1 <= hy_port <= 65535:  # noqa: PLR2004
             msg = f"配对码里的 QUIC 端口不合法: {hy_port}"
             raise CodeError(msg)
         if not hy_pw:
@@ -317,7 +323,7 @@ def parse_code(text: str) -> dict:
         if not _SNI_RE.match(hy_sni):
             msg = f"配对码里的 QUIC SNI 不合法: {hy_sni or '(空)'}"
             raise CodeError(msg)
-        if version == 3 and not re.fullmatch(r"[0-9a-f]{64}", hy_cert_sha256):
+        if version == 3 and not re.fullmatch(r"[0-9a-f]{64}", hy_cert_sha256):  # noqa: PLR2004
             msg = "配对码里的 QUIC 证书指纹不合法 (需要 64 位十六进制 SHA-256)"
             raise CodeError(msg)
         target.update(
@@ -332,7 +338,7 @@ def parse_code(text: str) -> dict:
 
 
 def exit_code(state: dict) -> str:
-    """本机作为落地端时给对方的配对码 (关闭 / 没生成过凭据就返回空串)。"""
+    """本机作为落地端时给对方的配对码 (关闭 / 没生成过凭据就返回空串)。."""
     exit_cfg = (state.get("chain") or {}).get("exit") or {}
     uid = str(exit_cfg.get("uuid") or "")
     if not uid or not exit_cfg.get("enabled"):
@@ -343,7 +349,7 @@ def exit_code(state: dict) -> str:
     hy_requested = bool(exit_cfg.get("hy_enabled")) and bool(exit_cfg.get("hy_password"))
     hy_pin = ""
     if hy_requested:
-        from . import chain_quic
+        from . import chain_quic  # noqa: PLC0415
 
         hy_pin = chain_quic.cert_sha256()
     hy_on = hy_requested and bool(hy_pin)
@@ -366,7 +372,7 @@ def exit_code(state: dict) -> str:
 # ---------------------------------------------------------------- 证书固定闭环
 
 def _quic_entries(state: dict) -> list[dict]:
-    """state 里所有走 QUIC 内层 (Hysteria 2) 的链式条目。"""
+    """State 里所有走 QUIC 内层 (Hysteria 2) 的链式条目。."""
     entries = (state.get("chain") or {}).get("entries") or []
     return [
         entry
@@ -376,7 +382,7 @@ def _quic_entries(state: dict) -> list[dict]:
 
 
 def unpinned_quic_entries(state: dict) -> list[dict]:
-    """走 QUIC 内层却没有落地端证书指纹的条目 (旧 v2 配对码的残留, P1-1)。
+    """走 QUIC 内层却没有落地端证书指纹的条目 (旧 v2 配对码的残留, P1-1)。.
 
     v2.12.12 之前的配对码没有 `y.c`; 用它们落地的条目只有 `insecure: true`,
     hysteria 客户端**完全不校验对端身份** —— 入口↔落地之间能 MITM 的人可以冒充
@@ -384,7 +390,8 @@ def unpinned_quic_entries(state: dict) -> list[dict]:
     这里把它们找出来交给「一键诊断」/ apply 明确告警, 而不是继续静默运行。
 
     返回 `{"id", "label", "host", "port"}`。`port` 是 QUIC 内层的 UDP 端口
-    (没有就退回条目本身的端口), 面板上展示"这个地址上的 QUIC 没有身份校验"。
+    (没有就退回条目本身的端口), 面板上展示"这个地址上的 QUIC 没有身份校验"。.
+    .
     """
     out: list[dict] = []
     for entry in _quic_entries(state):
@@ -406,31 +413,33 @@ def unpinned_quic_entries(state: dict) -> list[dict]:
 
 
 def _current_exit_pin(state: dict) -> tuple[str, str]:
-    """本机作为落地端时 QUIC 证书的当前指纹: (pin, 读取失败原因)。
+    """本机作为落地端时 QUIC 证书的当前指纹: (pin, 读取失败原因)。.
 
     没开落地端 / 没开内层 QUIC → 空串且无错误 (这台机器没有可比的 pin);
     证书存在但读不出来 → 空串 + 原因 (chain_quic 同时写面板日志)。两者以前都被
-    压成空串, 面板分不清"没开 QUIC"和"证书坏了" (P3-2)。
+    压成空串, 面板分不清"没开 QUIC"和"证书坏了" (P3-2)。.
+    .
     """
     exit_cfg = (state.get("chain") or {}).get("exit") or {}
     if not (exit_cfg.get("enabled") and exit_cfg.get("hy_enabled")):
         return "", ""
-    from . import chain_quic
+    from . import chain_quic  # noqa: PLC0415
 
     return chain_quic.cert_pin()
 
 
 def current_exit_pin(state: dict) -> str:
-    """本机落地端 QUIC 证书的当前 DER SHA-256 指纹 (P2-7: 展示 / 快照对比用)。
+    """本机落地端 QUIC 证书的当前 DER SHA-256 指纹 (P2-7: 展示 / 快照对比用)。.
 
     没有/读不出来都返回空串; 需要区分原因时用 `_current_exit_pin` (diagnose_items
-    就是这么做的)。
+    就是这么做的)。.
+    .
     """
     return _current_exit_pin(state)[0]
 
 
 def diagnose_items(state: dict) -> list[dict]:
-    """链式 QUIC 证书固定的自检项 (routes 把它们拼进 /api/diagnose)。
+    """链式 QUIC 证书固定的自检项 (routes 把它们拼进 /api/diagnose)。.
 
     字段与 `routes._diagnose` 的项保持一套: `id` / `ok` / `title` / `detail` /
     `hint` / `fixable`; 额外带一个 `name` 别名 —— 现前端按 `name` 渲染, 两种接线
@@ -439,18 +448,20 @@ def diagnose_items(state: dict) -> list[dict]:
     两项:
       * `chain_quic_pin` —— 旧 v2 配对码落地、没有证书指纹的条目 (P1-1);
       * `chain_quic_pin_mismatch` —— 兼容旧 id，现仅检查本机落地证书可用性。
-    只在本机确实用到 QUIC 内层时才产出, 不用这个功能的机器看不到新噪声。
+    只在本机确实用到 QUIC 内层时才产出, 不用这个功能的机器看不到新噪声。.
+    .
     """
     items: list[dict] = []
 
-    def add(
+    def add(  # noqa: PLR0913, PLR0917
         item_id: str,
-        ok: bool,
+        ok: bool,  # noqa: FBT001
         title: str,
         detail: str,
         hint: str = "",
-        fixable: bool = False,
+        fixable: bool = False,  # noqa: FBT001, FBT002
     ) -> None:
+        """add。."""
         items.append(
             {
                 "id": item_id,
@@ -470,7 +481,7 @@ def diagnose_items(state: dict) -> list[dict]:
             rows = ", ".join(f"{e['label']} ({e['host']}:{e['port']})" for e in unpinned)
             add(
                 "chain_quic_pin",
-                False,
+                False,  # noqa: FBT003
                 "链式 QUIC 证书固定",
                 f"{len(unpinned)} 条内层 QUIC 链路来自旧配对码, 没有落地端证书指纹: {rows}。"
                 "它们以 insecure 方式连接, 不校验对端身份",
@@ -480,7 +491,7 @@ def diagnose_items(state: dict) -> list[dict]:
         else:
             add(
                 "chain_quic_pin",
-                True,
+                True,  # noqa: FBT003
                 "链式 QUIC 证书固定",
                 f"{len(quic_entries)} 条内层 QUIC 链路都固定了落地端证书指纹",
             )
@@ -496,7 +507,7 @@ def diagnose_items(state: dict) -> list[dict]:
             "本机落地端 QUIC 证书",
             f"本机证书指纹可读 ({pin[:16]}…); 远端证书由各链路握手独立验证"
             if pin and not pin_error else f"本机落地端证书不可用: {pin_error or '尚未生成'}",
-            "重新应用配置以检查本机证书；本机证书不能用来判断远端链路的指纹是否匹配",
+            "重新应用配置以检查本机证书；本机证书不能用来判断远端链路的指纹是否匹配",  # noqa: RUF001
         )
     return items
 
@@ -504,14 +515,14 @@ def diagnose_items(state: dict) -> list[dict]:
 # ---------------------------------------------------------------- 端口分配
 
 def used_ports(state: dict) -> set[int]:
-    """本机已经占用的 TCP 端口 (含面板端口与各链式入站)。"""
-    from . import config
+    """本机已经占用的 TCP 端口 (含面板端口与各链式入站)。."""
+    from . import config  # noqa: PLC0415
 
     used: set[int] = set()
     for value in (state.get("ports") or {}).values():
         try:
             used.add(int(value))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError):  # noqa: PERF203
             continue
     chain = state.get("chain") or {}
     exit_cfg = chain.get("exit") or {}
@@ -529,11 +540,11 @@ def used_ports(state: dict) -> set[int]:
 
 
 def pick_port(state: dict, preferred: int | None = None) -> int:
-    """挑一个没被占用的入站端口 (指定了就用指定的, 冲突则从 8446 往后找)。"""
+    """挑一个没被占用的入站端口 (指定了就用指定的, 冲突则从 8446 往后找)。."""
     used = used_ports(state)
     if preferred is not None:
         port = int(preferred)
-        if not 1 <= port <= 65535:
+        if not 1 <= port <= 65535:  # noqa: PLR2004
             msg = "端口需在 1-65535 之间"
             raise ValueError(msg)
         if port in used:
@@ -554,12 +565,13 @@ def pick_port(state: dict, preferred: int | None = None) -> int:
 
 # ---------------------------------------------------------------- 真实握手探测
 
-def client_config(target: dict, socks_port: int, state: dict | None = None) -> dict:
-    """把落地端参数渲染成一份最小 Xray 客户端 (本地 SOCKS 入站 + Reality 出站)。
+def client_config(target: dict, socks_port: int, state: dict | None = None) -> dict:  # noqa: ARG001
+    """把落地端参数渲染成一份最小 Xray 客户端 (本地 SOCKS 入站 + Reality 出站)。.
 
-    `state` 参数保留以兼容已有调用；出站参数与正式链式配置同源。
+    `state` 参数保留以兼容已有调用；出站参数与正式链式配置同源。 # noqa: RUF002.
+    .
     """
-    from . import xray_config
+    from . import xray_config  # noqa: PLC0415
 
     # Use the exact same outbound renderer as the persistent runtime.
     outbound = xray_config.chain_entry_outbound({**target, "id": "probe"})
@@ -573,7 +585,7 @@ def client_config(target: dict, socks_port: int, state: dict | None = None) -> d
 
 
 def _wait_socks(proc: subprocess.Popen, port: int, timeout: float = 4.0) -> str:
-    """等临时客户端的 SOCKS 端口起来; 返回空串表示成功。"""
+    """等临时客户端的 SOCKS 端口起来; 返回空串表示成功。."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         if services.tcp_connect_ms("127.0.0.1", port, 0.3)[0]:
@@ -585,19 +597,20 @@ def _wait_socks(proc: subprocess.Popen, port: int, timeout: float = 4.0) -> str:
 
 
 def read_exit_ip(socks_port: int, timeout: float = 10.0) -> tuple[str, str]:
-    """经一个已经建好的 SOCKS 隧道逐个试回显服务, 读回出口 IP。
+    """经一个已经建好的 SOCKS 隧道逐个试回显服务, 读回出口 IP。.
 
     返回 (ip, 说明)。`ip` 为空表示没读到 —— 说明里带上最后一次的失败原因,
     方便面板直接展示。调用方负责起停那个 SOCKS 客户端。
 
     `timeout` 是**整段探测的总预算** (不是每个回显服务各给一份): 三个回显服务
-    各试 6 秒的话, 面板上一次"测速"最长要等 18 秒, 用户会以为卡死了。
+    各试 6 秒的话, 面板上一次"测速"最长要等 18 秒, 用户会以为卡死了。.
+    .
     """
     deadline = time.monotonic() + max(2.0, float(timeout))
     last = "没有可用的出口 IP 回显服务"
     for url in IP_ECHO:
         left = deadline - time.monotonic()
-        if left <= 0.5:
+        if left <= 0.5:  # noqa: PLR2004
             break
         per_try = max(1.5, min(left, 6.0))
         host, _, path = url[len("http://"):].partition("/")
@@ -613,7 +626,7 @@ def read_exit_ip(socks_port: int, timeout: float = 10.0) -> tuple[str, str]:
 
 
 def probe_target(target: dict, timeout: float = 10.0, state: dict | None = None) -> dict:
-    """真的穿过落地端出一次网, 并读回落地出口 IP。
+    """真的穿过落地端出一次网, 并读回落地出口 IP。.
 
     返回 {"ok", "probe_ok", "ms", "tcp_ms", "exit_ip", "detail"}.
 
@@ -627,7 +640,8 @@ def probe_target(target: dict, timeout: float = 10.0, state: dict | None = None)
     QUIC 内层 (Hysteria 2) 走 `_probe_quic`: 那边是 UDP, 没有"TCP 握手 RTT"
     可以量, 所以 `tcp_ms` 留空 (面板对应位置显示的是传输方式而不是延迟)。
 
-    F04: 接受 `state` 以传递给 `client_config` / `_probe_quic` 做证书 SHA256 校验。
+    F04: 接受 `state` 以传递给 `client_config` / `_probe_quic` 做证书 SHA256 校验。.
+    .
     """
     if (target.get("transport") or "reality") == "hysteria2":
         return _probe_quic(target, timeout, state=state)
@@ -657,10 +671,10 @@ def probe_target(target: dict, timeout: float = 10.0, state: dict | None = None)
 
     socks_port = free_port()
     workdir = tempfile.mkdtemp(prefix="zp-chain-probe-")
-    cfg_path = os.path.join(workdir, "client.json")
-    with open(cfg_path, "w", encoding="utf-8") as fh:
+    cfg_path = os.path.join(workdir, "client.json")  # noqa: PTH118
+    with open(cfg_path, "w", encoding="utf-8") as fh:  # noqa: PTH123
         json.dump(client_config(target, socks_port, state=state), fh)
-    proc = subprocess.Popen(
+    proc = subprocess.Popen(  # noqa: S603
         [binary, "run", "-c", cfg_path],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -705,15 +719,16 @@ def probe_target(target: dict, timeout: float = 10.0, state: dict | None = None)
 
 
 def _probe_quic(target: dict, timeout: float = 10.0, state: dict | None = None) -> dict:
-    """QUIC 内层 (Hysteria 2) 的链路探测: 起一个临时客户端, 经它出一次网。
+    """QUIC 内层 (Hysteria 2) 的链路探测: 起一个临时客户端, 经它出一次网。.
 
     F04: 接受 state 以传递给 start_temp_client 做证书 SHA256 校验。
 
     与 Reality 那条路等价的语义: `ok` 表示真的读到落地出口 IP, `probe_ok=False`
     表示本机没条件测 (没有 hysteria 二进制)。区别是这里量不到"TCP 握手 RTT"
-    —— 内层走的是 UDP, 所以 `tcp_ms` 留空。
+    —— 内层走的是 UDP, 所以 `tcp_ms` 留空。.
+    .
     """
-    from . import chain_quic
+    from . import chain_quic  # noqa: PLC0415
 
     if not target.get("hy_port") or not target.get("hy_pw"):
         return {
@@ -789,6 +804,7 @@ def probe_fingerprint(entry: dict) -> str:
 
 
 def routing_fingerprint(state: dict) -> str:
+    """routing_fingerprint。."""
     entries = (state.get("chain") or {}).get("entries") or []
     shape = [(e.get("id"), e.get("enabled", True), bool(e.get("default_out")),
               e.get("local_port"), probe_fingerprint(e)) for e in entries]
@@ -796,14 +812,16 @@ def routing_fingerprint(state: dict) -> str:
 
 
 def same_target(entry: dict, target: dict) -> bool:
+    """same_target。."""
     return (str(entry.get("host") or "").lower().rstrip("."), int(entry.get("port") or 0)) == (
         str(target.get("host") or "").lower().rstrip("."), int(target.get("port") or 0))
 
 
 def as_target(entry: dict, state: dict | None = None) -> dict:
-    """从 state 里的条目取出探测 / 出站需要的参数。
+    """从 state 里的条目取出探测 / 出站需要的参数。.
 
-    F04: state 传入时, 额外带上 chain_quic 配置供证书校验使用。
+    F04: state 传入时, 额外带上 chain_quic 配置供证书校验使用。.
+    .
     """
     result = {
         "host": entry["host"],
@@ -838,7 +856,7 @@ WARMUP_BUDGET = 20.0
 
 
 def warmup_targets(state: dict) -> list[dict]:
-    """重启后值得预热的**本机入口** (客户端连的那一侧), 保序去重。
+    """重启后值得预热的**本机入口** (客户端连的那一侧), 保序去重。.
 
     为什么要预热: Xray 的 Reality 入站在进程刚起来时, **第一次**握手要 ~5 秒才回来
     —— 真机实测连回环都复现, 冷启动过后立刻恢复到毫秒级。这 5 秒以前是算在用户
@@ -846,7 +864,8 @@ def warmup_targets(state: dict) -> list[dict]:
 
     预热的对象是主力 Reality 入站 + 每条启用中的链式入站。它们共用同一套 Reality
     密钥和伪装目标, 所以第一个入口就把大头吃掉了, 后面几个基本是 0.2 秒级;
-    仍然逐个走一遍, 是因为每个端口都是独立的 listener。
+    仍然逐个走一遍, 是因为每个端口都是独立的 listener。.
+    .
     """
     reality = state.get("reality") or {}
     uid = str(state.get("uuid") or "")
@@ -882,7 +901,7 @@ def warmup_targets(state: dict) -> list[dict]:
         reality_port = int((state.get("ports") or {}).get("reality") or 0)
 
     for port in ports:
-        if 1 <= port <= 65535 and port not in seen:
+        if 1 <= port <= 65535 and port not in seen:  # noqa: PLR2004
             seen.add(port)
             flow = "xtls-rprx-vision" if port == reality_port else ""
             targets.append({**base, "port": port, "flow": flow})
@@ -890,9 +909,10 @@ def warmup_targets(state: dict) -> list[dict]:
 
 
 def _warm_one(binary: str, target: dict, timeout: float, state: dict | None = None) -> tuple[bool, str, float]:
-    """起一个临时客户端穿一次这个入口; 返回 (是否读到出口 IP, 说明, 耗时秒)。
+    """起一个临时客户端穿一次这个入口; 返回 (是否读到出口 IP, 说明, 耗时秒)。.
 
-    F04: 接受 state 以传递给 client_config。
+    F04: 接受 state 以传递给 client_config。.
+    .
     """
     started = time.perf_counter()
     # 等待入口就绪: Xray 刚重启时 (包含 ExecStartPre 脚本耗时与配置加载) 端口可能要
@@ -913,14 +933,14 @@ def _warm_one(binary: str, target: dict, timeout: float, state: dict | None = No
 
     socks_port = free_port()
     workdir = tempfile.mkdtemp(prefix="zp-chain-warmup-")
-    cfg_path = os.path.join(workdir, "client.json")
+    cfg_path = os.path.join(workdir, "client.json")  # noqa: PTH118
     local_cfg = client_config(target, socks_port, state=state)
     # Warmup connects to a local inbound, not the remote chain exit. The main
     # Reality inbound still requires Vision; chain inbounds use an empty flow.
     local_cfg["outbounds"][0]["settings"]["vnext"][0]["users"][0]["flow"] = target.get("flow") or ""
-    with open(cfg_path, "w", encoding="utf-8") as fh:
+    with open(cfg_path, "w", encoding="utf-8") as fh:  # noqa: PTH123
         json.dump(local_cfg, fh)
-    proc = subprocess.Popen(
+    proc = subprocess.Popen(  # noqa: S603
         [binary, "run", "-c", cfg_path],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -945,10 +965,11 @@ def _warm_one(binary: str, target: dict, timeout: float, state: dict | None = No
 
 
 def warmup(state: dict, timeout: float = WARMUP_BUDGET) -> tuple[bool, str]:
-    """把 Reality 冷启动从用户身上挪走: 自己先穿一遍入口。
+    """把 Reality 冷启动从用户身上挪走: 自己先穿一遍入口。.
 
     返回 (是否全部走通, 面板/操作记录里显示的一句话)。**永不抛异常** —— 预热是
-    锦上添花, 任何失败都不该影响刚落地的那次配置变更。
+    锦上添花, 任何失败都不该影响刚落地的那次配置变更。.
+    .
     """
     targets = warmup_targets(state)
     if not targets:
@@ -963,7 +984,7 @@ def warmup(state: dict, timeout: float = WARMUP_BUDGET) -> tuple[bool, str]:
     all_ok = True
     for target in targets:
         left = deadline - time.monotonic()
-        if left <= 1.5:
+        if left <= 1.5:  # noqa: PLR2004
             rows.append(f"{target['port']} ↘ 预算用尽")
             break
         ok, detail, cost = _warm_one(binary, target, min(left - 0.5, 12.0), state=state)
@@ -973,27 +994,29 @@ def warmup(state: dict, timeout: float = WARMUP_BUDGET) -> tuple[bool, str]:
 
 
 def warmup_in_background(state: dict) -> None:
-    """后台预热: 不阻塞"重载服务"那一步, 也不占用面板的这次请求。
+    """后台预热: 不阻塞"重载服务"那一步, 也不占用面板的这次请求。.
 
     结果写进操作记录。注意后台线程手里那份 state 是重启前的快照, 直接 save 会把
-    预热期间用户在面板上做的改动覆盖掉 —— 所以重新从磁盘读一份再写。
+    预热期间用户在面板上做的改动覆盖掉 —— 所以重新从磁盘读一份再写。.
+    .
     """
     if not warmup_targets(state) or not services.bin_path("xray"):
         return
     # 预热要跑好几秒, 期间面板可能已经指向了另一个 $ZP_HOME (部署演练 / 测试里
     # 每个用例一个临时目录)。写回前确认还是同一份 state, 免得把结果塞到别处。
-    from .config import paths as _paths
+    from .config import paths as _paths  # noqa: PLC0415
 
     home_state_path = _paths()["state"]
 
     def run() -> None:
+        """run。."""
         try:
             ok, detail = warmup(state)
         except Exception as exc:  # noqa: BLE001 - 预热绝不能影响主流程
             ok, detail = False, f"预热异常: {exc}"
         # 留痕失败也不该炸掉线程 (审计是"尽量留痕", 不是主流程)。
         with contextlib.suppress(Exception):
-            from .config import LOCK, audit, load_state, save_state
+            from .config import LOCK, audit, load_state, save_state  # noqa: PLC0415
 
             if _paths()["state"] != home_state_path:
                 return

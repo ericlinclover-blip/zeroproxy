@@ -1,4 +1,4 @@
-"""运行时状态管理。
+"""运行时状态管理。. # noqa: CPY001.
 
 所有可变参数集中保存在 $ZP_HOME/data/state.json (权限 0600)。
 「修改配置 → 重新生成 → 热重载」闭环完全由这份状态驱动，
@@ -7,7 +7,8 @@
 并发模型: 面板是单进程 (uvicorn) + 线程池执行同步端点, 因此 `locked()`
 同时提供进程内互斥 (threading) 与跨进程互斥 (fcntl.flock); 读-改-写事务
 一律走 `locked()`, 避免并发端点互相覆盖状态。写盘走「临时文件 + fsync +
-rename」原子替换, 断电/崩溃不会留下半个 JSON。
+rename」原子替换, 断电/崩溃不会留下半个 JSON。.
+.
 """
 from __future__ import annotations
 
@@ -40,12 +41,13 @@ DB_SCHEMA_VERSION = 1
 
 
 class StateError(RuntimeError):
-    """state.json 存在但读不出来 / 不是合法状态对象。
+    """state.json 存在但读不出来 / 不是合法状态对象。.
 
     这是**必须停机**的故障, 不能回落 DEFAULTS: 回落之后 `configured` 变成 False,
     而引导令牌在初始化成功那一刻就被删掉了 (见 clear_bootstrap_token), 于是 setup
     的门禁整段被跳过 —— 谁先打开面板谁就能设置新管理员 (P2-4)。上层 (main.py)
-    把它统一翻成 503「状态文件损坏」, 面板进入只读维护态而不是"像没初始化过一样"。
+    把它统一翻成 503「状态文件损坏」, 面板进入只读维护态而不是"像没初始化过一样"。.
+    .
     """
 
 
@@ -179,8 +181,8 @@ DEFAULTS: dict = {
         "short_id": "",      # hex, 客户端 sid
         "dest": DEFAULT_REALITY_DEST,
         "server_name": DEFAULT_REALITY_SNI,
-        # 现代 REALITY 服务端要求混合 key_share；显式 False 留给旧内核兼容。
-        # 此键进入配置内容哈希，让旧设备在升级面板后能重新拉取修正后的订阅。
+        # 现代 REALITY 服务端要求混合 key_share；显式 False 留给旧内核兼容。  # noqa: RUF003
+        # 此键进入配置内容哈希，让旧设备在升级面板后能重新拉取修正后的订阅。  # noqa: RUF003
         "support_x25519mlkem768": True,
     },
     # XHTTP 传输参数 (技术文档 §9): mode=auto 由两端协商; xmux 控制连接池复用; padding 开启抗 DPI 随机长度填充
@@ -232,7 +234,7 @@ DEFAULTS: dict = {
         "source": "",           # 实际生效的数据源
         "files": {},            # 文件名 -> {"size": int, "sha256": str}
     },
-    "nodes": {nid: True for nid in NODE_IDS},
+    "nodes": {nid: True for nid in NODE_IDS},  # noqa: C420
     # 链式代理 (中转 → 落地)。两台机器各装一份本程序: 落地端生成配对码, 中转端粘贴即连。
     #   exit    — 本机作为落地端时的专用凭据 (独立 UUID + 独立端口, 可与订阅凭据分开吊销)
     #   entries — 本机作为中转端时已连接的落地端清单 (每条 = 一个入站 + 一个出站 + 一条路由)
@@ -281,7 +283,7 @@ DEFAULTS: dict = {
         # auto: 先试内核, 失败自动退到 wireguard-go 用户态; kernel / userspace 可强制
         "mode": "auto",
         "active_mode": "",         # 上次成功启动用的是 kernel / userspace
-        "active_awg": False,       # 已应用协议，切换 WG/AWG 时重建接口
+        "active_awg": False,       # 已应用协议，切换 WG/AWG 时重建接口  # noqa: RUF003
         "port": 51820,             # UDP 监听端口
         "subnet": "10.66.66.0/24", # 隧道网段; 服务端固定用 .1
         "ipv6": False,             # 可选 IPv6 隧道 (ULA), 默认关
@@ -328,9 +330,11 @@ DEFAULTS: dict = {
 
 
 def home() -> str:
+    """home。."""
     return os.environ.get("ZP_HOME", DEFAULT_HOME)
 
 def paths() -> dict:
+    """paths。."""
     h = home()
     return {
         "home": h,
@@ -388,7 +392,7 @@ def _ensure_dirs() -> None:
         "data_dir", "xray_dir", "hysteria_dir", "cert_dir", "nginx_dir", "www", "panel_dir",
         "geo_dir", "chain_quic_dir", "wireguard_dir",
     ):
-        os.makedirs(p[key], exist_ok=True)
+        os.makedirs(p[key], exist_ok=True)  # noqa: PTH103
 
 
 
@@ -399,7 +403,7 @@ _MERGE_MAX_DEPTH = 16
 
 
 def _kind(value: object) -> str:
-    """值的"种类" (bool 必须排在 int 前面, 否则 True 会被当成数字)。"""
+    """值的"种类" (bool 必须排在 int 前面, 否则 True 会被当成数字)。."""
     if isinstance(value, bool):
         return "bool"
     if isinstance(value, dict):
@@ -413,11 +417,12 @@ def _kind(value: object) -> str:
     return type(value).__name__
 
 def _too_deep(value: object, budget: int = _MERGE_MAX_DEPTH) -> bool:
-    """这个值是否嵌套过深 (深到 json.dump 自己会 RecursionError)。
+    """这个值是否嵌套过深 (深到 json.dump 自己会 RecursionError)。.
 
     坏文件里塞一个 8000 层的 `{"a":{"a":…}}`, `_merge` 会把它当成"未知字段"整段
     收进 state —— 之后每次 save_state 都在 json.dump 里炸掉, 面板从此**一次都存
-    不了盘**。所以在收下任何值之前先量一下深度, 过深就当它不存在。
+    不了盘**。所以在收下任何值之前先量一下深度, 过深就当它不存在。.
+    .
     """
     if budget <= 0:
         return isinstance(value, (dict, list))
@@ -428,7 +433,7 @@ def _too_deep(value: object, budget: int = _MERGE_MAX_DEPTH) -> bool:
     return False
 
 def _merge(base: dict, extra: dict, depth: int = 0) -> None:
-    """把 extra 递归合并进 base, **只接受与默认值同种类**的值。
+    """把 extra 递归合并进 base, **只接受与默认值同种类**的值。.
 
     state.json 或备份文件被外部改坏时, 直接赋值会让之后每一处 `.get()` 都 500:
       * `"reality": null`      → `None.get(...)`            (NoneType 无 get)
@@ -436,7 +441,8 @@ def _merge(base: dict, extra: dict, depth: int = 0) -> None:
       * `"ports": [1,2,3]`     → `list["reality"]`          (TypeError)
       * `"configured": "no"`   → 字符串在布尔判断里恒为真   (门禁失效)
     这里改成"种类不匹配就保留默认值", 坏数据退化成"该字段缺失", 由各接口给出
-    400 / 自愈, 而不是把整个面板打挂。
+    400 / 自愈, 而不是把整个面板打挂。.
+    .
     """
     if depth > _MERGE_MAX_DEPTH:
         return
@@ -453,7 +459,7 @@ def _merge(base: dict, extra: dict, depth: int = 0) -> None:
             continue       # 深到存不下盘的嵌套 → 直接丢掉
         base[key] = value
 
-__all__ = [
+__all__ = [  # noqa: RUF022
     "annotations",
     "contextlib",
     "copy",

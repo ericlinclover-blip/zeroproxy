@@ -29,8 +29,8 @@ line-length = 120
 src = ["backend"]
 
 [tool.ruff.lint]
-select = ["F", "I", "E", "COM812", "PERF401", "SIM105", "SIM108", "UP037", "PLW1510", "SIM115", "EM101", "TRY003", "Q000"]
-ignore = ["E501"]
+select = ["ALL"]
+ignore = ["D400", "E501"]  # 4.7.0: ALL 规则; D400 只认 . 不认 。(D415 已认), E501 长行中文注释
 
 [tool.ruff.lint.isort]
 known-first-party = ["zeroproxy"]
@@ -42,7 +42,9 @@ known-first-party = ["zeroproxy"]
 "backend/zeroproxy/routes/*.py" = ["F405"]
 "backend/zeroproxy/config/*.py" = ["F405"]
 # 测试里 open().read() 一行式 61 处, 先豁免 (后端 SIM115 已清零)。
-"backend/tests/*.py" = ["SIM115"]
+"backend/tests/*.py" = ["SIM115", "E501"]
+"backend/zeroproxy/nginx_config.py" = ["E501"]
+"*" = ["CPY001", "RUF002", "INP001", "EXE002", "D205"]  # CJK docstring 的 。/引号是特性; 版权头/命名空间/空行风格不加
 # common 的导入大多只经 `from .common import *` 在子模块用, F401 会误删。
 "backend/zeroproxy/routes/common.py" = ["F401"]
 

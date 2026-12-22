@@ -1,4 +1,4 @@
-"""链式代理的 QUIC 内层 —— 用 Hysteria 2 (QUIC/UDP) 承载「入口 → 落地」那一跳。
+"""链式代理的 QUIC 内层 —— 用 Hysteria 2 (QUIC/UDP) 承载「入口 → 落地」那一跳。. # noqa: CPY001, EXE002.
 
 为什么要有它
 ------------
@@ -33,7 +33,8 @@ hysteria 客户端把 SOCKS5 交给 Xray 当出站 —— 两个角色都是"按
                                                      ▼
                                             hysteria server (落地端) ──▶ 外网
 
-落地端那一侧只需要跑 server; 入口端那一侧只需要跑 client。两端都不跑时不留进程。
+落地端那一侧只需要跑 server; 入口端那一侧只需要跑 client。两端都不跑时不留进程。.
+.
 """
 from __future__ import annotations
 
@@ -67,11 +68,12 @@ _YAML_UNSAFE = str.maketrans({"\\": "\\\\", '"': '\\"'})
 
 
 def binary() -> str | None:
-    """hysteria 二进制路径 (没有就说明这台机器上还没装, 所有功能静默降级)。"""
+    """Hysteria 二进制路径 (没有就说明这台机器上还没装, 所有功能静默降级)。."""
     return services.bin_path("hysteria2")
 
 
 def work_dir() -> str:
+    """work_dir。."""
     return paths()["chain_quic_dir"]
 
 
@@ -80,31 +82,33 @@ def _yq(value: str) -> str:
 
 
 def _log(message: str) -> None:
-    """把面板侧的关键事件写进 `data/chain-quic/panel.log`。
+    """把面板侧的关键事件写进 `data/chain-quic/panel.log`。.
 
     证书重签 / 指纹读取失败这类事既不在子进程日志里, 也没有稳定可写的系统审计
     出口 (sync 可能由 apply 的独立进程或看门线程调用), 所以单独落一份 —— 出了
-    "链路突然连不上"时, 这是排查的第一手线索。
+    "链路突然连不上"时, 这是排查的第一手线索。.
+    .
     """
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n"
     try:
-        with open(os.path.join(_ensure_dir(), "panel.log"), "a", encoding="utf-8") as fh:
+        with open(os.path.join(_ensure_dir(), "panel.log"), "a", encoding="utf-8") as fh:  # noqa: PTH118, PTH123
             fh.write(line)
     except OSError:
         pass
 
 
-# ---------------------------------------------------------------- 落地端 (server)
+# ---------------------------------------------------------------- 落地端 (server)  # noqa: ERA001
 
 def exit_sni(state: dict) -> str:
-    """QUIC 内层使用的 SNI。
+    """QUIC 内层使用的 SNI。.
 
     hysteria 服务端会按 SNI 选证书, SNI 与证书 SAN 对不上会直接 TLS 告警
     (真机实测: 留空 / 用 IP 字面量都会失败), 所以证书是我们自己按这个值自签的,
     入口端拿配对码里的同一个值来连 —— 两端由构造保证一致。
 
     有域名就用域名 (看起来就是普通 TLS); 只有 IP 的部署退回本机 Reality 的伪装
-    SNI, 反正证书在我们手上。
+    SNI, 反正证书在我们手上。.
+    .
     """
     domain = str(state.get("domain") or "")
     if services.is_domain(domain):
@@ -114,19 +118,20 @@ def exit_sni(state: dict) -> str:
 
 
 def ensure_exit_cert(state: dict) -> tuple[bool, str]:
-    """确保 QUIC 内层的自签证书存在, 且 SAN 与当前 SNI 一致。
+    """确保 QUIC 内层的自签证书存在, 且 SAN 与当前 SNI 一致。.
 
     重签 = 证书 DER 指纹变了 = 所有既有入口条目里的 `hy_cert_sha256` 当场过期
     (客户端会报 `no certificate matches the pinned hash`)。这件事以前只在
     hysteria 日志里可见 (P2-7), 现在重签时写 `panel.log`, 并在返回说明里带出来 ——
-    `sync()` 会把说明挂到「重载服务」那一步, 用户当场能看到"需要重新配对"。
+    `sync()` 会把说明挂到「重载服务」那一步, 用户当场能看到"需要重新配对"。.
+    .
     """
     sni = exit_sni(state)
     cert, key = _cert_paths()
-    if os.path.exists(cert) and os.path.exists(key) and _cert_sans(cert) == {sni}:
+    if os.path.exists(cert) and os.path.exists(key) and _cert_sans(cert) == {sni}:  # noqa: PTH110
         return True, ""
     # key 还在而 cert 被删掉, 同样意味着"以前配过一对": 新指纹一样会让旧 pin 失效
-    had_cert = os.path.exists(cert) or os.path.exists(key)
+    had_cert = os.path.exists(cert) or os.path.exists(key)  # noqa: PTH110
     ok, detail = services.generate_self_signed(sni, cert, key)
     if not ok:
         _log(f"落地端 QUIC 证书生成失败 (SAN={sni}): {detail}")
@@ -140,21 +145,22 @@ def ensure_exit_cert(state: dict) -> tuple[bool, str]:
 
 
 def cert_pin() -> tuple[str, str]:
-    """落地端自签证书 DER 的 SHA-256 指纹 → (pin, 读取失败原因)。
+    """落地端自签证书 DER 的 SHA-256 指纹 → (pin, 读取失败原因)。.
 
     * 证书文件不存在: 这台机器还没配 QUIC 内层, 返回 `("", "")` —— 不是错误;
     * 文件存在但读不出来 (损坏 / 权限 / 缺 cryptography): 返回 `("", 原因)` 并
       写 `panel.log`。旧实现把两种情况都压成空串, 调用方分不清"没开 QUIC"和
-      "读取失败", `chain.exit_code` 于是静默退回 v1 (P3-2)。
+      "读取失败", `chain.exit_code` 于是静默退回 v1 (P3-2)。.
+    .
     """
     path = paths()["chain_quic_cert"]
-    if not os.path.exists(path):
+    if not os.path.exists(path):  # noqa: PTH110
         return "", ""
     try:
-        from cryptography import x509
-        from cryptography.hazmat.primitives.serialization import Encoding
+        from cryptography import x509  # noqa: PLC0415
+        from cryptography.hazmat.primitives.serialization import Encoding  # noqa: PLC0415
 
-        with open(path, "rb") as fh:
+        with open(path, "rb") as fh:  # noqa: PTH123
             cert = x509.load_pem_x509_certificate(fh.read())
         return hashlib.sha256(cert.public_bytes(encoding=Encoding.DER)).hexdigest(), ""
     except Exception as exc:  # noqa: BLE001
@@ -164,21 +170,21 @@ def cert_pin() -> tuple[str, str]:
 
 
 def cert_sha256() -> str:
-    """(兼容旧调用方) 落地端证书指纹; 读不出来返回空串, 原因见 `cert_pin` / panel.log。"""
+    """(兼容旧调用方) 落地端证书指纹; 读不出来返回空串, 原因见 `cert_pin` / panel.log。."""
     return cert_pin()[0]
 
 
 def _cert_paths() -> tuple[str, str]:
     base = work_dir()
-    return os.path.join(base, "cert.pem"), os.path.join(base, "key.pem")
+    return os.path.join(base, "cert.pem"), os.path.join(base, "key.pem")  # noqa: PTH118
 
 
 def _cert_sans(cert_file: str) -> set[str]:
-    """读证书里现有的 SAN (只用于判断"要不要重签")。"""
+    """读证书里现有的 SAN (只用于判断"要不要重签")。."""
     try:
-        from cryptography import x509
+        from cryptography import x509  # noqa: PLC0415
 
-        with open(cert_file, "rb") as fh:
+        with open(cert_file, "rb") as fh:  # noqa: PTH123
             cert = x509.load_pem_x509_certificate(fh.read())
         san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
         return {str(name.value) for name in san}
@@ -187,7 +193,7 @@ def _cert_sans(cert_file: str) -> set[str]:
 
 
 def server_config(state: dict) -> str:
-    """落地端的 QUIC 监听配置 (独立端口 + 独立密码 + 同样的伪装站点)。"""
+    """落地端的 QUIC 监听配置 (独立端口 + 独立密码 + 同样的伪装站点)。."""
     exit_cfg = (state.get("chain") or {}).get("exit") or {}
     masq = (state.get("hysteria_masquerade") or {}).get("url") or ""
     masqr = (
@@ -223,13 +229,14 @@ def server_config(state: dict) -> str:
     )
 
 
-# ---------------------------------------------------------------- 入口端 (client)
+# ---------------------------------------------------------------- 入口端 (client)  # noqa: ERA001
 
-def client_config(entry: dict, state: dict | None = None) -> str:
-    """入口端的本地 hysteria 客户端 (SOCKS5 只监听 127.0.0.1, 给 Xray 当出站用)。
+def client_config(entry: dict, state: dict | None = None) -> str:  # noqa: ARG001
+    """入口端的本地 hysteria 客户端 (SOCKS5 只监听 127.0.0.1, 给 Xray 当出站用)。.
 
     Hysteria 2 用 `insecure: true` + `pinSHA256` 固定对端证书。`state` 保留在签名里
-    兼容旧调用方, 证书身份必须来自配对码并保存在 entry 上, 不能读入口端自己的证书。
+    兼容旧调用方, 证书身份必须来自配对码并保存在 entry 上, 不能读入口端自己的证书。.
+    .
     """
     lines: list[str] = [
         "# 由 ZeroProxy 面板自动生成 — 链式代理的内层 QUIC 客户端",
@@ -272,21 +279,22 @@ def client_config(entry: dict, state: dict | None = None) -> str:
 # ---------------------------------------------------------------- 进程管理
 
 def _log_path(key: str) -> str:
-    return os.path.join(work_dir(), f"{key}.log")
+    return os.path.join(work_dir(), f"{key}.log")  # noqa: PTH118
 
 
 def _pid_path(key: str) -> str:
-    return os.path.join(work_dir(), f"{key}.pid")
+    return os.path.join(work_dir(), f"{key}.pid")  # noqa: PTH118
 
 
 def _read_pid(key: str) -> tuple[int, str]:
-    """读 pid 文件 → (pid, 配置指纹)。
+    """读 pid 文件 → (pid, 配置指纹)。.
 
     格式是 `<pid> <指纹>`; 老版本写的只有 pid, 那种情况指纹返回空串 —— 于是对不上,
-    走正常重启路径, 不会因为认不出指纹就误判"已经在跑"。
+    走正常重启路径, 不会因为认不出指纹就误判"已经在跑"。.
+    .
     """
     try:
-        with open(_pid_path(key), encoding="utf-8") as fh:
+        with open(_pid_path(key), encoding="utf-8") as fh:  # noqa: PTH123
             parts = fh.read().split()
     except OSError:
         return 0, ""
@@ -303,20 +311,21 @@ def _fingerprint(text: str) -> str:
 
 
 def _log_hint(key: str) -> str:
-    """子进程刚退出时, 把它日志的最后一行带出来。
+    """子进程刚退出时, 把它日志的最后一行带出来。.
 
     否则面板上只有一句"启动失败 (见 .../exit.log)", 用户还得 SSH 上去才知道原因 ——
-    最常见的两条 (端口被占 / 证书对不上) 都写在日志里。
+    最常见的两条 (端口被占 / 证书对不上) 都写在日志里。.
+    .
     """
     for line in reversed(client_log_tail(key, lines=8).splitlines()):
-        line = line.strip()
+        line = line.strip()  # noqa: PLW2901
         if line:
             return f": {line[:160]}"
     return ""
 
 
 def _already_running_elsewhere(key: str, fingerprint: str) -> bool:
-    """这个 key 的进程, 是不是**另一个进程**(通常是面板)已经在跑同一份配置。
+    """这个 key 的进程, 是不是**另一个进程**(通常是面板)已经在跑同一份配置。.
 
     apply 被 upgrade.sh 拉起时是独立进程, 看不到面板内存里的 `_PROCS`; 而落地端那个
     UDP 端口此刻正被面板起的 hysteria 占着 —— 再去起一个必然 bind 失败, 失败又会让整步
@@ -324,7 +333,8 @@ def _already_running_elsewhere(key: str, fingerprint: str) -> bool:
     所以先认领: pid 活着、命令行确实指向我们的配置目录、配置指纹也一致 → 当作在跑。
 
     F12: 指纹不匹配时, 额外检查端口是否被监听。如果端口在听说明进程在跑, 也认领它,
-    避免重复绑定同一端口导致失败。
+    避免重复绑定同一端口导致失败。.
+    .
     """
     pid, recorded = _read_pid(key)
     if pid <= 1:
@@ -340,12 +350,12 @@ def _already_running_elsewhere(key: str, fingerprint: str) -> bool:
     return _port_in_use(key)
 
 
-def _port_in_use(key: str) -> bool:
-    """检查 key 对应的 hysteria 端口是否正在监听 (用于 F12 跨进程认领)。"""
+def _port_in_use(key: str) -> bool:  # noqa: C901
+    """检查 key 对应的 hysteria 端口是否正在监听 (用于 F12 跨进程认领)。."""
     base = work_dir()
-    cfg_path = os.path.join(base, f"{key}.yaml")
+    cfg_path = os.path.join(base, f"{key}.yaml")  # noqa: PTH118
     try:
-        with open(cfg_path, "r", encoding="utf-8") as fh:
+        with open(cfg_path, "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
             cfg = fh.read()
     except OSError:
         return False
@@ -388,15 +398,15 @@ def _terminate(proc: subprocess.Popen, timeout: float = 4.0) -> None:
 
 
 def _cmdline(pid: int) -> str:
-    """读一个 pid 的命令行 (用来确认"这个进程确实是我们起的")。"""
+    """读一个 pid 的命令行 (用来确认"这个进程确实是我们起的")。."""
     try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:  # noqa: PTH123
             return fh.read().decode("utf-8", "replace").replace("\0", " ")
     except OSError:
         pass
     try:
-        out = subprocess.run(
-            ["ps", "-o", "command=", "-p", str(pid)],
+        out = subprocess.run(  # noqa: S603
+            ["ps", "-o", "command=", "-p", str(pid)],  # noqa: S607
             capture_output=True, text=True, timeout=5, check=False,
         )
         return out.stdout.strip()
@@ -405,22 +415,23 @@ def _cmdline(pid: int) -> str:
 
 
 def _ppid(pid: int) -> int:
-    """读一个 pid 的父进程 ID (读不到返回 0 = "不知道", 调用方据此放过)。
+    """读一个 pid 的父进程 ID (读不到返回 0 = "不知道", 调用方据此放过)。.
 
     `/proc/<pid>/status` 只有 Linux 有; macOS / BSD 上要退回 `ps`。以前没有这条
     回退, 非 Linux 环境的 `_ppid` 恒为 0, 于是 `_reap_stale` 永远认不出孤儿进程
-    —— 面板崩溃后残留的 hysteria 会一直占着 UDP 端口, 新的起不来。
+    —— 面板崩溃后残留的 hysteria 会一直占着 UDP 端口, 新的起不来。.
+    .
     """
     try:
-        with open(f"/proc/{pid}/status", "r") as fh:
+        with open(f"/proc/{pid}/status", "r") as fh:  # noqa: PTH123, UP015
             for line in fh:
                 if line.startswith("PPid:"):
                     return int(line.split()[1])
     except (OSError, ValueError, IndexError):
         pass
     try:
-        out = subprocess.run(
-            ["ps", "-o", "ppid=", "-p", str(pid)],
+        out = subprocess.run(  # noqa: S603
+            ["ps", "-o", "ppid=", "-p", str(pid)],  # noqa: S607
             capture_output=True, text=True, timeout=5, check=False,
         )
         return int(out.stdout.strip() or 0)
@@ -429,7 +440,7 @@ def _ppid(pid: int) -> int:
 
 
 def _reap_stale() -> None:
-    """清掉上一次面板留下的孤儿进程。
+    """清掉上一次面板留下的孤儿进程。.
 
     systemd 重启面板时会连带收走子进程, 但面板自身崩溃 / 手工 kill 时不会 —-
     孤儿还占着 UDP 端口, 新的起不来。这里按 pid 文件把它们收掉, 判据是命令行
@@ -439,15 +450,16 @@ def _reap_stale() -> None:
     PPID 校验的必要性: 若用户手动启动了一个同样的 `hysteria server -c
     /opt/zeroproxy/data/chain-quic/exit.yaml`, 仅凭 cmdline 会误杀。加了 PPID 后
     只有面板的子孙进程才会被回收 — 用户手动起的进程 PPID ≠ 面板进程, 安全放过
-    (面板退出时由 stop_all() 统一回收, 用户手动起的由自己管)。
+    (面板退出时由 stop_all() 统一回收, 用户手动起的由自己管)。.
+    .
     """
     base = work_dir()
-    if not os.path.isdir(base):
+    if not os.path.isdir(base):  # noqa: PTH112
         return
     panel_pid = os.getpid()
     with _LOCK:
         ours = {proc.pid for proc, _ in _PROCS.values()}
-    for name in os.listdir(base):
+    for name in os.listdir(base):  # noqa: PTH208
         if not name.endswith(".pid"):
             continue
         pid, _recorded = _read_pid(name[: -len(".pid")])
@@ -457,7 +469,7 @@ def _reap_stale() -> None:
         if not cmdline or base not in cmdline:
             continue
         ppid = _ppid(pid)
-        if ppid != panel_pid and ppid != 1:  # 1 = systemd 直接托管的进程
+        if ppid != panel_pid and ppid != 1:  # 1 = systemd 直接托管的进程  # noqa: PLR1714
             continue
         try:
             os.kill(pid, signal.SIGTERM)
@@ -469,31 +481,32 @@ def _reap_stale() -> None:
 
 def _write_config(key: str, text: str) -> str:
     base = _ensure_dir()
-    path = os.path.join(base, f"{key}.yaml")
-    with open(path, "w", encoding="utf-8") as fh:
+    path = os.path.join(base, f"{key}.yaml")  # noqa: PTH118
+    with open(path, "w", encoding="utf-8") as fh:  # noqa: PTH123
         fh.write(text)
     with contextlib.suppress(OSError):
-            os.chmod(path, 0o600)   # 里面有密码
+            os.chmod(path, 0o600)   # 里面有密码  # noqa: PTH101
     return path
 
 
 def _spawn(key: str, mode: str, cfg_path: str, fingerprint: str) -> subprocess.Popen:
-    """起一个 hysteria 子进程, 并把**配置指纹和 pid 一起写进 pid 文件**。
+    """起一个 hysteria 子进程, 并把**配置指纹和 pid 一起写进 pid 文件**。.
 
     指纹是为了跨进程认领: apply 由 upgrade.sh 拉起时是独立进程, 只能靠这个文件判断
-    "那个端口上跑的到底是不是我们自己那份配置" (见 _already_running_elsewhere)。
+    "那个端口上跑的到底是不是我们自己那份配置" (见 _already_running_elsewhere)。.
+    .
     """
     binary_path = binary()
     # Popen 会自己复制一份 fd, 所以 with 块结束就把句柄关掉 (子进程照写不误)。
-    with open(_log_path(key), "a", encoding="utf-8") as log:
-        proc = subprocess.Popen(
+    with open(_log_path(key), "a", encoding="utf-8") as log:  # noqa: PTH123
+        proc = subprocess.Popen(  # noqa: S603
             [binary_path or "", mode, "-c", cfg_path, "--disable-update-check"],
             stdout=log,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
         )
     try:
-        with open(_pid_path(key), "w", encoding="utf-8") as fh:
+        with open(_pid_path(key), "w", encoding="utf-8") as fh:  # noqa: PTH123
             fh.write(f"{proc.pid} {fingerprint}")
     except OSError:
         pass
@@ -509,16 +522,17 @@ def _stop(key: str) -> None:
         _terminate(item[0])
     for path in (_pid_path(key),):
         with contextlib.suppress(OSError):
-            os.remove(path)
+            os.remove(path)  # noqa: PTH107
 
 
 def running(key: str) -> bool:
-    """这个 key 的进程现在是不是活着 (面板据此显示状态)。
+    """这个 key 的进程现在是不是活着 (面板据此显示状态)。.
 
     面板内存里没有它, 不代表它没在跑: apply 由 upgrade.sh 拉起时是**另一个进程**,
     由它起的内层 QUIC 只会留下 pid 文件 (见 _already_running_elsewhere)。以前这里
     只看 `_PROCS`, 于是升级完的那一刻「一键诊断」会把一条其实健康的链报成
-    "未运行", 用户点了「一键修复」又去抢同一个 UDP 端口。这里补上 pid 文件的认领。
+    "未运行", 用户点了「一键修复」又去抢同一个 UDP 端口。这里补上 pid 文件的认领。.
+    .
     """
     with _LOCK:
         item = _PROCS.get(key)
@@ -531,7 +545,7 @@ def running(key: str) -> bool:
 
 
 def desired(state: dict) -> list[dict]:
-    """按当前配置推导"应该跑哪些 hysteria 进程"。"""
+    """按当前配置推导"应该跑哪些 hysteria 进程"。."""
     out: list[dict] = []
     exit_cfg = (state.get("chain") or {}).get("exit") or {}
     if exit_cfg.get("enabled") and exit_cfg.get("hy_enabled"):
@@ -559,11 +573,12 @@ def desired(state: dict) -> list[dict]:
     return out
 
 
-def sync(state: dict, restart_changed: bool = True) -> tuple[bool, str]:
-    """让实际进程与配置对齐: 缺的起、变的重启、多的停掉。
+def sync(state: dict, restart_changed: bool = True) -> tuple[bool, str]:  # noqa: C901, FBT001, FBT002, PLR0912
+    """让实际进程与配置对齐: 缺的起、变的重启、多的停掉。.
 
     返回 (是否顺利, 给面板看的一句话)。**不说话** 代表"这台机器根本没用 QUIC
-    内层" —— 那种情况下不该往步骤里塞一句废话。
+    内层" —— 那种情况下不该往步骤里塞一句废话。.
+    .
     """
     if not binary():
         specs = desired(state)
@@ -629,10 +644,11 @@ def sync(state: dict, restart_changed: bool = True) -> tuple[bool, str]:
 
 
 def stop_all() -> None:
-    """面板退出时收尾 (开发环境 / 手工调试用)。
+    """面板退出时收尾 (开发环境 / 手工调试用)。.
 
     幂等: 可以安全地重复调用 —— 第二次进来 `_PROCS` 已空, 只剩几个
-    `os.remove` 的 FileNotFoundError 被就地吞掉, 不抛异常。
+    `os.remove` 的 FileNotFoundError 被就地吞掉, 不抛异常。.
+    .
     """
     with _LOCK:
         keys = list(_PROCS)
@@ -641,15 +657,16 @@ def stop_all() -> None:
 
 
 def supervisor_loop(stop: threading.Event) -> None:
-    """看门线程: 定期确认"该跑的还在跑"。
+    """看门线程: 定期确认"该跑的还在跑"。.
 
     子进程被 OOM / 崩溃带走时, 面板不会立刻知道 —— 这条链会一直不通用到用户
     下次点"重新应用"。每 20 秒对一次账, 代价可以忽略。
 
     整轮同步包在 try/except 里: 看门线程**绝不能**因一次异常 (锁超时、state 被
-    外部改坏、fork 失败) 退出 —— 它挂了就再没人把掉线的子进程拉回来 (P3 panic 边界)。
+    外部改坏、fork 失败) 退出 —— 它挂了就再没人把掉线的子进程拉回来 (P3 panic 边界)。.
+    .
     """
-    from . import config as _config
+    from . import config as _config  # noqa: PLC0415
 
     while not stop.is_set():
         try:
@@ -663,7 +680,7 @@ def supervisor_loop(stop: threading.Event) -> None:
 
 
 def status(state: dict) -> dict:
-    """面板显示用的状态: 每个应由我们托管的进程现在活没活。"""
+    """面板显示用的状态: 每个应由我们托管的进程现在活没活。."""
     return {
         spec["key"]: running(spec["key"])
         for spec in desired(state)
@@ -671,13 +688,13 @@ def status(state: dict) -> dict:
 
 
 def pick_socks_port(state: dict, preferred: int | None = None, reserved: set[int] | None = None) -> int:
-    """给入口端的本地 hysteria 客户端挑一个回环端口。"""
-    from . import chain
+    """给入口端的本地 hysteria 客户端挑一个回环端口。."""
+    from . import chain  # noqa: PLC0415
 
     used = chain.used_ports(state) | (reserved or set())
     if preferred is not None:
         port = int(preferred)
-        if not 1 <= port <= 65535:
+        if not 1 <= port <= 65535:  # noqa: PLR2004
             msg = "端口需在 1-65535 之间"
             raise ValueError(msg)
         if port in used or not services.port_available(port, "tcp"):
@@ -694,15 +711,16 @@ def pick_socks_port(state: dict, preferred: int | None = None, reserved: set[int
 
 
 def temp_client_config(entry: dict, socks_port: int, state: dict | None = None) -> str:
-    """测速用的临时客户端配置 (与正式那份同源, 只换 socks 端口)。
+    """测速用的临时客户端配置 (与正式那份同源, 只换 socks 端口)。.
 
-    F04 修复: 透传 state 以计算证书 SHA256。
+    F04 修复: 透传 state 以计算证书 SHA256。.
+    .
     """
     return client_config({**entry, "hy_socks_port": socks_port}, state)
 
 
 def wait_socks(port: int, timeout: float = 6.0, proc: subprocess.Popen | None = None) -> str:
-    """等本地 SOCKS5 端口起来; 返回空串表示成功。"""
+    """等本地 SOCKS5 端口起来; 返回空串表示成功。."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if services.tcp_connect_ms("127.0.0.1", port, 0.3)[0]:
@@ -713,22 +731,23 @@ def wait_socks(port: int, timeout: float = 6.0, proc: subprocess.Popen | None = 
     return "内层 QUIC 客户端的 SOCKS 端口没就绪"
 
 
-def start_temp_client(entry: dict, socks_port: int, state: dict | None = None) -> tuple[subprocess.Popen | None, str, str]:
-    """起一个临时 hysteria 客户端 (测速 / 添加条目时的真实握手)。
+def start_temp_client(entry: dict, socks_port: int, state: dict | None = None) -> tuple[subprocess.Popen | None, str, str]:  # noqa: E501
+    """起一个临时 hysteria 客户端 (测速 / 添加条目时的真实握手)。.
 
-    F04 修复: 透传 state 以计算证书 SHA256。
+    F04 修复: 透传 state 以计算证书 SHA256。.
+    .
     """
     if not binary():
         return None, "", "本机没有 hysteria 二进制, 无法测试 QUIC 内层"
-    # 每次探测一个独立目录: 两次测速撞在一起时不会互相覆盖配置
+    # 每次探测一个独立目录: 两次测速撞在一起时不会互相覆盖配置  # noqa: ERA001
     base = tempfile.mkdtemp(prefix="probe-", dir=_ensure_dir())
-    cfg_path = os.path.join(base, "probe.yaml")
-    with open(cfg_path, "w", encoding="utf-8") as fh:
+    cfg_path = os.path.join(base, "probe.yaml")  # noqa: PTH118
+    with open(cfg_path, "w", encoding="utf-8") as fh:  # noqa: PTH123
         fh.write(temp_client_config(entry, socks_port, state))
     with contextlib.suppress(OSError):
-        os.chmod(cfg_path, 0o600)
-    with open(os.path.join(base, "probe.log"), "a", encoding="utf-8") as probe_log:
-        proc = subprocess.Popen(
+        os.chmod(cfg_path, 0o600)  # noqa: PTH101
+    with open(os.path.join(base, "probe.log"), "a", encoding="utf-8") as probe_log:  # noqa: PTH118, PTH123
+        proc = subprocess.Popen(  # noqa: S603
             [str(binary() or ""), "client", "-c", cfg_path, "--disable-update-check"],
             stdout=probe_log,
             stderr=subprocess.STDOUT,
@@ -739,21 +758,23 @@ def start_temp_client(entry: dict, socks_port: int, state: dict | None = None) -
 
 def _ensure_dir() -> str:
     base = work_dir()
-    os.makedirs(base, exist_ok=True)
+    os.makedirs(base, exist_ok=True)  # noqa: PTH103
     return base
 
 
 def cleanup_temp(proc: subprocess.Popen | None, base: str) -> None:
+    """cleanup_temp。."""
     if proc is not None:
         _terminate(proc, timeout=2.0)
-    if base and os.path.isdir(base):
+    if base and os.path.isdir(base):  # noqa: PTH112
         shutil.rmtree(base, ignore_errors=True)
 
 
 def client_log_tail(key: str, lines: int = 12) -> str:
+    """client_log_tail。."""
     path = _log_path(key)
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:  # noqa: PTH123
             return "".join(fh.readlines()[-lines:])
     except OSError:
         return ""

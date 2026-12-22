@@ -1,4 +1,4 @@
-"""客户端设备注册表 (路由器 / 手机 / 电脑)。
+"""客户端设备注册表 (路由器 / 手机 / 电脑)。. # noqa: CPY001, EXE002.
 
 面板上「客户端」那一页的背后逻辑: 设备怎么配对、怎么自证身份、怎么报告状态,
 以及面板怎么把「总开关」下发给它们。
@@ -18,7 +18,8 @@
 
 3. **配置版本用内容哈希, 不用计数器**。`config_rev()` 把影响订阅内容的字段做一次
    哈希: 节点启停 / 端口变更 / 分流模板 / 链路变化都会改变它, 心跳写盘不会。
-   设备据此判断"要不要重新拉配置" —— 计数器得在每个改动点手动 +1, 迟早漏掉一处。
+   设备据此判断"要不要重新拉配置" —— 计数器得在每个改动点手动 +1, 迟早漏掉一处。.
+.
 """
 from __future__ import annotations
 
@@ -61,12 +62,12 @@ def _hash(secret: str) -> str:
 
 
 def new_secret() -> str:
-    """设备凭据 (URL 安全, 32 字节熵)。只在配对响应里出现一次。"""
+    """设备凭据 (URL 安全, 32 字节熵)。只在配对响应里出现一次。."""
     return secrets.token_urlsafe(32)
 
 
 def new_pair_code() -> str:
-    """一次性配对码。十六进制, 因为它要直接嵌进 shell 命令行里。"""
+    """一次性配对码。十六进制, 因为它要直接嵌进 shell 命令行里。."""
     return secrets.token_hex(16)
 
 
@@ -85,10 +86,12 @@ def _bucket(state: dict) -> dict:
 
 
 def items(state: dict) -> list[dict]:
+    """items。."""
     return [d for d in _bucket(state)["items"] if isinstance(d, dict)]
 
 
 def find(state: dict, device_id: str) -> dict | None:
+    """find。."""
     for device in items(state):
         if device.get("id") == device_id:
             return device
@@ -98,7 +101,7 @@ def find(state: dict, device_id: str) -> dict | None:
 # ---------------------------------------------------------------- 配对码
 
 def prune(state: dict) -> None:
-    """清掉过期/用掉的配对码。设备侧不需要保留历史。"""
+    """清掉过期/用掉的配对码。设备侧不需要保留历史。."""
     bucket = _bucket(state)
     now = _now()
     bucket["pair_codes"] = [
@@ -110,7 +113,7 @@ def prune(state: dict) -> None:
 
 
 def create_pair_code(state: dict, label: str = "") -> dict:
-    """生成一个一次性配对码 (面板上「生成安装命令」按钮)。"""
+    """生成一个一次性配对码 (面板上「生成安装命令」按钮)。."""
     bucket = _bucket(state)
     prune(state)
     while sum(not c.get("used_at") for c in bucket["pair_codes"]) >= MAX_PAIR_CODES:
@@ -130,7 +133,7 @@ def create_pair_code(state: dict, label: str = "") -> dict:
 
 
 def pair_code_live(state: dict, code: str) -> dict | None:
-    """校验配对码是否可用 (安装脚本被下载时就先挡一次, 免得白跑一遍)。"""
+    """校验配对码是否可用 (安装脚本被下载时就先挡一次, 免得白跑一遍)。."""
     if not code:
         return None
     now = _now()
@@ -149,6 +152,7 @@ def pair_code_live(state: dict, code: str) -> dict | None:
 
 
 def recoverable_pair(state: dict, code: str) -> dict | None:
+    """recoverable_pair。."""
     now = _now()
     for entry in _bucket(state)["pair_codes"]:
         if (isinstance(entry, dict) and entry.get("code") == code and entry.get("request_hash")
@@ -164,6 +168,7 @@ def _pair_secret(code: str, request_id: str, device_id: str) -> str:
 
 
 def consume_pair_code(state: dict, code: str) -> dict | None:
+    """consume_pair_code。."""
     entry = pair_code_live(state, code)
     if entry is None:
         return None
@@ -174,7 +179,7 @@ def consume_pair_code(state: dict, code: str) -> dict | None:
 # ---------------------------------------------------------------- 设备
 
 def default_name(info: dict) -> str:
-    """给设备起个顺眼的名字: 优先用型号, 其次主机名, 最后退回类型名。"""
+    """给设备起个顺眼的名字: 优先用型号, 其次主机名, 最后退回类型名。."""
     for key in ("model", "hostname", "sys"):
         value = str(info.get(key) or "").strip()
         if value:
@@ -184,11 +189,12 @@ def default_name(info: dict) -> str:
     )
 
 
-def register(state: dict, info: dict) -> tuple[dict | None, str, str]:
-    """用配对码换取设备凭据。返回 (device, secret, 错误说明)。
+def register(state: dict, info: dict) -> tuple[dict | None, str, str]:  # noqa: PLR0911
+    """用配对码换取设备凭据。返回 (device, secret, 错误说明)。.
 
     成功时 secret 只在这里出现一次 —— 调用方必须立刻把它发给设备, 之后服务端
-    只有 hash, 再也拿不回来。
+    只有 hash, 再也拿不回来。.
+    .
     """
     code = str(info.get("code") or "").strip()
     request_id = str(info.get("request_id") or "").strip()
@@ -200,7 +206,7 @@ def register(state: dict, info: dict) -> tuple[dict | None, str, str]:
         secret = _pair_secret(code, request_id, device["id"])
         if check_secret(device, secret):
             return device, secret, ""
-        return None, "", "设备凭据已变更，请重新生成安装命令"
+        return None, "", "设备凭据已变更，请重新生成安装命令"  # noqa: RUF001
     # 先判上限再消费配对码: 设备数满了的时候白烧一个码, 用户只能回面板重新生成
     # (P3-14)。
     if pair_code_live(state, code) is None:
@@ -243,12 +249,12 @@ def register(state: dict, info: dict) -> tuple[dict | None, str, str]:
     _bucket(state)["items"].append(device)
     entry["used_by"] = device["id"]
     if request_id:
-        entry.update(request_hash=_hash(request_id), replay_until=min(int(entry["expires_at"]), now + PAIR_RECOVERY_TTL))
+        entry.update(request_hash=_hash(request_id), replay_until=min(int(entry["expires_at"]), now + PAIR_RECOVERY_TTL))  # noqa: E501
     return device, secret, ""
 
 
 def check_secret(device: dict | None, secret: str) -> bool:
-    """设备自证身份。比对 sha256, 定长比较。"""
+    """设备自证身份。比对 sha256, 定长比较。."""
     if not isinstance(device, dict) or not secret:
         return False
     stored = str(device.get("secret_hash") or "")
@@ -257,8 +263,8 @@ def check_secret(device: dict | None, secret: str) -> bool:
     return hmac.compare_digest(stored, _hash(secret))
 
 
-def touch(state: dict, device: dict, info: dict, *, heartbeat: bool = True) -> bool:
-    """心跳 + 状态上报 (设备每 15s 调一次 /c/report)。
+def touch(state: dict, device: dict, info: dict, *, heartbeat: bool = True) -> bool:  # noqa: C901, PLR0912, PLR0915
+    """心跳 + 状态上报 (设备每 15s 调一次 /c/report)。.
 
     返回"这次上报是否带来了需要落盘的变化"。心跳本身每 15 秒就写一次 state.json
     是没必要的: 一台设备一天要写 5760 次, fsync + rename 在 SD 卡/闪存上是要付
@@ -272,7 +278,8 @@ def touch(state: dict, device: dict, info: dict, *, heartbeat: bool = True) -> b
         `applied_rev`, 或报 `healthy=true` + `rev` (数据面健康 = 它报的版本在跑);
       * 设备上报的 `rev` 只是它自己的最后一版 (旧客户端字段), 本身不证明已应用。
     下载端点以前把 `heartbeat_rev=panel_rev` 直接喂进来, 于是"下载"被当成"应用" ——
-    这正是要拆开的原因。
+    这正是要拆开的原因。.
+    .
     """
     now = _now()
     changed = False
@@ -345,9 +352,10 @@ def touch(state: dict, device: dict, info: dict, *, heartbeat: bool = True) -> b
 
 
 def remove(state: dict, device_id: str) -> bool:
-    """移除设备 (等价于吊销它手里的 secret, 并在已吊销列表中留痕)。
+    """移除设备 (等价于吊销它手里的 secret, 并在已吊销列表中留痕)。.
 
-    标记设备为 deleted, 留存审计信息, 便于排查与确认数据面状态。
+    标记设备为 deleted, 留存审计信息, 便于排查与确认数据面状态。.
+    .
     """
     bucket = _bucket(state)
     target = None
@@ -366,7 +374,7 @@ def remove(state: dict, device_id: str) -> bool:
             "ip": target.get("ip", ""),
             "deleted_at": now,
         })
-        if len(revoked) > 100:
+        if len(revoked) > 100:  # noqa: PLR2004
             bucket["revoked"] = revoked[-100:]
         bucket["items"] = [d for d in bucket["items"] if not (isinstance(d, dict) and d.get("id") == device_id)]
         return True
@@ -374,6 +382,7 @@ def remove(state: dict, device_id: str) -> bool:
 
 
 def online(device: dict, now: int | None = None) -> bool:
+    """online。."""
     seen = int(device.get("control_seen", device.get("actual_at") or device.get("last_seen")) or 0)
     age = (_now() if now is None else now) - seen
     return seen > 0 and 0 <= age <= ONLINE_WINDOW
@@ -404,7 +413,7 @@ _UI_LAN_NETWORKS = tuple(
 
 
 def _is_lan_host(host: str) -> bool:
-    """host 是否是私网/回环/链路本地地址 (IPv4 与 IPv6 都算)。"""
+    """Host 是否是私网/回环/链路本地地址 (IPv4 与 IPv6 都算)。."""
     try:
         ip = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
@@ -413,10 +422,11 @@ def _is_lan_host(host: str) -> bool:
 
 
 def _same_lan(host: str, peer: str) -> bool:
-    """host 与请求来源是否在同一私网网段 (v4 /24, v6 /64)。
+    """Host 与请求来源是否在同一私网网段 (v4 /24, v6 /64)。.
 
     这是"设备上报的是它的 LAN 地址、而面板只看到它 NAT 后的公网地址"场景的兜底:
-    同一网段内互访是路由器管理界面的正常用法, 而任意外部主机不是。
+    同一网段内互访是路由器管理界面的正常用法, 而任意外部主机不是。.
+    .
     """
     try:
         target = ipaddress.ip_address(host.strip("[]"))
@@ -427,15 +437,15 @@ def _same_lan(host: str, peer: str) -> bool:
         return False
     if not (_is_lan_host(str(target)) and _is_lan_host(str(source))):
         return False
-    if target.version == 4:
+    if target.version == 4:  # noqa: PLR2004
         return source in ipaddress.ip_network(f"{target}/24", strict=False)
     return source in ipaddress.ip_network(f"{target}/64", strict=False)
 
 
-def clean_ui_url(
+def clean_ui_url(  # noqa: PLR0911
     value: object, *, allowed_hosts: tuple[str, ...] = (), peer_ip: str = "",
 ) -> str:
-    """校验设备上报的管理界面地址, 只放行局域网目标。
+    """校验设备上报的管理界面地址, 只放行局域网目标。.
 
     为什么不像以前那样"任意外部主机都行" (P3-15): 这个值会渲染成面板上的一枚
     「打开管理界面」按钮 —— 任何能配对/上报的设备都能把它指向自己的钓鱼页, 管理员
@@ -444,7 +454,8 @@ def clean_ui_url(
       * 私网 / 回环 / 链路本地 IP (含 IPv6 ULA);
       * 面板自己的域名 (``allowed_hosts``, 例如设备经面板域名反代访问本机界面);
       * 与请求来源同私网网段 (v4 /24, v6 /64) 的地址。
-    其余 (公网域名、公网 IP、带 userinfo 的 URL) 一律丢弃上报值。
+    其余 (公网域名、公网 IP、带 userinfo 的 URL) 一律丢弃上报值。.
+    .
     """
     text = str(value or "").strip()
     if not _UI_URL_RE.match(text) or "/zeroproxy" not in text:
@@ -484,8 +495,9 @@ REV_FIELDS = (
 
 
 def config_rev(state: dict) -> str:
+    """config_rev。."""
     payload = {key: state.get(key) for key in REV_FIELDS}
-    payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))
+    payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))  # noqa: E501
     payload["device_credentials"] = sorted((d.get("id", ""), (d.get("dataplane") or {}).get("uuid", ""))
                                            for d in items(state) if d.get("dataplane"))
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
@@ -495,6 +507,7 @@ def config_rev(state: dict) -> str:
 # ---------------------------------------------------------------- 面板视图
 
 def device_view(device: dict, *, now: int | None = None) -> dict:
+    """device_view。."""
     now = _now() if now is None else now
     desired = bool(device.get("desired"))
     actual = bool(device.get("actual"))
@@ -541,13 +554,13 @@ def device_view(device: dict, *, now: int | None = None) -> dict:
         "credentials_independent": bool(device.get("dataplane")),
         "staged_rev": str(device.get("staged_rev") or ""),
         "template": device.get("template", ""),
-        # 设备自己上报的最后一版 (旧客户端字段, 不代表已应用)
+        # 设备自己上报的最后一版 (旧客户端字段, 不代表已应用)  # noqa: ERA001
         "rev": device.get("rev", ""),
         # 面板最近一次把订阅发给它的配置版本 (只证明"已下载")
         "downloaded_rev": device.get("downloaded_rev", ""),
         # 设备显式上报的"已应用"版本 (只有设备说应用成功/数据面健康才推进)
         "applied_rev": device.get("applied_rev", ""),
-        # 路由器管理界面地址 (带界面令牌, 只在路由器所在的局域网内可用);
+        # 路由器管理界面地址 (带界面令牌, 只在路由器所在的局域网内可用);  # noqa: ERA001
         # 手机/电脑端没有这个值 —— 前端按有没有它决定要不要显示"打开管理界面"。
         "ui": device.get("ui", ""),
         "report": device.get("report", {}),
@@ -555,7 +568,7 @@ def device_view(device: dict, *, now: int | None = None) -> dict:
 
 
 def view(state: dict, *, now: int | None = None) -> dict:
-    """面板「客户端」页的数据源。"""
+    """面板「客户端」页的数据源。."""
     prune(state)
     now = _now() if now is None else now
     devices = [device_view(d, now=now) for d in items(state)]

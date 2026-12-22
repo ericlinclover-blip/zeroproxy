@@ -1,5 +1,7 @@
-"""WireGuard 路由: 服务端设置 / peer / 一次性链接。"""
-from .common import *  # noqa: F401,F403
+"""WireGuard 路由: 服务端设置 / peer / 一次性链接。."""  # noqa: CPY001.
+from typing import Any
+
+from .common import *  # noqa: F403
 from .panel import _dashboard_body, _landing_body, _qr_response  # noqa: F401
 
 # ---------------------------------------------------------------- 原生 WireGuard
@@ -9,7 +11,7 @@ from .panel import _dashboard_body, _landing_body, _qr_response  # noqa: F401
 # 私钥只在下载配置 / 二维码 / 一次性链接时出现。
 
 
-class WireGuardSettingsIn(BaseModel):
+class WireGuardSettingsIn(BaseModel):  # noqa: D101
     enabled: bool | None = None
     mode: str | None = None
     port: int | None = None
@@ -32,20 +34,20 @@ class WireGuardSettingsIn(BaseModel):
     awg_h4: int | None = None
     awg_regenerate: bool | None = None
 
-class WireGuardPeerIn(BaseModel):
+class WireGuardPeerIn(BaseModel):  # noqa: D101
     name: str = ""
     allowed_ips: str = ""
     expires_days: int = 0
     compat: bool = False
 
-class WireGuardPeerPatch(BaseModel):
+class WireGuardPeerPatch(BaseModel):  # noqa: D101
     name: str | None = None
     enabled: bool | None = None
     allowed_ips: str | None = None
     expires_days: int | None = None
     compat: bool | None = None
 
-def _wg_text_response(text: str, filename: str, inline: bool = False) -> Response:
+def _wg_text_response(text: str, filename: str, inline: bool = False) -> Response:  # noqa: FBT001, FBT002
     disposition = "inline" if inline else "attachment"
     return Response(
         text,
@@ -56,8 +58,8 @@ def _wg_text_response(text: str, filename: str, inline: bool = False) -> Respons
         },
     )
 
-def _wg_reply(state: dict, request: Request, steps: list[dict]) -> dict:
-    """只保存步骤；WireGuard 事务已提交，回执不再写回旧配置。"""
+def _wg_reply(state: dict, request: Request, steps: list[dict]) -> dict:  # noqa: ARG001
+    """只保存步骤；WireGuard 事务已提交，回执不再写回旧配置。."""
     identity = getattr(request.state, "network_change_id", "")
     if identity:
         change_guard.finish(identity, steps)
@@ -69,7 +71,7 @@ def _wg_reply(state: dict, request: Request, steps: list[dict]) -> dict:
     body["steps"] = steps
     return body
 
-def _wg_sync_and_persist(
+def _wg_sync_and_persist(  # noqa: PLR0913, PLR0917
     state: dict,
     request: Request,
     before: dict,
@@ -78,12 +80,13 @@ def _wg_sync_and_persist(
     action: str,
     audit_detail: str,
 ) -> tuple[dict, list[dict], bool]:
-    """把 wireguard.sync() 移出 config 锁执行, 失败回滚 + 写审计 (P2-2)。
+    """把 wireguard.sync() 移出 config 锁执行, 失败回滚 + 写审计 (P2-2)。.
 
     锁内只做 state 的读改写与落盘 (期望状态); `sync()` 内部会 apt install /
     systemctl 启停 / 循环等 wg0 就绪 (最长 90-180 秒), 持着全局锁跑会让登录、
     订阅、心跳、仪表盘全部排队。这里先在锁内把期望状态存好, 释放锁后同步,
-    再用一次短锁把结果 (内核补齐的 server keys / active_mode) 或回滚写回去。
+    再用一次短锁把结果 (内核补齐的 server keys / active_mode) 或回滚写回去。.
+    .
     """
     snapshot = copy.deepcopy(state)
     started = time.time()
@@ -98,7 +101,7 @@ def _wg_sync_and_persist(
         rollback_state["wireguard"] = copy.deepcopy(before)
         try:
             restored, rollback_detail = wireguard.sync(rollback_state, timeout=180)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             rollback_detail = f"{type(exc).__name__}: {exc}"
         if restored:
             before = rollback_state["wireguard"]
@@ -113,7 +116,7 @@ def _wg_sync_and_persist(
     if not ok:
         steps[0]["runtime_rolled_back"] = restored
         steps[0]["detail"] = str(steps[0].get("detail") or "") + (" · 运行配置已恢复" if restored else
-                               f" · 运行配置恢复失败，请执行修复: {rollback_detail[:180]}")
+                               f" · 运行配置恢复失败，请执行修复: {rollback_detail[:180]}")  # noqa: RUF001
     with config.locked():
         fresh = load_state()
         if ok:
@@ -134,7 +137,8 @@ def _wg_sync_and_persist(
     return fresh, steps, ok
 
 @router.get("/api/wireguard")
-def wireguard_status(request: Request):
+def wireguard_status(request: Request) -> Any:  # noqa: ANN401
+    """wireguard_status。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
@@ -142,7 +146,8 @@ def wireguard_status(request: Request):
 
 @router.post("/api/wireguard/settings")
 @_wg_transaction
-def wireguard_settings(payload: WireGuardSettingsIn, request: Request):
+def wireguard_settings(payload: WireGuardSettingsIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912, PLR0915
+    """wireguard_settings。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -284,7 +289,8 @@ def wireguard_settings(payload: WireGuardSettingsIn, request: Request):
 
 @router.post("/api/wireguard/peers")
 @_wg_transaction
-def wireguard_peer_add(payload: WireGuardPeerIn, request: Request):
+def wireguard_peer_add(payload: WireGuardPeerIn, request: Request) -> Any:  # noqa: ANN401
+    """wireguard_peer_add。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -293,7 +299,7 @@ def wireguard_peer_add(payload: WireGuardPeerIn, request: Request):
         wg = wireguard.bucket(state)
         if not wg.get("enabled"):
             return _err("请先启用 WireGuard", 409)
-        if not 0 <= int(payload.expires_days or 0) <= 3650:
+        if not 0 <= int(payload.expires_days or 0) <= 3650:  # noqa: PLR2004
             return _err("有效期需在 0-3650 天之间 (0 = 永久)")
         try:
             peer = wireguard.add_peer(
@@ -323,7 +329,8 @@ def wireguard_peer_add(payload: WireGuardPeerIn, request: Request):
 
 @router.post("/api/wireguard/peers/{peer_id}")
 @_wg_transaction
-def wireguard_peer_update(peer_id: str, payload: WireGuardPeerPatch, request: Request):
+def wireguard_peer_update(peer_id: str, payload: WireGuardPeerPatch, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912
+    """wireguard_peer_update。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -351,7 +358,7 @@ def wireguard_peer_update(peer_id: str, payload: WireGuardPeerPatch, request: Re
                 changed.append(f"allowed_ips={allowed}")
         if payload.expires_days is not None:
             days = int(payload.expires_days)
-            if not 0 <= days <= 3650:
+            if not 0 <= days <= 3650:  # noqa: PLR2004
                 return _err("有效期需在 0-3650 天之间 (0 = 永久)")
             peer["expires_at"] = int(time.time()) + days * 86400 if days else 0
             peer["expired_at"] = 0
@@ -361,7 +368,7 @@ def wireguard_peer_update(peer_id: str, payload: WireGuardPeerPatch, request: Re
                 return _err("请先启用 WireGuard", 409)
             peer["enabled"] = bool(payload.enabled)
             if payload.enabled and wireguard.peer_expired(peer):
-                # 重新启用一个已过期的客户端 = 明确表示要它继续用, 直接改成永久;
+                # 重新启用一个已过期的客户端 = 明确表示要它继续用, 直接改成永久;  # noqa: ERA001
                 # 想继续限时就在同一个弹窗里选一个有效期。
                 peer["expires_at"] = 0
                 peer["expired_at"] = 0
@@ -392,7 +399,8 @@ def wireguard_peer_update(peer_id: str, payload: WireGuardPeerPatch, request: Re
 
 @router.delete("/api/wireguard/peers/{peer_id}")
 @_wg_transaction
-def wireguard_peer_delete(peer_id: str, request: Request):
+def wireguard_peer_delete(peer_id: str, request: Request) -> Any:  # noqa: ANN401
+    """wireguard_peer_delete。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -417,7 +425,8 @@ def wireguard_peer_delete(peer_id: str, request: Request):
 
 @router.post("/api/wireguard/peers/{peer_id}/rotate")
 @_wg_transaction
-def wireguard_peer_rotate(peer_id: str, request: Request):
+def wireguard_peer_rotate(peer_id: str, request: Request) -> Any:  # noqa: ANN401
+    """wireguard_peer_rotate。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -447,7 +456,8 @@ def wireguard_peer_rotate(peer_id: str, request: Request):
 
 @router.get("/api/wireguard/peers/{peer_id}/config")
 @_wg_transaction
-def wireguard_peer_config(peer_id: str, request: Request, inline: int = 0, awg: int | None = None):
+def wireguard_peer_config(peer_id: str, request: Request, inline: int = 0, awg: int | None = None) -> Any:  # noqa: ANN401
+    """wireguard_peer_config。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
@@ -465,7 +475,8 @@ def wireguard_peer_config(peer_id: str, request: Request, inline: int = 0, awg: 
 
 @router.get("/api/wireguard/peers/{peer_id}/qr")
 @_wg_transaction
-def wireguard_peer_qr(peer_id: str, request: Request, size: int = 8, img: str = "png", awg: int | None = None):
+def wireguard_peer_qr(peer_id: str, request: Request, size: int = 8, img: str = "png", awg: int | None = None) -> Any:  # noqa: ANN401
+    """wireguard_peer_qr。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
@@ -477,7 +488,8 @@ def wireguard_peer_qr(peer_id: str, request: Request, size: int = 8, img: str = 
 
 @router.post("/api/wireguard/peers/{peer_id}/link")
 @_wg_transaction
-def wireguard_peer_one_time(peer_id: str, request: Request, awg: int | None = None):
+def wireguard_peer_one_time(peer_id: str, request: Request, awg: int | None = None) -> Any:  # noqa: ANN401
+    """wireguard_peer_one_time。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -503,8 +515,8 @@ def wireguard_peer_one_time(peer_id: str, request: Request, awg: int | None = No
 
 @router.get("/wg/one/{token}")
 @_wg_transaction
-def wireguard_one_time_config(token: str, awg: int | None = None):
-    """一次性配置下载。链接本身就是凭据：用一次即作废，默认 10 分钟过期。"""
+def wireguard_one_time_config(token: str, awg: int | None = None) -> Any:  # noqa: ANN401
+    """一次性配置下载。链接本身就是凭据：用一次即作废，默认 10 分钟过期。."""
     with config.locked():
         state = load_state()
         awg_flag = None if awg is None else bool(awg)

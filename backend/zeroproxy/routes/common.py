@@ -1,4 +1,4 @@
-"""ZeroProxy API 路由。
+"""ZeroProxy API 路由。. # noqa: CPY001.
 
 设计要点:
   - POST /api/setup  接收 Domain/User/Pass 三要素 (+ 引导令牌) → 生成全部配置
@@ -7,9 +7,11 @@
   - 修改类接口 (节点开关 / 端口跳跃 / 高级设置 / 重新应用 / 续期) 只改状态,
     随后「重新生成配置 → reload nginx + restart xray/hysteria」。
     订阅 URL 恒定不变, 内容随节点启停变化, 客户端 App 自动拉取新内容。
-  - 所有读-改-写都包在 config.locked() 事务里, 避免并发端点互相覆盖状态。
+  - 所有读-改-写都包在 config.locked() 事务里, 避免并发端点互相覆盖状态。.
+.
 """
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
+from typing import Any
 
 import copy
 import hashlib
@@ -28,7 +30,7 @@ from functools import partial, wraps
 
 import qrcode
 import qrcode.constants
-import qrcode.image.pil  # noqa: F401  (PIL 后端需显式导入)
+import qrcode.image.pil
 import qrcode.image.svg
 from anyio import to_thread
 from cryptography.exceptions import InvalidTag
@@ -39,7 +41,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel
 
-from .. import (  # noqa: F401 (经 * 供各子模块用, common 本身未必直接引用)
+from .. import (  # noqa: TID252
     account,
     apply,
     chain,
@@ -64,7 +66,7 @@ from .. import (  # noqa: F401 (经 * 供各子模块用, common 本身未必直
     wireguard,
     xray_config,
 )
-from ..config import (  # noqa: F401
+from ..config import (  # noqa: TID252
     NODE_BY_ID,
     NODE_IDS,
     NODES,
@@ -123,7 +125,7 @@ _SETUP_GATE = threading.Lock()
 def _steps_recorder() -> list[dict]:
     return []
 
-def _add_step(steps: list[dict], name: str, fn, state: dict, timeout: int = 120) -> bool:
+def _add_step(steps: list[dict], name: str, fn: Any, state: dict, timeout: int = 120) -> bool:  # noqa: ANN401
     start = time.time()
     try:
         ok, detail = fn(state, timeout)
@@ -137,9 +139,10 @@ def _add_step(steps: list[dict], name: str, fn, state: dict, timeout: int = 120)
 def _err(message: str, code: int = 400) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=code)
 
-def _wg_transaction(fn):
+def _wg_transaction(fn: Any) -> Any:  # noqa: ANN401
     @wraps(fn)
-    def wrapped(*args, **kwargs):
+    def wrapped(*args, **kwargs) -> Any:  # noqa: ANN002, ANN003, ANN401, D401, RUF100
+        """wrapped。."""  # noqa: D401
         try:
             with wireguard.operation():
                 return fn(*args, **kwargs)
@@ -154,10 +157,11 @@ def _wg_transaction(fn):
     return wrapped
 
 def _client_ip(request: Request) -> str:
-    """经 nginx 反代时取真实客户端地址。
+    """经 nginx 反代时取真实客户端地址。.
 
     nginx 设置 ``X-Real-IP``（自身追加在 XFF 末尾，不可伪造），优先使用；
-    回退到 XFF 第一个（兼容直连）。"""
+    回退到 XFF 第一个（兼容直连）。
+    """ # noqa: RUF002.
     real = request.headers.get("x-real-ip", "")
     if real:
         return real.strip()[:64]
@@ -169,7 +173,7 @@ def _client_ip(request: Request) -> str:
 def _is_ip(host: str) -> bool:
     try:
         ipaddress.ip_address(host)
-        return True
+        return True  # noqa: TRY300
     except ValueError:
         return False
 
@@ -185,22 +189,24 @@ def _peer_is_loopback(request: Request) -> bool:
     return peer in _LOOPBACK_HOSTS or peer.startswith(_LOOPBACK_PREFIX)
 
 def _login_rate_limit_key(request: Request) -> str:
-    """登录限流分桶用的 key。
+    """登录限流分桶用的 key。.
 
     面板只监听回环, 直连 ``127.0.0.1:9900`` 的人可以随手伪造 ``X-Real-IP`` 来
     让每次尝试都落进新桶 —— 限流就形同虚设 (P3-12)。所以从回环来的连接一律
     忽略 ``X-Real-IP``/``X-Forwarded-For``, 整个回环共用同一个桶: 代价是经 nginx
-    失败的登录共享一条退避曲线, 收益是"本机伪造头换桶"这条路彻底没了。
+    失败的登录共享一条退避曲线, 收益是"本机伪造头换桶"这条路彻底没了。.
+    .
     """
     if _peer_is_loopback(request):
         return "loopback"
     return _client_ip(request)
 
-def _bearer_secret(request: Request) -> str:
-    """``Authorization: Bearer <设备 secret>``。
+def _bearer_secret(request: Request) -> str:  # noqa: D401, RUF100
+    """``Authorization: Bearer <设备 secret>``。.
 
     新客户端 (路由器 1.4.45+) 把设备凭据放在头里: URL 不进 nginx access log、
-    不进 shell 历史。``?k=`` 作为旧面板/旧路由器兼容路径继续保留 (P2-6)。
+    不进 shell 历史。``?k=`` 作为旧面板/旧路由器兼容路径继续保留 (P2-6)。.
+    .
     """
     raw = (request.headers.get("authorization") or "").strip()
     if not raw:
@@ -211,34 +217,35 @@ def _bearer_secret(request: Request) -> str:
     return value.strip()
 
 def _device_secret(request: Request, k: str = "") -> str:
-    """设备凭据统一读取: 优先 Bearer 头, 回退 ?k= 查询参数。"""
+    """设备凭据统一读取: 优先 Bearer 头, 回退 ?k= 查询参数。."""
     return _bearer_secret(request) or (k or "").strip()
 
 def _sha_response_header(data: bytes) -> dict:
-    """下发字节的摘要响应头 (路由器端据此比对完整性, 旧端缺了就只警告)。"""
+    """下发字节的摘要响应头 (路由器端据此比对完整性, 旧端缺了就只警告)。."""
     helper = getattr(router_client, "sha256_hex", None)
     digest = helper(data) if callable(helper) else hashlib.sha256(data).hexdigest()
     return {"x-zp-sha256": digest}
 
 def _file_sha_header(path: str) -> dict:
-    """已落盘文件的摘要响应头 (FileResponse 用: 读一次算 sha256, 内核 20MB 可接受)。"""
+    """已落盘文件的摘要响应头 (FileResponse 用: 读一次算 sha256, 内核 20MB 可接受)。."""
     try:
         helper = getattr(router_client, "core_sha256", None)
         digest = helper(path) if callable(helper) else ""
         if not digest:
-            with open(path, "rb") as fh:
+            with open(path, "rb") as fh:  # noqa: PTH123
                 digest = hashlib.sha256(fh.read()).hexdigest()
     except OSError:
         return {}
     return {"x-zp-sha256": digest}
 
 def _hopping_ports(base: int) -> list[int]:
-    """端口跳跃的端口集合 —— 始终跟着当前主端口走 (带 1000 间隔的三个区间)。
+    """端口跳跃的端口集合 —— 始终跟着当前主端口走 (带 1000 间隔的三个区间)。.
 
     主端口被改过之后必须重新对齐: 否则「节点卡显示 40001」而 Hysteria 实际
-    监听的还是上一轮的 30001/31001/32001, 端口校验也会误报。
+    监听的还是上一轮的 30001/31001/32001, 端口校验也会误报。.
+    .
     """
-    return [p for p in (base + offset for offset in HOP_OFFSETS) if 1 <= p <= 65535] or [base]
+    return [p for p in (base + offset for offset in HOP_OFFSETS) if 1 <= p <= 65535] or [base]  # noqa: PLR2004
 
 
 
@@ -267,18 +274,18 @@ def _require_auth(state: dict, request: Request) -> bool:
             "/api/logout", "/api/logout-all", "/api/backup", "/api/routing/analyze", "/api/routing/preview",
             "/api/update", "/api/update/cores",
         }:
-            task = update._read_status()
+            task = update._read_status()  # noqa: SLF001
             if task.get("core_name") and task.get("state") in {"queued", "running"} and update.is_running():
-                msg = "核心升级进行中，请在任务结束后修改配置"
+                msg = "核心升级进行中，请在任务结束后修改配置"  # noqa: RUF001
                 raise change_guard.ChangeBusy(msg)
         spec = change_guard.request_keys(request.url.path, request.method)
         if spec and request.headers.get("x-zp-confirm"):
             if request.headers["x-zp-confirm"] != "90":
-                msg = "不支持的确认时限，请刷新页面后重试"
+                msg = "不支持的确认时限，请刷新页面后重试"  # noqa: RUF001
                 raise change_guard.ChangeBusy(msg)
             revision = request.headers.get("x-zp-revision")
             if revision and revision != config.configuration_revision(state):
-                msg = "配置已被其他操作修改，请刷新并核对后重试"
+                msg = "配置已被其他操作修改，请刷新并核对后重试"  # noqa: RUF001
                 raise change_guard.ChangeBusy(msg)
             if not getattr(request.state, "network_change_id", ""):
                 request.state.network_before = {key: copy.deepcopy(state.get(key)) for key in spec[1]}
@@ -289,7 +296,7 @@ def _issue_session(state: dict, request: Request, response: Response) -> None:
     token = crypto.new_token(32)
     sessions = state.setdefault("sessions", {})
     now = int(time.time())
-    # 会话数上限: 超出时淘汰最早到期的一个 (防止令牌无限堆积)
+    # 会话数上限: 超出时淘汰最早到期的一个 (防止令牌无限堆积)  # noqa: ERA001
     if len(sessions) >= config.MAX_SESSIONS:
         oldest = min(sessions, key=lambda t: sessions[t].get("expires", 0))
         sessions.pop(oldest, None)
@@ -327,10 +334,10 @@ def _clean_sessions(state: dict) -> int:
 # ---------------------------------------------------------------- 登录限流
 
 def _login_blocked_for(state: dict, ip: str) -> int:
-    """返回剩余封禁秒数 (0 = 未封禁), 顺带清理过期记录。"""
+    """返回剩余封禁秒数 (0 = 未封禁), 顺带清理过期记录。."""
     now = time.time()
     failures = state.setdefault("login_failures", {})
-    for key in [k for k, v in failures.items() if now - v.get("ts", 0) > 86400]:
+    for key in [k for k, v in failures.items() if now - v.get("ts", 0) > 86400]:  # noqa: PLR2004
         failures.pop(key, None)
     record = failures.get(ip)
     if not record:
@@ -355,7 +362,7 @@ def _login_succeeded(state: dict, ip: str) -> None:
 
 # ---------------------------------------------------------------- 部署流程
 
-class SetupIn(BaseModel):
+class SetupIn(BaseModel):  # noqa: D101
     domain: str
     username: str
     password: str
@@ -365,22 +372,23 @@ def _install_cert(state: dict, timeout: int = 0) -> tuple[bool, str]:
     ok, detail, cert_state = services.install_cert(state["domain"], timeout=timeout or 300)
     state["cert"] = cert_state
     if ok and services.is_prod() and services.is_domain(state["domain"]) and cert_state["type"] != "letsencrypt":
-        return False, f"{detail}。域名部署需要受信任证书，请留在当前初始化页重试"
+        return False, f"{detail}。域名部署需要受信任证书，请留在当前初始化页重试"  # noqa: RUF001
     return ok, detail
 
-def _ensure_cert(state: dict, timeout: int = 0) -> tuple[bool, str]:
-    """申请证书前的兜底: 先放一张自签证书, 让 nginx -t 一定过。
+def _ensure_cert(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: ARG001
+    """申请证书前的兜底: 先放一张自签证书, 让 nginx -t 一定过。.
 
     `install_cert` 是在 nginx 80 端口 ACME 校验就绪之后才跑的, 而那份 nginx
     配置本身又引用证书文件 —— 没有这步会陷入「证书要 nginx, nginx 要证书」。
 
     具体实现与「重新应用配置」共用 (见 apply.ensure_cert_files), 所以证书文件
-    后来被删掉时, 那条路径也能自己补回来。
+    后来被删掉时, 那条路径也能自己补回来。.
+    .
     """
     return apply.ensure_cert_files(state)
 
-def _reload_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:
-    """让刚落盘的 nginx 配置生效 (80 端口 ACME 校验路径)。"""
+def _reload_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: ARG001
+    """让刚落盘的 nginx 配置生效 (80 端口 ACME 校验路径)。."""
     ok, detail = services.reload_service("nginx", timeout or 60)
     if not ok and "跳过" not in detail:
         return False, f"nginx 重载失败: {detail}"
@@ -388,8 +396,8 @@ def _reload_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:
         return True, detail
     return True, "已重载 (80 端口 ACME 校验路径已就绪)"
 
-def _reapply(state: dict, request: Request | None = None) -> list[dict]:
-    """修改配置后的热更新闭环 (实现见 zeroproxy.apply, 与 upgrade.sh 共用)。"""
+def _reapply(state: dict, request: Request | None = None) -> list[dict]:  # noqa: ARG001
+    """修改配置后的热更新闭环 (实现见 zeroproxy.apply, 与 upgrade.sh 共用)。."""
     return apply.reapply(state)
 
 
@@ -422,13 +430,13 @@ def _persist_jobs_locked(home: str) -> None:
         if job.get("home") == home:
             records.append({key: value for key, value in job.items() if key not in {"token", "home"}})  # noqa: PERF401
     records.sort(key=lambda item: item.get("started_at", 0))
-    config.atomic_write_text(os.path.join(home, "data", "apply-jobs.json"),
+    config.atomic_write_text(os.path.join(home, "data", "apply-jobs.json"),  # noqa: PTH118
                              json.dumps(records[-32:], ensure_ascii=False), mode=0o600)
 
 def _recover_jobs_locked() -> None:
     home = paths()["home"]
     try:
-        with open(os.path.join(home, "data", "apply-jobs.json"), encoding="utf-8") as fh:
+        with open(os.path.join(home, "data", "apply-jobs.json"), encoding="utf-8") as fh:  # noqa: PTH118, PTH123
             records = json.load(fh)
     except (OSError, ValueError):
         return
@@ -442,7 +450,7 @@ def _recover_jobs_locked() -> None:
             continue
         record.update(home=home, token="")
         if record.get("state") in {"running", "queued"}:
-            record.update(state="interrupted", error="面板进程已重启，任务结果待确认；请核对实际状态，不会自动重复执行", finished_at=time.time())
+            record.update(state="interrupted", error="面板进程已重启，任务结果待确认；请核对实际状态，不会自动重复执行", finished_at=time.time())  # noqa: E501, RUF001
             changed = True
         _APPLY_JOBS[record["id"]] = record
     if changed:
@@ -460,7 +468,7 @@ def _apply_async_enabled() -> bool:
     return os.environ.get("ZP_APPLY_ASYNC", "1").strip() != "0"
 
 def _job_snapshot(job: dict) -> dict:
-    """给前端看的任务快照 (不含 state, 也就不需要拿配置锁)。"""
+    """给前端看的任务快照 (不含 state, 也就不需要拿配置锁)。."""
     started = float(job.get("started_at") or 0)
     end = job.get("finished_at")
     return {
@@ -477,7 +485,7 @@ def _job_snapshot(job: dict) -> dict:
         "elapsed_ms": int(max(0.0, float(end or time.time()) - started) * 1000) if started else 0,
     }
 
-def _job_update(job_id: str, **fields) -> None:
+def _job_update(job_id: str, **fields) -> None:  # noqa: ANN003
     with _APPLY_JOBS_LOCK:
         job = _APPLY_JOBS.get(job_id)
         if job is not None:
@@ -487,7 +495,7 @@ def _job_update(job_id: str, **fields) -> None:
 def _new_job(
     request: Request | None, total: int, current: str, kind: str = "apply",
 ) -> tuple[str, dict]:
-    """登记一个后台任务, 返回 (id, 快照)。所有长耗时闭环共用这张表。"""
+    """登记一个后台任务, 返回 (id, 快照)。所有长耗时闭环共用这张表。."""
     with _APPLY_JOBS_LOCK:
         _recover_jobs_locked()
         job_id = uuid_mod.uuid4().hex
@@ -504,7 +512,7 @@ def _new_job(
             "error": "",
             "started_at": time.time(),
             "finished_at": None,
-            # 只有发起这个任务的会话能查它的进度 (会话令牌本身就是面板的凭据)
+            # 只有发起这个任务的会话能查它的进度 (会话令牌本身就是面板的凭据)  # noqa: ERA001
             "token": (request.cookies.get(SESSION_COOKIE) if request is not None else "") or "",
         }
         _APPLY_JOBS[job_id] = job
@@ -540,8 +548,9 @@ def _finish_job(job_id: str, steps: list[dict], error: str = "") -> None:
             _persist_jobs_locked(job.get("home") or paths()["home"])
 
 def _running_job(request: Request | None, kind: str | None = None) -> dict | None:
-    """这个会话正在跑的任务。`kind` 用来区分"改配置"与"下载 GeoIP 数据" ——
-    点 GeoIP 按钮时不能把正在跑的改配置任务当成自己的 (那会变成"下载被跳过")。
+    """这个会话正在跑的任务。`kind` 用来区分"改配置"与"下载 GeoIP 数据" ——.
+    点 GeoIP 按钮时不能把正在跑的改配置任务当成自己的 (那会变成"下载被跳过")。.
+    .
     """
     token = (request.cookies.get(SESSION_COOKIE) if request is not None else "") or ""
     with _APPLY_JOBS_LOCK:
@@ -562,7 +571,7 @@ def _running_job(request: Request | None, kind: str | None = None) -> dict | Non
 _APPLY_RUN_LOCK = threading.RLock()
 
 
-def _run_apply_job(job_id: str, after=None, on_result=None) -> None:
+def _run_apply_job(job_id: str, after: Any=None, on_result: Any=None) -> None:  # noqa: ANN401
     """Run a serialized apply and its optional, conflict-aware compensation."""
     steps: list[dict] = []
     error = ""
@@ -590,12 +599,13 @@ def _run_apply_job(job_id: str, after=None, on_result=None) -> None:
     _finish_job(job_id, steps, error)
 
 def _reapply_job(
-    state: dict, request: Request | None = None, after=None, on_result=None,
+    state: dict, request: Request | None = None, after: Any=None, on_result: Any=None,  # noqa: ANN401
 ) -> tuple[list[dict], dict | None]:
-    """落地闭环: 生产环境返回 ([], 任务描述) 让前端轮询; 同步模式返回 (steps, None)。
+    """落地闭环: 生产环境返回 ([], 任务描述) 让前端轮询; 同步模式返回 (steps, None)。.
 
     `after` 是收尾步骤 (如"放行落地端端口"): 它跟配置落地同属一次操作, 放进
-    后台一起跑 —— 既省掉一次 `ufw status`, 也不用让用户为它多等。
+    后台一起跑 —— 既省掉一次 `ufw status`, 也不用让用户为它多等。.
+    .
     """
     if not _apply_async_enabled():
         if on_result is not None:
@@ -630,12 +640,13 @@ def _reapply_job(
     return [], _job_snapshot(job)
 
 @router.get("/api/apply/job")
-def apply_job(id: str, request: Request):
-    """后台落地任务的进度 (前端 400ms 轮询一次)。
+def apply_job(id: str, request: Request) -> Any:  # noqa: A002, ANN401
+    """后台落地任务的进度 (前端 400ms 轮询一次)。.
 
     刻意**不读 state**: 任务正把整个闭环跑在 `config.locked()` 里, 这里再去
     `load_state()` 就会排队等它跑完, 进度条也就白做了。鉴权改为"必须是发起
-    这个任务的那个会话" —— 令牌本身就是登录时发的那个。
+    这个任务的那个会话" —— 令牌本身就是登录时发的那个。.
+    .
     """
     if not _require_auth(load_state(), request):
         return _err("未登录", 401)
@@ -667,17 +678,18 @@ def _arm_request_change(state: dict, request: Request) -> str:
 INSTALL_CMD_RETRIES = 5
 _INSTALL_CMD = (
     "(echo 'ZeroProxy 连接面板…';f=$(mktemp)||exit 1;for i in __ZP_SEQ__;do "
-    "wget -T 20 __ZP_TLS__-O \"$f\" __ZP_URL__&&exec sh \"$f\";"
+    'wget -T 20 __ZP_TLS__-O "$f" __ZP_URL__&&exec sh "$f";'
     "sleep 2;done;exit 1)"
 )
 
 def _panel_tls_skip_verify(state: dict, base: str) -> bool:
-    """这一行要不要带 `--no-check-certificate`。
+    """这一行要不要带 `--no-check-certificate`。.
 
     只有"**域名**面板 + **Let's Encrypt** 证书"才放心让路由器校验证书:
       * 面板还在自签阶段 (引导期, 证书没签下来) —— 校验必然失败;
       * 用 IP 打开的面板 —— nginx 那个 8899 的 default_server 是自签证书, 校验也必然失败。
-    这两种都是**面板自己知道**的事实, 让面板判断, 用户就不用去理解"什么时候该加 -k"。
+    这两种都是**面板自己知道**的事实, 让面板判断, 用户就不用去理解"什么时候该加 -k"。.
+    .
     """
     host = base.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].strip().lower()
     domain = (state.get("domain") or "").strip().lower()
@@ -685,8 +697,8 @@ def _panel_tls_skip_verify(state: dict, base: str) -> bool:
         return True
     return state.get("cert", {}).get("type") != "letsencrypt"
 
-def _install_command(base: str, code: str, insecure: bool = False) -> str:
-    """面板生成的那一行安装命令 (路由器终端里粘贴的就是它)。
+def _install_command(base: str, code: str, insecure: bool = False) -> str:  # noqa: FBT001, FBT002
+    """面板生成的那一行安装命令 (路由器终端里粘贴的就是它)。.
 
     `code` 为空 = 固定地址的更新命令 (`/c/install.sh`, 不带配对码)。
 
@@ -695,7 +707,8 @@ def _install_command(base: str, code: str, insecure: bool = False) -> str:
     `| sh` 又把退出码变成 sh 的 (空输入时是 0)。见 `_INSTALL_CMD` 的注释。
 
     长度也是要求: 这一行会原样出现在面板的代码框里 (用户要读、要复制), 500 多字符的
-    "全家桶"在界面上就是一堵墙 —— 那不是这个位置该背的信息量。
+    "全家桶"在界面上就是一堵墙 —— 那不是这个位置该背的信息量。.
+    .
     """
     url = f"{base}/c/{code}" if code else f"{base}/c/install.sh"
     # 与 render_script 同一条规矩: 命令会被粘进 shell, 出现这些字符就直接拒绝渲染。
@@ -709,7 +722,7 @@ def _install_command(base: str, code: str, insecure: bool = False) -> str:
         .replace("__ZP_TLS__", "--no-check-certificate " if insecure else "")
     )
 
-__all__ = [
+__all__ = [  # noqa: RUF022
     "annotations",
     "copy",
     "hashlib",

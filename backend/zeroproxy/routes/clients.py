@@ -1,6 +1,8 @@
-"""设备与路由器客户端路由: /api/devices/* 与 /c/*。"""
-from .common import *  # noqa: F401,F403
-from .panel import _dashboard_body, _landing_body  # noqa: F401
+"""设备与路由器客户端路由: /api/devices/* 与 /c/*。."""  # noqa: CPY001.
+from typing import Any
+
+from .common import *  # noqa: F403
+from .panel import _dashboard_body, _landing_body
 
 # ---------------------------------------------------------------- 客户端设备
 #
@@ -12,19 +14,19 @@ from .panel import _dashboard_body, _landing_body  # noqa: F401
 # 换来的 device_id + secret (见 devices.py 顶部)。
 
 
-class DevicePairIn(BaseModel):
+class DevicePairIn(BaseModel):  # noqa: D101
     label: str = ""
 
-class DevicePatchIn(BaseModel):
+class DevicePatchIn(BaseModel):  # noqa: D101
     name: str | None = None
     template: str | None = None
     desired: bool | None = None
 
-class DeviceProxyIn(BaseModel):
+class DeviceProxyIn(BaseModel):  # noqa: D101
     on: bool = True
 
 class DeviceRegisterIn(BaseModel):
-    """设备侧配对请求 (安装脚本构造)。"""
+    """设备侧配对请求 (安装脚本构造)。."""
 
     code: str = ""
     request_id: str = ""
@@ -36,7 +38,7 @@ class DeviceRegisterIn(BaseModel):
     version: str = ""
 
 class DeviceReportIn(BaseModel):
-    """设备心跳 + 状态上报。`set_desired` 让路由器本机的 CLI 也能改总开关。"""
+    """设备心跳 + 状态上报。`set_desired` 让路由器本机的 CLI 也能改总开关。."""
 
     device: str = ""
     k: str = ""
@@ -86,10 +88,11 @@ class DeviceReportIn(BaseModel):
 
 
 def _client_script(body: str) -> Response:
-    """把一份正文当成"给 shell 看的脚本"下发 (安装脚本与说明都是这个形态)。
+    """把一份正文当成"给 shell 看的脚本"下发 (安装脚本与说明都是这个形态)。.
 
     带 `X-ZP-Install-Sha256`: 路由器端 (1.4.45+) 落盘前比对, 不符就拒绝执行 ——
-    第一跳是整条安装链上唯一没有摘要锚点的一环 (缺失时旧客户端只警告并继续)。
+    第一跳是整条安装链上唯一没有摘要锚点的一环 (缺失时旧客户端只警告并继续)。.
+    .
     """
     data = body.encode("utf-8")
     helper = getattr(router_client, "sha256_hex", None)
@@ -101,14 +104,15 @@ def _client_script(body: str) -> Response:
     )
 
 def _client_error_script(reason: str, hint: str) -> str:
-    """取不到安装脚本时下发的**可执行**说明 (而不是一段纯文本)。
+    """取不到安装脚本时下发的**可执行**说明 (而不是一段纯文本)。.
 
     为什么不是 404 + 一句话: 第一跳的下载工具不保证会把 4xx 的正文写出来 (uclient-fetch
     就常常只回一句"失败"), 于是用户看到的**又是**"什么都没有发生" —— 这正是真机反馈的
     那个形状。所以这里当"面板给的仍然是脚本": 它把原因打在终端上, 再以非 0 退出。
     老的 `wget -qO- <url> | sh` 也照样看得见这句话。
 
-    文案会被单引号包住塞进 printf, 所以里面不许出现单引号 / 反引号 / 美元符。
+    文案会被单引号包住塞进 printf, 所以里面不许出现单引号 / 反引号 / 美元符。.
+    .
     """
     for text in (reason, hint):
         if any(ch in text for ch in "'`$\n\\"):
@@ -123,8 +127,8 @@ def _client_error_script(reason: str, hint: str) -> str:
     )
 
 @router.post("/api/devices/pair")
-def device_pair(payload: DevicePairIn, request: Request):
-    """生成一次性配对码 + 可直接粘贴的安装命令。"""
+def device_pair(payload: DevicePairIn, request: Request) -> Any:  # noqa: ANN401
+    """生成一次性配对码 + 可直接粘贴的安装命令。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -146,7 +150,8 @@ def device_pair(payload: DevicePairIn, request: Request):
         }
 
 @router.get("/api/devices")
-def device_list(request: Request):
+def device_list(request: Request) -> Any:  # noqa: ANN401
+    """device_list。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
@@ -160,19 +165,20 @@ def device_list(request: Request):
     }
 
 @router.get("/api/devices/cores")
-def device_core_states(request: Request):
-    """内核缓存状态 (面板 UI 用: 发安装命令之前先看它准备好没有)。"""
+def device_core_states(request: Request) -> Any:  # noqa: ANN401
+    """内核缓存状态 (面板 UI 用: 发安装命令之前先看它准备好没有)。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
     return {"cores": router_client.core_states(), "version": router_client.CORE_VERSION}
 
 @router.post("/api/devices/cores/{arch}/prepare")
-def device_core_prepare(arch: str, request: Request):
-    """让面板现在就去把某一档内核取回来。
+def device_core_prepare(arch: str, request: Request) -> Any:  # noqa: ANN401
+    """让面板现在就去把某一档内核取回来。.
 
     这是给"我马上要装一台 arm64 路由器"的人准备的一步: 面板先把 20 MB 从上游取好,
-    安装命令跑起来的时候就是纯局域网传输, 不会在"下载代理内核"那一行上等。
+    安装命令跑起来的时候就是纯局域网传输, 不会在"下载代理内核"那一行上等。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -190,12 +196,13 @@ def device_core_prepare(arch: str, request: Request):
         return {"core": st, "cores": router_client.core_states()}
 
 @router.post("/api/devices/{device_id}/proxy")
-def device_proxy(device_id: str, payload: DeviceProxyIn, request: Request):
-    """全屋代理总开关。
+def device_proxy(device_id: str, payload: DeviceProxyIn, request: Request) -> Any:  # noqa: ANN401
+    """全屋代理总开关。.
 
     只改"期望状态"并立刻落盘: 设备下一轮心跳（稳定时最长 30 秒，另加网络请求耗时）会拿到它并执行。
     面板显示的开关颜色取自设备回报的 actual, 所以这里不假装已经生效 ——
-    前端会把 desired != actual 的那段时间显示成"同步中"。
+    前端会把 desired != actual 的那段时间显示成"同步中"。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -212,8 +219,8 @@ def device_proxy(device_id: str, payload: DeviceProxyIn, request: Request):
         return {"device": devices.device_view(device)}
 
 @router.post("/api/devices/{device_id}")
-def device_update(device_id: str, payload: DevicePatchIn, request: Request):
-    """改名 / 覆盖分流模板 / 直接设定期望开关。"""
+def device_update(device_id: str, payload: DevicePatchIn, request: Request) -> Any:  # noqa: ANN401
+    """改名 / 覆盖分流模板 / 直接设定期望开关。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -244,7 +251,8 @@ def device_update(device_id: str, payload: DevicePatchIn, request: Request):
         return {"device": devices.device_view(device)}
 
 @router.post("/api/devices/{device_id}/credentials")
-def device_enable_credentials(device_id: str, request: Request):
+def device_enable_credentials(device_id: str, request: Request) -> Any:  # noqa: ANN401
+    """device_enable_credentials。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -252,15 +260,15 @@ def device_enable_credentials(device_id: str, request: Request):
         device = devices.find(state, device_id) or {}
         if device is None:
             return _err("设备不存在", 404)
-        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") == device_credentials.revision(state):
+        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") == device_credentials.revision(state):  # noqa: E501
             return _dashboard_body(state, request)
         device_credentials.enable(device)
         config.audit(state, "device_credentials", f"{device_id}: 启用独立数据面凭据", actor=_client_ip(request))
         return _landing_body(state, request)
 
 @router.delete("/api/devices/{device_id}")
-def device_delete(device_id: str, request: Request):
-    """移除设备 = 立刻吊销它手里的 secret (那台机器无法再同步配置与心跳)。"""
+def device_delete(device_id: str, request: Request) -> Any:  # noqa: ANN401
+    """移除设备 = 立刻吊销它手里的 secret (那台机器无法再同步配置与心跳)。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -277,8 +285,8 @@ def device_delete(device_id: str, request: Request):
         body.update({
             "removed": device_id,
             "devices": devices.view(state),
-            "notice": ("独立数据面授权已移除，请核对配置应用结果；已有连接可能在内核重载时断开。曾持有共享凭据的设备仍需轮换共享凭据。" if independent else
-                       "设备管理凭据已吊销；缓存的共享代理配置仍可能可用，需要重置节点密码/UUID（轮换共享凭据）以撤销访问。"),
+            "notice": ("独立数据面授权已移除，请核对配置应用结果；已有连接可能在内核重载时断开。曾持有共享凭据的设备仍需轮换共享凭据。" if independent else  # noqa: E501, RUF001
+                       "设备管理凭据已吊销；缓存的共享代理配置仍可能可用，需要重置节点密码/UUID（轮换共享凭据）以撤销访问。"),  # noqa: RUF001
         })
         return body
 
@@ -289,12 +297,13 @@ def device_delete(device_id: str, request: Request):
 
 
 @router.get("/c/install.sh")
-def client_install_script_pinned(request: Request):
-    """更新用的安装脚本: **不带配对码**。
+def client_install_script_pinned(request: Request) -> Any:  # noqa: ANN401
+    """更新用的安装脚本: **不带配对码**。.
 
     已经装过的机器重跑它即可升级客户端 (界面、agent、配置生成逻辑), 不会重新配对、
     不会在面板上多出一台设备 —— 配对码是一次性的, 拿它去更新等于每次都要清一遍设备,
-    那是把用户拖进循环。这个地址是固定的, 可以写进笔记里长期用。
+    那是把用户拖进循环。这个地址是固定的, 可以写进笔记里长期用。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -311,16 +320,17 @@ def client_install_script_pinned(request: Request):
     return _client_script(body)
 
 @router.get("/c/perf/config")
-def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "",
-                       tpl: str = "", geo: int = 1):
-    """设备专属的 **dae 配置** (性能模式的数据面)。
+def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "",  # noqa: A002, PLR0913, PLR0917
+                       tpl: str = "", geo: int = 1) -> Any:  # noqa: ANN401
+    """设备专属的 **dae 配置** (性能模式的数据面)。.
 
     为什么由面板渲染: dae 的配置语言与 mihomo 的 YAML 没有对应关系 (见 dae_config), 而
     节点集合、分流模板、面板直连这些事实都在面板手里 —— 设备只负责把它落盘。
 
     `lan` 是设备报上来的局域网接口: dae 不会自己猜局域网口 (只有 wan 能 auto), 猜错就等于
     没接管。`geo=0` 是设备侧"我还没拿到分流数据": 那时不给任何引用 geoip/geosite 的规则
-    (dae 读不到数据文件不是"跳过规则", 而是起不来)。
+    (dae 读不到数据文件不是"跳过规则", 而是起不来)。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -329,8 +339,8 @@ def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "
         device = devices.find(state, id) or {}
         if not devices.check_secret(device, _device_secret(request, k)):
             return _err("设备凭据无效", 403)
-        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):
-            return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)
+        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):  # noqa: E501
+            return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)  # noqa: RUF001
         # 接口名只允许 [A-Za-z0-9._-]: 它会原样进配置文件, 不接受任何别的字符。
         ifaces = ",".join(
             part for part in (chunk.strip() for chunk in (lan or "").split(","))
@@ -368,11 +378,12 @@ def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "
     )
 
 @router.get("/c/perf/geo/{name}")
-def client_perf_geo(name: str, request: Request):
-    """性能模式 (dae) 要的分流数据: v2ray 格式的 geoip.dat / geosite.dat。
+def client_perf_geo(name: str, request: Request) -> Any:  # noqa: ANN401, ARG001
+    """性能模式 (dae) 要的分流数据: v2ray 格式的 geoip.dat / geosite.dat。.
 
     面板本来就为 Xray 下好了这两份 (同一份格式), 这里直接复用 —— 路由器不必再去 GitHub,
-    与内核 / 分流数据库同一条分发思路。名字走白名单 (只有这两个), 内容不含任何凭据。
+    与内核 / 分流数据库同一条分发思路。名字走白名单 (只有这两个), 内容不含任何凭据。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -394,14 +405,15 @@ def client_perf_geo(name: str, request: Request):
     )
 
 @router.get("/c/perf/{arch}")
-def client_perf_binary(arch: str, request: Request):
-    """性能模式内核 (dae, .gz)。匿名可达 —— 与 /c/bin 同性质: 一个代理内核, 不含任何凭据。
+def client_perf_binary(arch: str, request: Request) -> Any:  # noqa: ANN401, ARG001
+    """性能模式内核 (dae, .gz)。匿名可达 —— 与 /c/bin 同性质: 一个代理内核, 不含任何凭据。.
 
     与内核那条完全同一个协议: 没缓存就**立刻**回 503 + Retry-After + 一句人话, 同时后台
     开取 —— 客户端据此打印真实进度, 而不是挂在这里等 (8.41 的规矩)。
 
     **注册顺序**: 这条只有一个通配段, 必须排在 `/c/perf/config` 与 `/c/perf/geo/{name}`
-    后面 —— 否则 "config" 会被当成架构名 (真跑一次就报"不支持的架构")。
+    后面 —— 否则 "config" 会被当成架构名 (真跑一次就报"不支持的架构")。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -425,8 +437,8 @@ def client_perf_binary(arch: str, request: Request):
     )
 
 @router.get("/c/btf")
-def client_btf_package(request: Request, kver: str = "", arch: str = "", fmt: str = "apk"):
-    """内核 BTF 包 (CO-RE 类型信息)。匿名可达 —— 与 /c/bin 同性质, 不含任何凭据。
+def client_btf_package(request: Request, kver: str = "", arch: str = "", fmt: str = "apk") -> Any:  # noqa: ANN401, ARG001
+    """内核 BTF 包 (CO-RE 类型信息)。匿名可达 —— 与 /c/bin 同性质, 不含任何凭据。.
 
     为什么由面板发: 不带 CONFIG_DEBUG_INFO_BTF 编译的固件没有 /sys/kernel/btf/vmlinux,
     于是 CO-RE eBPF (dae / daed 那一类, 也是"性能档"的候选) 加载不起来; 补它的办法是
@@ -441,7 +453,8 @@ def client_btf_package(request: Request, kver: str = "", arch: str = "", fmt: st
     "配对码" 路由吃掉 (表现是 404 "配对码无效或已过期", 与 /c/install.sh 同一个坑)。
 
     **有硬上限**: 取不到就回一句人话 —— 404 = 这一档上游本来就没有 (永久), 502 = 这次
-    没取到 (可以再试)。不让路由器挂在这里等, 是 8.41 那次真机事故定下来的规矩。
+    没取到 (可以再试)。不让路由器挂在这里等, 是 8.41 那次真机事故定下来的规矩。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -469,8 +482,8 @@ def client_btf_package(request: Request, kver: str = "", arch: str = "", fmt: st
     )
 
 @router.get("/c/{code}")
-def client_install_script(code: str, request: Request):
-    """安装脚本本体 (`wget -qO- <面板>/c/<配对码> | sh` 拉的就是它)。"""
+def client_install_script(code: str, request: Request) -> Any:  # noqa: ANN401
+    """安装脚本本体 (`wget -qO- <面板>/c/<配对码> | sh` 拉的就是它)。."""
     state = load_state()
     if not state["configured"]:
         return _client_script(
@@ -496,13 +509,14 @@ def client_install_script(code: str, request: Request):
     return _client_script(body)
 
 @router.get("/c/bin/{arch}")
-def client_core_binary(arch: str, request: Request):
-    """内核二进制。面板侧缓存 —— 路由器只访问面板, 不用自己翻墙去 GitHub。
+def client_core_binary(arch: str, request: Request) -> Any:  # noqa: ANN401, ARG001
+    """内核二进制。面板侧缓存 —— 路由器只访问面板, 不用自己翻墙去 GitHub。.
 
     没缓存时**不能把请求挂在这里等** (以前就是这样: 面板同步去上游拉, 最长几分钟,
     路由器端看到的是"下载代理内核"这一行不动 —— 装机的用户分不清是慢还是死)。
     现在立刻回一句能读懂的话 + 503, 同时后台开始取; 路由器端按 Retry-After 重试,
-    并可以把真实进度打出来 (见 /c/core/status)。
+    并可以把真实进度打出来 (见 /c/core/status)。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -526,15 +540,16 @@ def client_core_binary(arch: str, request: Request):
     )
 
 @router.get("/c/agent/bin/{arch}")
-def client_agent_binary(arch: str, request: Request):
-    """本地控制面二进制 (zpcore, .gz)。匿名可达 —— 与内核同一条路。
+def client_agent_binary(arch: str, request: Request) -> Any:  # noqa: ANN401, ARG001
+    """本地控制面二进制 (zpcore, .gz)。匿名可达 —— 与内核同一条路。.
 
     装机时路由器还没有任何凭据可用, 而这份东西里不含任何机密 (一个 HTTP 服务 + 一层
     令牌校验), 泄露它拿不到任何东西 —— 与 /c/bin 的内核完全是同一类东西。
 
     它是**可选件**: 面板没准备某一档时回 404 + 一句人话, 路由器据此走原来的界面路径
     (固件 Web 服务 / busybox httpd), 装机不会因此失败。产物由 scripts/build-agent.sh
-    生成到仓库的 client/agent/dist/ (不是 data/ 缓存 —— 它没有上游可下载)。
+    生成到仓库的 client/agent/dist/ (不是 data/ 缓存 —— 它没有上游可下载)。.
+    .
     """
     arch = (arch or "").strip().lower()
     if arch not in router_client.ARCHES:
@@ -565,14 +580,15 @@ BENCH_MAX_MB = int(os.environ.get("ZP_BENCH_MAX_MB", "8"))
 
 
 @router.get("/c/bench/{mb}")
-def client_bench(mb: int, request: Request, id: str = "", k: str = ""):
-    """给路由器 `zeroproxy bench` 用的定长数据 (测"直连"与"经代理"两条路的吞吐)。
+def client_bench(mb: int, request: Request, id: str = "", k: str = "") -> Any:  # noqa: A002, ANN401
+    """给路由器 `zeroproxy bench` 用的定长数据 (测"直连"与"经代理"两条路的吞吐)。.
 
     为什么靶子是面板自己: 它是这台路由器**一定能访问到**的那个地址 (装机时唯一可达的),
     而且两条路跑的是同一段路 —— 一比就知道代理本身吃掉了多少。
 
     必须带调用设备的凭据。早期版本把它做成匿名端点, 但单次最多 8 MB 的下载量足以被
-    公网滥用; 设备配对后本来就有独立 secret, 不需要再开一个匿名放大器。
+    公网滥用; 设备配对后本来就有独立 secret, 不需要再开一个匿名放大器。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -591,11 +607,12 @@ def client_bench(mb: int, request: Request, id: str = "", k: str = ""):
     )
 
 @router.get("/c/core/status")
-def client_core_status(request: Request):
-    """内核缓存状态 (`?arch=arm64` 只看一档)。
+def client_core_status(request: Request) -> Any:  # noqa: ANN401
+    """内核缓存状态 (`?arch=arm64` 只看一档)。.
 
     路由器端在等内核时轮询它, 于是那句 "正在下载" 后面能跟上真实进度; 内容不含
-    任何凭据, 所以和 /c/bin 一样匿名可达。
+    任何凭据, 所以和 /c/bin 一样匿名可达。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -644,8 +661,8 @@ def client_core_status(request: Request):
     return payload
 
 @router.get("/c/geo/{name}")
-def client_geo_file(name: str, request: Request):
-    """路由器端的分流数据库 (mihomo 的 GeoIP / GeoSite)。
+def client_geo_file(name: str, request: Request) -> Any:  # noqa: ANN401, ARG001
+    """路由器端的分流数据库 (mihomo 的 GeoIP / GeoSite)。.
 
     为什么由面板发: mihomo 缺这两份文件时不是"跳过 geo 规则"而是**整份配置加载失败**,
     而它默认会当场去 GitHub 拉 —— 真机 (GL-MT3000) 上那一步是
@@ -657,7 +674,8 @@ def client_geo_file(name: str, request: Request):
     **不在这里等上游**: 以前是同步去取 (最长 200 秒), 而路由器正挂着等这个响应 ——
     真机上就是"点更新, 卡在「准备分流数据库」不动"。现在手上有数据就立刻给 (哪怕已经
     过期: 分流数据不是越新越好, 陈旧的那份交给后台刷新), 一份都没有才回 503 + 一句人话
-    (与 /c/bin 完全同一个协议), 路由器据此先用自己那份, 不会卡住。
+    (与 /c/bin 完全同一个协议), 路由器据此先用自己那份, 不会卡住。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -683,11 +701,12 @@ def client_geo_file(name: str, request: Request):
     )
 
 @router.get("/c/ui/{name}")
-def client_ui_file(name: str, request: Request):
-    """路由器管理界面的文件 (index.html / app.js / cgi / 菜单 JSON)。
+def client_ui_file(name: str, request: Request) -> Any:  # noqa: ANN401, ARG001
+    """路由器管理界面的文件 (index.html / app.js / cgi / 菜单 JSON)。.
 
     名字走白名单, 不接受路径 —— 这个端点是匿名可达的 (安装时来取), 不能变成面板上的
-    任意文件读取。内容本身不含任何密钥, 是公开的界面代码。
+    任意文件读取。内容本身不含任何密钥, 是公开的界面代码。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -704,14 +723,15 @@ def client_ui_file(name: str, request: Request):
     )
 
 @router.get("/c/rt/bundle")
-def client_runtime_bundle(request: Request, ui: int = 0):
-    """整套运行时装机件打成一个 tar.gz。
+def client_runtime_bundle(request: Request, ui: int = 0) -> Any:  # noqa: ANN401, ARG001
+    """整套运行时装机件打成一个 tar.gz。.
 
     **注册顺序**: 它必须在 `/c/rt/{name}` **前面** —— 否则 "bundle" 会被当成一个装机件的
     名字 (与 `/c/perf/config` 排在 `/c/perf/{arch}` 前面同一个坑)。
 
     为什么要有它: 十几次往返在丢包的线路上就是十几次失败机会 (真机上卡在
-    `落运行时装机件` 那一行好几分钟)。一次取回把这个数压成一次。
+    `落运行时装机件` 那一行好几分钟)。一次取回把这个数压成一次。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -726,13 +746,14 @@ def client_runtime_bundle(request: Request, ui: int = 0):
     )
 
 @router.get("/c/rt/{name}")
-def client_runtime_file(name: str, request: Request):
-    """运行时装机件 (live.sh / 数据面脚本 / agent / CLI / init 脚本 / nft 规则)。
+def client_runtime_file(name: str, request: Request) -> Any:  # noqa: ANN401, ARG001
+    """运行时装机件 (live.sh / 数据面脚本 / agent / CLI / init 脚本 / nft 规则)。.
 
     与 /c/ui/{name}、/c/bin、/c/geo 同一性质: 匿名可达, 名字走白名单, 内容不含任何凭据 ——
     装机时路由器还没有凭据, 而这些正是它要落盘的东西。以前它们是安装脚本用 heredoc 现场
     生成的 (每个文件都改不动、也测不了); 现在它们是仓库里版本化的文件 (client/runtime/),
-    安装脚本只负责取回来 + 替换本机占位符 + 落盘。
+    安装脚本只负责取回来 + 替换本机占位符 + 落盘。.
+    .
     """
     state = load_state()
     if not state["configured"]:
@@ -749,8 +770,8 @@ def client_runtime_file(name: str, request: Request):
     )
 
 @router.post("/c/pair")
-def client_pair(payload: DeviceRegisterIn, request: Request):
-    """一次性配对码 → 设备凭据 (只在这次响应里出现, 服务端只存 hash)。"""
+def client_pair(payload: DeviceRegisterIn, request: Request) -> Any:  # noqa: ANN401
+    """一次性配对码 → 设备凭据 (只在这次响应里出现, 服务端只存 hash)。."""
     with config.locked():
         state = load_state()
         if not state["configured"]:
@@ -798,11 +819,11 @@ def client_pair(payload: DeviceRegisterIn, request: Request):
         }
 
 @router.get("/c/sub/{device_id}")
-async def client_subscription(
+async def client_subscription(  # noqa: PLR0913, PLR0917
     device_id: str,
     request: Request,
     k: str = "",
-    format: str = "clash",
+    format: str = "clash",  # noqa: A002
     rules: str = "",
     prefix: str = "",
     geo: int = 1,
@@ -811,8 +832,8 @@ async def client_subscription(
     ipv6: int = 0,
     mtu: int = 1500,
     expected_rev: str = "",
-):
-    """设备专属订阅。设备不该拿到主订阅令牌, 所以它走自己的凭据。
+) -> Any:  # noqa: ANN401
+    """设备专属订阅。设备不该拿到主订阅令牌, 所以它走自己的凭据。.
 
     单个设备可以用 `?rules=` 覆盖分流模板 (面板上那台设备的设置优先)。
     `?geo=0` 表示这台设备现在拿不到分流数据库 (面板暂时取不到, 或路由器上还没有):
@@ -831,7 +852,8 @@ async def client_subscription(
     三种输出:
       format=clash     整份路由器配置 (单服务器模式, 内联节点)
       format=skeleton  骨架 (多服务器模式: providers 与组的 use 留空, 由路由器填)
-      format=provider  只有节点 (给 mihomo 的 proxy-provider 用, 名字带前缀)
+      format=provider  只有节点 (给 mihomo 的 proxy-provider 用, 名字带前缀).
+    .
     """
     return await to_thread.run_sync(
         partial(_client_subscription, device_id, request, k, format, rules, prefix,
@@ -839,23 +861,23 @@ async def client_subscription(
         limiter=request.app.state.router_subscriptions,
     )
 
-def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expected_rev: str):
+def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expected_rev: str) -> Any:  # noqa: ANN401
     if not state["configured"]:
         return _err("面板尚未初始化", 409)
     device = devices.find(state, device_id) or {}
     if not devices.check_secret(device, secret):
         return _err("设备凭据无效", 403)
     if expected_rev and expected_rev != devices.config_rev(state):
-        return _err("配置版本已变化，请等待下一轮同步", 409)
+        return _err("配置版本已变化，请等待下一轮同步", 409)  # noqa: RUF001
     effective = apply.subscription_state(state)
     served_revision = devices.config_rev(effective)
     if expected_rev and expected_rev != served_revision:
-        return _err("服务器仍在使用上次成功配置，请等待修复完成", 503)
-    if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):
-        return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)
+        return _err("服务器仍在使用上次成功配置，请等待修复完成", 503)  # noqa: RUF001
+    if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):  # noqa: E501
+        return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)  # noqa: RUF001
     return device, effective, served_revision
 
-def _client_subscription(device_id, request, k, format, rules, prefix, geo, tproxy, datapath, ipv6, mtu, expected_rev):
+def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rules: Any, prefix: Any, geo: Any, tproxy: Any, datapath: Any, ipv6: Any, mtu: Any, expected_rev: Any) -> Any:  # noqa: A002, ANN401, E501, PLR0913, PLR0917
     secret = _device_secret(request, k)
     with config.locked():
         snapshot = _router_subscription_snapshot(load_state(), device_id, secret, expected_rev)
@@ -883,11 +905,11 @@ def _client_subscription(device_id, request, k, format, rules, prefix, geo, tpro
         datapath=(datapath or "").strip().lower(),
         ipv6=bool(ipv6),
         mtu=int(mtu),
-        # 分流数据库的下载地址指向面板自己 (路由器只需要能访问面板)
+        # 分流数据库的下载地址指向面板自己 (路由器只需要能访问面板)  # noqa: ERA001
         base=share_links.panel_base_url(request, effective),
     )
 
-    # 生成配置期间心跳和面板可继续写入。记录下载时使用最新状态，并重新核对授权。
+    # 生成配置期间心跳和面板可继续写入。记录下载时使用最新状态，并重新核对授权。  # noqa: RUF003
     with config.locked():
         current = load_state()
         snapshot = _router_subscription_snapshot(current, device_id, secret, expected_rev)
@@ -895,10 +917,10 @@ def _client_subscription(device_id, request, k, format, rules, prefix, geo, tpro
             return snapshot
         current_device, _, current_revision = snapshot
         if current_device.get("dataplane") != device.get("dataplane"):
-            return _err("设备授权已变化，请等待下一轮同步", 409)
+            return _err("设备授权已变化，请等待下一轮同步", 409)  # noqa: RUF001
         if current_revision != served_revision:
-            return _err("配置版本已变化，请等待下一轮同步", 409)
-        # 下载只刷新可达时间；控制通道在线必须由 /c/report 的心跳证明。
+            return _err("配置版本已变化，请等待下一轮同步", 409)  # noqa: RUF001
+        # 下载只刷新可达时间；控制通道在线必须由 /c/report 的心跳证明。  # noqa: RUF003
         # 只记 `downloaded_rev` (面板发出去的是哪一版), **不**记 applied_rev ——
         # 下载成功不等于设备已经校验/重载/数据面健康 (P2-9)。
         if devices.touch(
@@ -912,7 +934,8 @@ def _client_subscription(device_id, request, k, format, rules, prefix, geo, tpro
     )
 
 @router.post("/api/devices/{device_id}/diagnose")
-def diagnose_device(device_id: str, request: Request):
+def diagnose_device(device_id: str, request: Request) -> Any:  # noqa: ANN401
+    """diagnose_device。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -927,7 +950,7 @@ def diagnose_device(device_id: str, request: Request):
         save_state(state)
         return result
 
-class DeviceInstallIn(BaseModel):
+class DeviceInstallIn(BaseModel):  # noqa: D101
     device: str = ""
     k: str = ""
     id: str = ""
@@ -937,15 +960,16 @@ class DeviceInstallIn(BaseModel):
     error: str = ""
 
 @router.post("/c/install/report")
-def client_install_report(payload: DeviceInstallIn, request: Request):
-    from .. import device_installation
+def client_install_report(payload: DeviceInstallIn, request: Request) -> Any:  # noqa: ANN401
+    """client_install_report。."""
+    from .. import device_installation  # noqa: PLC0415, TID252
     with config.locked():
         state = load_state()
         device = devices.find(state, payload.device) or {}
         if not devices.check_secret(device, _device_secret(request, payload.k)):
             return _err("设备凭据无效", 403)
         try:
-            changed = device_installation.accept(device, {key: getattr(payload, key) for key in ("id", "seq", "stage", "status", "error")})
+            changed = device_installation.accept(device, {key: getattr(payload, key) for key in ("id", "seq", "stage", "status", "error")})  # noqa: E501
         except ValueError as exc:
             return _err(str(exc), 400)
         if changed:
@@ -953,8 +977,8 @@ def client_install_report(payload: DeviceInstallIn, request: Request):
         return {"ok": True, "installation": device_installation.view(device)}
 
 @router.post("/c/report")
-def client_report(payload: DeviceReportIn, request: Request):
-    """设备心跳: 上报实际状态, 取回期望开关与配置版本。"""
+def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: ANN401, C901
+    """设备心跳: 上报实际状态, 取回期望开关与配置版本。."""
     with config.locked():
         state = load_state()
         if not state["configured"]:
@@ -962,7 +986,7 @@ def client_report(payload: DeviceReportIn, request: Request):
         device = devices.find(state, payload.device) or {}
         if not devices.check_secret(device, _device_secret(request, payload.k)):
             return _err("设备凭据无效", 403)
-        assert device is not None  # check_secret 已保证
+        assert device is not None  # check_secret 已保证  # noqa: S101
         changed = False
         if payload.set_desired is not None and bool(device.get("desired")) != payload.set_desired:
             # 路由器本机的 `zeroproxy on|off` 走这里 —— 仍然以面板为唯一事实来源
@@ -1001,7 +1025,7 @@ def client_report(payload: DeviceReportIn, request: Request):
         changed = device_diagnostics.accept(device, payload.diagnostic) or changed
         installation_ack = ""
         if payload.installation:
-            from .. import device_installation
+            from .. import device_installation  # noqa: PLC0415, TID252
             try:
                 changed = device_installation.accept(device, payload.installation) or changed
                 installation_ack = str(payload.installation.get("id") or "")

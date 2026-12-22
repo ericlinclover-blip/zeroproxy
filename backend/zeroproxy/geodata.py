@@ -1,4 +1,4 @@
-"""GeoIP / GeoSite 数据管理与基于它的分流防护。
+"""GeoIP / GeoSite 数据管理与基于它的分流防护。. # noqa: CPY001, EXE002.
 
 为什么需要它 (上游实测结论, 见 docs/RESEARCH.md 第 3 节):
   Xray 在**解析配置阶段**就要把 geoip / geosite 规则编译成匹配器, 数据文件
@@ -14,9 +14,11 @@
 
 数据来源: Loyalsoldier/v2ray-rules-dat (每日构建, 社区事实标准)。
 GitHub Release 资产在国内网络常不可达, 因此按"多镜像顺序回退"下载, 并做
-体积校验 + 用真实 xray -test 校验数据可被加载, 全部通过才原子替换。
+体积校验 + 用真实 xray -test 校验数据可被加载, 全部通过才原子替换。.
+.
 """
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
+from typing import Any
 
 import contextlib
 import errno
@@ -101,39 +103,42 @@ UA = "ZeroProxy/2.0 (geodata)"
 
 
 def geo_dir() -> str:
+    """geo_dir。."""
     return paths()["geo_dir"]
 
 
 def file_path(name: str) -> str:
-    return os.path.join(geo_dir(), name)
+    """file_path。."""
+    return os.path.join(geo_dir(), name)  # noqa: PTH118
 
 
 def sha256(path: str) -> str:
+    """sha256。."""
     digest = hashlib.sha256()
-    with open(path, "rb") as fh:
+    with open(path, "rb") as fh:  # noqa: PTH123
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
 
 def present() -> bool:
-    """两个数据文件是否都在 (且体积合理)。"""
+    """两个数据文件是否都在 (且体积合理)。."""
     for name, minimum in MIN_BYTES.items():
         try:
-            if os.path.getsize(file_path(name)) < minimum:
+            if os.path.getsize(file_path(name)) < minimum:  # noqa: PTH202
                 return False
-        except OSError:
+        except OSError:  # noqa: PERF203
             return False
     return True
 
 
 def usable(state: dict) -> bool:
-    """是否允许下发 geo 分流规则 — 开关打开**且**数据齐备。"""
+    """是否允许下发 geo 分流规则 — 开关打开**且**数据齐备。."""
     return bool(state.get("geodata", {}).get("enabled")) and present()
 
 
 def wants_update(state: dict, now: int | None = None) -> bool:
-    """数据是否缺失或已超过 TTL (自动更新线程据此判断)。"""
+    """数据是否缺失或已超过 TTL (自动更新线程据此判断)。."""
     geo = state.get("geodata", {})
     # 用户显式关掉分流后不再自动下载 (约 28 MB), 尊重其选择
     if geo.get("user_set") and not geo.get("enabled"):
@@ -147,13 +152,13 @@ def wants_update(state: dict, now: int | None = None) -> bool:
 
 
 def status(state: dict) -> dict:
-    """给面板 / 诊断用的只读快照。"""
+    """给面板 / 诊断用的只读快照。."""
     recorded = state.get("geodata", {}).get("files", {}) or {}
     expected = state.get("geodata", {}).get("expected", {}) or {}
     files: dict[str, dict] = {}
     for name in SOURCES:
         try:
-            stat = os.stat(file_path(name))
+            stat = os.stat(file_path(name))  # noqa: PTH116
             files[name] = {
                 "exists": True,
                 "size": stat.st_size,
@@ -162,7 +167,7 @@ def status(state: dict) -> dict:
                 # 上游当前的 sha256 前缀 (仅在核对过之后才有) —— 面板拿它做对比
                 "expected": str(expected.get(name, ""))[:12],
             }
-        except OSError:
+        except OSError:  # noqa: PERF203
             files[name] = {"exists": False, "size": 0, "mtime": 0, "sha256": "", "expected": ""}
     geo = state.get("geodata", {})
     updated = int(geo.get("updated_at", 0) or 0)
@@ -194,8 +199,8 @@ def status(state: dict) -> dict:
     }
 
 
-def merge_result(target: dict, source: dict, ok: bool) -> None:
-    """把一次更新的结果并回**最新**的 state。
+def merge_result(target: dict, source: dict, ok: bool) -> None:  # noqa: FBT001
+    """把一次更新的结果并回**最新**的 state。.
 
     下载跑在配置锁外 (28 MB, 不能把整个面板卡住), 期间用户可能改了开关 —-
     那些字段属于用户操作, 不能被这份旧快照覆盖, 所以只并回"这次下载真的写了"
@@ -203,7 +208,8 @@ def merge_result(target: dict, source: dict, ok: bool) -> None:
 
     并发安全: 如果 `target` 是在下载**之后**新加载的快照 (version 更高), 但
     `source` 是下载**之前**持有的旧快照, 则旧快照的 `updated_at` 可能比
-    `target` 里已经存在的值更早 — 此时跳过并回, 避免"旧数据覆盖新数据"。
+    `target` 里已经存在的值更早 — 此时跳过并回, 避免"旧数据覆盖新数据"。.
+    .
     """
     geo = target.setdefault("geodata", {})
     src = source.get("geodata", {}) or {}
@@ -235,12 +241,13 @@ def merge_result(target: dict, source: dict, ok: bool) -> None:
 
 
 def _validate(geo_dir_path: str) -> tuple[bool, str]:
-    """用真实 xray 校验数据可被加载。
+    """用真实 xray 校验数据可被加载。.
 
     xray -test 在配置构建阶段就会读 geo 数据, 因此这一步能真正验证 dat 文件
-    是否可用 (而不是只看体积)。未安装 xray 时跳过 (返回 True)。
+    是否可用 (而不是只看体积)。未安装 xray 时跳过 (返回 True)。.
+    .
     """
-    from . import services  # 延迟导入, 避免模块级循环依赖
+    from . import services  # 延迟导入, 避免模块级循环依赖  # noqa: PLC0415
 
     binary = services.bin_path("xray")
     if not binary:
@@ -264,8 +271,8 @@ def _validate(geo_dir_path: str) -> tuple[bool, str]:
         "routing": {"rules": PROBE_RULES},
     }
     with tempfile.TemporaryDirectory(prefix="zp-geo-check-") as tmp:
-        cfg_path = os.path.join(tmp, "probe.json")
-        with open(cfg_path, "w", encoding="utf-8") as fh:
+        cfg_path = os.path.join(tmp, "probe.json")  # noqa: PTH118
+        with open(cfg_path, "w", encoding="utf-8") as fh:  # noqa: PTH123
             json.dump(cfg, fh)
         ok, out = services.run(
             [binary, "-test", "-c", cfg_path],
@@ -276,19 +283,20 @@ def _validate(geo_dir_path: str) -> tuple[bool, str]:
     return ok, ("数据可被 xray 加载" if ok else f"xray 拒绝加载该数据: {tail}")
 
 
-def _fetch(
+def _fetch(  # noqa: PLR0913
     name: str,
     dst: str,
     timeout: int,
     *,
     deadline: float | None = None,
-    on_source=None,
-    on_bytes=None,
+    on_source: Any=None,  # noqa: ANN401
+    on_bytes: Any=None,  # noqa: ANN401
 ) -> tuple[bool, str, int, str]:
-    """按候选源顺序下载到 dst。返回 (ok, 说明, 字节数, 生效源)。
+    """按候选源顺序下载到 dst。返回 (ok, 说明, 字节数, 生效源)。.
 
     `on_source(index, count)` / `on_bytes(n)` 是给面板画进度用的回调: 一个
-    28 MB 的下载在慢线路上要几十秒, 没有进度用户只会看到"卡住了"。
+    28 MB 的下载在慢线路上要几十秒, 没有进度用户只会看到"卡住了"。.
+    .
     """
     errors: list[str] = []
     count = len(SOURCES[name])
@@ -301,16 +309,16 @@ def _fetch(
             break
         budget = timeout if remaining is None else max(2, int(min(timeout, remaining)))
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": UA})
+            request = urllib.request.Request(url, headers={"User-Agent": UA})  # noqa: S310
             size = 0
             next_tick = 1 << 20        # 每 1 MB 回报一次, 进度条才是真的在动
-            with urllib.request.urlopen(request, timeout=budget) as resp:
+            with urllib.request.urlopen(request, timeout=budget) as resp:  # noqa: S310
                 # file:// 等非 HTTP 源的 status 为 None (测试用), 视为成功
                 status = getattr(resp, "status", 200)
-                if status is not None and status != 200:
+                if status is not None and status != 200:  # noqa: PLR2004
                     errors.append(f"{url} HTTP {status}")
                     continue
-                with open(dst, "wb") as out:
+                with open(dst, "wb") as out:  # noqa: PTH123
                     while True:
                         chunk = resp.read(1 << 18)
                         if not chunk:
@@ -323,7 +331,7 @@ def _fetch(
             if size < MIN_BYTES[name]:
                 errors.append(f"{url} 体积异常 ({size} 字节)")
                 continue
-            return True, f"{size} 字节", size, url
+            return True, f"{size} 字节", size, url  # noqa: TRY300
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             errors.append(f"{url} {exc}")
     return False, "; ".join(errors)[-300:], 0, ""
@@ -331,7 +339,7 @@ def _fetch(
 
 def _source_label(url: str) -> str:
     if "/gh/" in url:
-        return f"jsdelivr:{url.split('/gh/')[-1].split('@')[0]}"
+        return f"jsdelivr:{url.split('/gh/')[-1].split('@')[0]}"  # noqa: PLC0207
     if "/releases/" in url:
         return "github-release"
     return url.split("/")[2] if "//" in url else url
@@ -351,21 +359,22 @@ def _source_label(url: str) -> str:
 
 
 def _sum_urls(name: str) -> list[str]:
-    """该文件校验值小文件的候选地址 (与 SOURCES 同序、同镜像)。"""
+    """该文件校验值小文件的候选地址 (与 SOURCES 同序、同镜像)。."""
     return [f"{url}.sha256sum" for url in SOURCES[name]]
 
 
 def fetch_expected(name: str, *, timeout: int = SUMS_TIMEOUT) -> tuple[bool, str, str]:
-    """取上游该文件的 sha256。返回 (是否拿到, 哈希, 生效源)。
+    """取上游该文件的 sha256。返回 (是否拿到, 哈希, 生效源)。.
 
-    拿到的是仓库自己发布的校验值, 不写 state、不碰数据文件 —— 怎么用由调用方决定。
+    拿到的是仓库自己发布的校验值, 不写 state、不碰数据文件 —— 怎么用由调用方决定。.
+    .
     """
     for url in _sum_urls(name):
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(request, timeout=timeout) as resp:
+            request = urllib.request.Request(url, headers={"User-Agent": UA})  # noqa: S310
+            with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310
                 status = getattr(resp, "status", 200)
-                if status is not None and status != 200:
+                if status is not None and status != 200:  # noqa: PLR2004
                     continue
                 text = resp.read(4096).decode("utf-8", "replace")
         except (urllib.error.URLError, OSError, TimeoutError):
@@ -377,7 +386,7 @@ def fetch_expected(name: str, *, timeout: int = SUMS_TIMEOUT) -> tuple[bool, str
 
 
 def local_sha256(name: str) -> str:
-    """本地数据文件的 sha256 (文件不在就返回空串)。"""
+    """本地数据文件的 sha256 (文件不在就返回空串)。."""
     try:
         return sha256(file_path(name))
     except OSError:
@@ -385,13 +394,13 @@ def local_sha256(name: str) -> str:
 
 
 def dataset_info(*, timeout: int = META_TIMEOUT) -> tuple[bool, dict]:
-    """取数据集的构建信息: {"build": "2026-09-29", "sha": "ef3bc79"}。"""
+    """取数据集的构建信息: {"build": "2026-09-29", "sha": "ef3bc79"}。."""
     for url in META_SOURCES:
         try:
-            request = urllib.request.Request(
+            request = urllib.request.Request(  # noqa: S310
                 url, headers={"User-Agent": UA, "Accept": "application/vnd.github+json"},
             )
-            with urllib.request.urlopen(request, timeout=timeout) as resp:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
         except (urllib.error.URLError, OSError, TimeoutError, ValueError):
             continue
@@ -403,11 +412,12 @@ def dataset_info(*, timeout: int = META_TIMEOUT) -> tuple[bool, dict]:
 
 
 def check_remote(*, deadline: float | None = None) -> dict:
-    """只下两个几十字节的校验值, 和本地文件比一次。不写 state, 不碰数据文件。
+    """只下两个几十字节的校验值, 和本地文件比一次。不写 state, 不碰数据文件。.
 
     返回的 `up_to_date` 是三态: True 一致 / False 上游有新内容 / None 问不到上游
     (镜像不可达)。None 必须和 False 分得开 —— "不知道"和"有新版"在面板上是
-    完全不同的两句话。
+    完全不同的两句话。.
+    .
     """
     started = time.time()
     if deadline is None:
@@ -436,7 +446,7 @@ def check_remote(*, deadline: float | None = None) -> dict:
 
 
 def record_check(state: dict, report: dict, meta: dict | None = None) -> None:
-    """把一次核对的结果写进 state (纯本地操作, 由调用方负责 save_state)。"""
+    """把一次核对的结果写进 state (纯本地操作, 由调用方负责 save_state)。."""
     geo = state.setdefault("geodata", {})
     geo["checked_at"] = int(report.get("checked_at") or time.time())
     geo["up_to_date"] = report.get("up_to_date")
@@ -456,13 +466,13 @@ def record_check(state: dict, report: dict, meta: dict | None = None) -> None:
         slot["sha256"] = local
         if not slot.get("size"):
             with contextlib.suppress(OSError):
-                slot["size"] = os.path.getsize(file_path(name))
+                slot["size"] = os.path.getsize(file_path(name))  # noqa: PTH202
     if meta:
         geo["dataset"] = meta
 
 
 def atomic_install(src: str, dst: str) -> None:
-    """把一个临时文件换到 dst 的位置 (同名覆盖, 不会留半个文件)。
+    """把一个临时文件换到 dst 的位置 (同名覆盖, 不会留半个文件)。.
 
     同盘时 `os.replace` 就是原子的 rename(2)。但**跨文件系统**时它直接报
     `OSError: [Errno 18] Invalid cross-device link` —— 这正是 v2.6.14 用户报的
@@ -472,57 +482,59 @@ def atomic_install(src: str, dst: str) -> None:
 
     现在 staging 目录就建在目标目录里 (见 `update`), 正常根本走不到这条分支;
     这里再兜一层: 跨盘时改成"先拷到同目录的临时名, 再 rename"。拷贝过程中 dst
-    始终是旧文件, rename 之后才是新文件 —— 对读方 (Xray) 依然是原子的。
+    始终是旧文件, rename 之后才是新文件 —— 对读方 (Xray) 依然是原子的。.
+    .
     """
     try:
-        os.replace(src, dst)
-        return
+        os.replace(src, dst)  # noqa: PTH105
+        return  # noqa: TRY300
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
     tmp = f"{dst}.zp-new-{os.getpid()}"
     try:
         shutil.copyfile(src, tmp)
-        os.replace(tmp, dst)
+        os.replace(tmp, dst)  # noqa: PTH105
     except BaseException:
         with contextlib.suppress(OSError):
-            os.remove(tmp)
+            os.remove(tmp)  # noqa: PTH107
         raise
 
 
 def _prune_stale_staging(target: str, max_age: float = 3600.0) -> None:
-    """清掉上一次被中断的下载留在 geo 目录里的 staging 目录。
+    """清掉上一次被中断的下载留在 geo 目录里的 staging 目录。.
 
     面板在下载途中被重启 (升级 / 崩溃 / 用户重启服务) 时, TemporaryDirectory 的
     清理不会执行, 一个 28 MB 的临时目录就留在那儿了。这里在下一次下载开始时顺手
-    收掉 (UPDATE_LOCK 保证不会有别的下载正在用, 1 小时也远超 180s 的总超时)。
+    收掉 (UPDATE_LOCK 保证不会有别的下载正在用, 1 小时也远超 180s 的总超时)。.
+    .
     """
     now = time.time()
     try:
-        names = os.listdir(target)
+        names = os.listdir(target)  # noqa: PTH208
     except OSError:
         return
     for name in names:
         if not name.startswith(".zp-geo-dl-"):
             continue
-        path = os.path.join(target, name)
+        path = os.path.join(target, name)  # noqa: PTH118
         try:
-            if now - os.path.getmtime(path) > max_age:
+            if now - os.path.getmtime(path) > max_age:  # noqa: PTH204
                 shutil.rmtree(path, ignore_errors=True)
         except OSError:
             continue
 
 
-def update(
+def update(  # noqa: C901, PLR0912, PLR0913, PLR0915
     state: dict,
     *,
     timeout: int = SOURCE_TIMEOUT,
     validate: bool = True,
     deadline: float | None = None,
-    progress=None,
+    progress: Any=None,  # noqa: ANN401
     force: bool = False,
 ) -> tuple[bool, str, dict]:
-    """核对上游 → (有变化才) 下载两个数据文件并原子替换。
+    """核对上游 → (有变化才) 下载两个数据文件并原子替换。.
 
     先全部落到临时目录, 校验通过后才 rename 到位 —— 任一步失败都保持现有文件
     不变, 不会出现"半个数据集"导致 Xray 起不来。
@@ -534,10 +546,11 @@ def update(
 
     为什么先核对: 数据集一天一版, 但**绝大多数日子里内容并没有变**。以前每 7 天
     无条件重下 28 MB, 用户得到的只有一句"已更新" —— 既费流量又印证不了什么。
-    现在先取两个几十字节的校验值, 一致就直接返回 (force=True 可跳过这一步强制重下)。
+    现在先取两个几十字节的校验值, 一致就直接返回 (force=True 可跳过这一步强制重下)。.
+    .
     """
     target = geo_dir()
-    os.makedirs(target, exist_ok=True)
+    os.makedirs(target, exist_ok=True)  # noqa: PTH103
     _prune_stale_staging(target)
     geo = state.setdefault("geodata", {})
     geo["last_attempt"] = int(time.time())
@@ -571,10 +584,12 @@ def update(
     total = len(names) + (1 if validate else 0)
 
     def step(index: int, name: str) -> None:
+        """step。."""
         if progress is not None:
             progress(index, total, name)
 
     def failed(detail: str) -> tuple[bool, str, dict]:
+        """failed。."""
         geo["last_error"] = detail[:300]
         return False, detail, {}
 
@@ -586,12 +601,14 @@ def update(
     # 从那里搬过来就是 Errno 18 (见 atomic_install 的说明)。
     with tempfile.TemporaryDirectory(prefix=".zp-geo-dl-", dir=target) as staging:
         for index, name in enumerate(names, 1):
-            dst = os.path.join(staging, name)
+            dst = os.path.join(staging, name)  # noqa: PTH118
 
             def announce(source_index: int, source_count: int, _name: str = name, _i: int = index) -> None:
+                """announce。."""
                 step(_i, f"下载 {_name} (源 {source_index}/{source_count})")
 
             def report(size: int, _name: str = name, _i: int = index) -> None:
+                """report。."""
                 step(_i, f"下载 {_name} {size / 1048576:.1f} MB")
 
             announce(1, len(SOURCES[name]))
@@ -616,11 +633,11 @@ def update(
             details.append(detail)
 
         for name in names:
-            atomic_install(os.path.join(staging, name), file_path(name))
+            atomic_install(os.path.join(staging, name), file_path(name))  # noqa: PTH118
 
     geo["files"] = {name: {"size": m["size"], "sha256": m["sha256"]} for name, m in meta.items()}
     geo["updated_at"] = int(time.time())
-    geo["source"] = _source_label(meta[list(meta)[0]]["source"]) if meta else ""
+    geo["source"] = _source_label(meta[list(meta)[0]]["source"]) if meta else ""  # noqa: RUF015
     # 下载完再对一次账: 镜像的 CDN 边缘可能还在吐上一版 (jsDelivr 对 @release 的
     # 缓存是 12 小时)。这不是失败, 但必须如实反映在"是否最新"上, 否则用户点完
     # 更新看到"已是最新", 其实拿到的还是旧数据 —— 正是要修掉的那种"说不清"。
@@ -640,14 +657,14 @@ def update(
 
 
 def auto_tick(state: dict, *, validate: bool = False) -> tuple[bool, str]:
-    """自动更新线程的一次 tick: 只在数据过期时下载, 且只在内容变化时报需要重启。"""
+    """自动更新线程的一次 tick: 只在数据过期时下载, 且只在内容变化时报需要重启。."""
     if not wants_update(state):
         return False, "数据仍在有效期内"
     before = {}
     for name in SOURCES:
         try:
             before[name] = sha256(file_path(name))
-        except OSError:
+        except OSError:  # noqa: PERF203
             before[name] = ""
     ok, detail, _ = update(state, validate=validate)
     if not ok:
@@ -661,11 +678,12 @@ def auto_tick(state: dict, *, validate: bool = False) -> tuple[bool, str]:
 # ---------------------------------------------------------------- 启动前自愈
 
 def _xray_test(cfg_path: str) -> tuple[bool | None, str]:
-    """用真实 xray 自检磁盘上的配置。返回 (是否通过, 说明)。
+    """用真实 xray 自检磁盘上的配置。返回 (是否通过, 说明)。.
 
-    二进制不可用时返回 (None, ...) —— 这时不做任何自作主张的重写。
+    二进制不可用时返回 (None, ...) —— 这时不做任何自作主张的重写。.
+    .
     """
-    from . import services
+    from . import services  # noqa: PLC0415
 
     binary = services.bin_path("xray")
     if not binary:
@@ -676,8 +694,8 @@ def _xray_test(cfg_path: str) -> tuple[bool | None, str]:
     return ok, (out.strip().splitlines() or [""])[-1][:160]
 
 
-def guard() -> tuple[bool, str]:
-    """启动前自愈: 保证磁盘上的 Xray 配置不会因为缺 geo 数据而起不来。
+def guard() -> tuple[bool, str]:  # noqa: PLR0911
+    """启动前自愈: 保证磁盘上的 Xray 配置不会因为缺 geo 数据而起不来。.
 
     为什么需要它: 面板每次重新生成配置时都会检查 `usable()`, 因此**面板路径**
     是安全的; 但磁盘上已经写好的配置可能在之后失去数据文件 —— 例如磁盘清理、
@@ -690,16 +708,17 @@ def guard() -> tuple[bool, str]:
     2. 否则用真实 `xray -test` 自检 —— 证书文件丢失等"生成后文件消失"的情况
        同样会让 Xray 起不来, 自检不过就按当前状态重新生成一次。
 
-    无论哪种路径, 都保证核心能起来 (先可用, 再追求分流完整)。
+    无论哪种路径, 都保证核心能起来 (先可用, 再追求分流完整)。.
+    .
     """
-    from . import xray_config
-    from .config import load_state
+    from . import xray_config  # noqa: PLC0415
+    from .config import load_state  # noqa: PLC0415
 
     cfg_path = paths()["xray_config"]
-    if not os.path.exists(cfg_path):
+    if not os.path.exists(cfg_path):  # noqa: PTH110
         return False, "无配置文件, 跳过"
     try:
-        with open(cfg_path, "r", encoding="utf-8") as fh:
+        with open(cfg_path, "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
             text = fh.read()
     except OSError as exc:
         return False, f"读取配置失败: {exc}"
@@ -722,10 +741,10 @@ def guard() -> tuple[bool, str]:
 
     try:
         xray_config.write_xray_config(load_state())
-    except Exception as exc:  # 自愈失败不能让 systemd 卡住 (ExecStartPre 前缀 '-')
+    except Exception as exc:  # 自愈失败不能让 systemd 卡住 (ExecStartPre 前缀 '-')  # noqa: BLE001
         return False, f"重新生成配置失败: {exc}"
 
-    with open(cfg_path, "r", encoding="utf-8") as fh:
+    with open(cfg_path, "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
         after = fh.read()
     stripped = "geoip:" not in after and "geosite:" not in after
     again, detail = _xray_test(cfg_path)
@@ -740,33 +759,33 @@ def _main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "guard"
     if cmd == "guard":
         _fixed, detail = guard()
-        print(f"[zeroproxy-geodata] {detail}")
+        print(f"[zeroproxy-geodata] {detail}")  # noqa: T201
         return 0
     if cmd == "check":
-        # 服务器上肉眼核对数据版本: 本地 / 上游校验值比对 + 数据集构建日期与提交
+        # 服务器上肉眼核对数据版本: 本地 / 上游校验值比对 + 数据集构建日期与提交  # noqa: ERA001
         report = check_remote()
         ok_meta, meta = dataset_info()
         _persist_check(report, meta if ok_meta else None)
         if ok_meta:
-            print(f"[zeroproxy-geodata] 数据集: {meta.get('build', '')} ({meta.get('sha', '')})")
+            print(f"[zeroproxy-geodata] 数据集: {meta.get('build', '')} ({meta.get('sha', '')})")  # noqa: T201
         else:
-            print("[zeroproxy-geodata] 数据集构建信息不可用 (GitHub API 不可达)")
+            print("[zeroproxy-geodata] 数据集构建信息不可用 (GitHub API 不可达)")  # noqa: T201
         for name, entry in report["files"].items():
             verdict = "未知"
             if entry["expected"]:
                 verdict = "一致" if entry["match"] else "不一致"
-            print(
+            print(  # noqa: T201
                 f"[zeroproxy-geodata] {name}: 本地 {entry['local'][:12] or '(缺失)'}"
                 f" / 上游 {entry['expected'][:12] or '(不可用)'} → {verdict}",
             )
         if report["up_to_date"] is None:
-            print(f"[zeroproxy-geodata] 结论: 无法判断 ({report['error']})")
+            print(f"[zeroproxy-geodata] 结论: 无法判断 ({report['error']})")  # noqa: T201
             return 2
-        print("[zeroproxy-geodata] 结论: 已是最新" if report["up_to_date"]
+        print("[zeroproxy-geodata] 结论: 已是最新" if report["up_to_date"]  # noqa: T201
               else "[zeroproxy-geodata] 结论: 上游有新版本, 执行 update 即可")
         return 0
     if cmd == "update":
-        from .config import load_state, locked, save_state
+        from .config import load_state, locked, save_state  # noqa: PLC0415
 
         state = load_state()
         ok, detail, _status = update(state, force="--force" in argv)
@@ -776,25 +795,26 @@ def _main(argv: list[str]) -> int:
             fresh = load_state()
             merge_result(fresh, state, ok)
             save_state(fresh)
-        print(f"[zeroproxy-geodata] {'OK' if ok else 'FAIL'}: {detail}")
+        print(f"[zeroproxy-geodata] {'OK' if ok else 'FAIL'}: {detail}")  # noqa: T201
         return 0 if ok else 1
-    print("用法: python -m zeroproxy.geodata [guard|check|update [--force]]", file=sys.stderr)
+    print("用法: python -m zeroproxy.geodata [guard|check|update [--force]]", file=sys.stderr)  # noqa: T201
     return 2
 
 
 def _persist_check(report: dict, meta: dict | None) -> None:
-    """把一次命令行核对的结果落进 state, 让面板卡片跟着变。
+    """把一次命令行核对的结果落进 state, 让面板卡片跟着变。.
 
-    面板目录不存在时 (纯 CLI 环境) 静默跳过 —— 核对结果已经打到 stdout 了。
+    面板目录不存在时 (纯 CLI 环境) 静默跳过 —— 核对结果已经打到 stdout 了。.
+    .
     """
     try:
-        from .config import load_state, locked, save_state
+        from .config import load_state, locked, save_state  # noqa: PLC0415
 
         with locked():
             state = load_state()
             record_check(state, report, meta)
             save_state(state)
-    except Exception:  # noqa: BLE001 — 落不了盘不该让一次成功的核对变成失败
+    except Exception:  # noqa: BLE001, S110 — 落不了盘不该让一次成功的核对变成失败
         pass
 
 

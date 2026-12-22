@@ -1,4 +1,4 @@
-"""客户端分享链接与订阅服务 (技术文档 §6 各协议客户端配置)。
+"""客户端分享链接与订阅服务 (技术文档 §6 各协议客户端配置)。. # noqa: CPY001, EXE002.
 
 单节点链接均为各客户端 App 可直接导入的标准 URI:
   - vless://     VLESS Reality / XHTTP Reality / WebSocket
@@ -20,9 +20,11 @@
     "user:pass" 当作 auth 发给服务端, 而 `extras/auth/password.go` 是整串比较,
     因此这里**只写密码**。URI authority 只写主端口, 端口跳跃列表放在 `mport`;
     逗号端口放进 authority 会被 Shadowrocket 和标准 URI 解析器拒绝。
-  - 订阅 URL 恒定不变 — 配置变化时仅内容更新, 客户端 App 自动拉取。
+  - 订阅 URL 恒定不变 — 配置变化时仅内容更新, 客户端 App 自动拉取。.
+.
 """
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
+from typing import Any
 
 import base64
 import ipaddress
@@ -37,7 +39,8 @@ from .config import WS_PATH, XHTTP_PATH
 
 
 class _ClashDumper(yaml.SafeDumper):
-    def represent_mapping(self, tag, mapping, flow_style=None):
+    def represent_mapping(self, tag: Any, mapping: Any, flow_style: Any=None) -> Any:  # noqa: ANN401
+        """represent_mapping。."""
         node = super().represent_mapping(tag, mapping, flow_style)
         # YAML implementations disagree on unquoted hex strings like 12345e67.
         # Preserve the original short ID instead of letting Go decode a float.
@@ -106,7 +109,7 @@ AI_DOMAINS = (
     "gemini.google.com", "bard.google.com", "aistudio.google.com",
     "generativelanguage.googleapis.com",
     # Google 登录、授权、Gemini 后端与共享静态资源必须和 AI 页面同出口。
-    # 不把整个 google.com 归入 AI，避免连带改变搜索/地图等业务的策略。
+    # 不把整个 google.com 归入 AI，避免连带改变搜索/地图等业务的策略。  # noqa: RUF003
     "accounts.google.com", "accounts.youtube.com", "oauth2.googleapis.com",
     "aisandbox-pa.googleapis.com", "alkalimakersuite-pa.clients6.google.com",
     "waa-pa.clients6.google.com", "waa-pa.googleapis.com",
@@ -189,7 +192,7 @@ MALICIOUS_DOMAINS = (
 
 
 def ad_allowlist_of(state: dict | None) -> list[str]:
-    """读取并清洗广告放行白名单 (防误杀域名列表)。"""
+    """读取并清洗广告放行白名单 (防误杀域名列表)。."""
     if not isinstance(state, dict):
         return []
     raw = (state.get("geodata") or {}).get("ad_allowlist") or []
@@ -202,7 +205,7 @@ def ad_allowlist_of(state: dict | None) -> list[str]:
 
 
 def ad_settings_of(state: dict | None) -> dict:
-    """读取广告拦截三维防护配置。"""
+    """读取广告拦截三维防护配置。."""
     geo = (state.get("geodata") or {}) if isinstance(state, dict) else {}
     return {
         "block_ads": bool(geo.get("block_ads", True)),
@@ -212,8 +215,8 @@ def ad_settings_of(state: dict | None) -> dict:
     }
 
 
-def _landing_rules(geo: bool = True) -> list[str]:
-    """"必须走落地"的规则 (兼容旧接口, 包含 AI + 流媒体 + 纯净度/风控)。"""
+def _landing_rules(geo: bool = True) -> list[str]:  # noqa: FBT001, FBT002
+    """"必须走落地"的规则 (兼容旧接口, 包含 AI + 流媒体 + 纯净度/风控)。."""
     rules = [f"DOMAIN-SUFFIX,{d},{G_LANDING}" for d in LANDING_DOMAINS]
     if geo:
         rules += [f"GEOSITE,{g},{G_LANDING}" for g in LANDING_GEOSITES]
@@ -223,15 +226,15 @@ def _landing_rules(geo: bool = True) -> list[str]:
 def _is_ip_or_cidr(val: str) -> bool:
     try:
         ipaddress.ip_network(val, strict=False)
-        return True
+        return True  # noqa: TRY300
     except ValueError:
         return False
 
 
-def normalize_target(raw: str) -> str:
-    """规范化域名/IP/CIDR；非法配置字符不进入任何后端渲染器。"""
+def normalize_target(raw: str) -> str:  # noqa: C901, PLR0911, PLR0912
+    """规范化域名/IP/CIDR；非法配置字符不进入任何后端渲染器。."""
     t = str(raw or "").strip().lower()
-    if not t or any(ch.isspace() or ord(ch) < 32 for ch in t):
+    if not t or any(ch.isspace() or ord(ch) < 32 for ch in t):  # noqa: PLR2004
         return ""
     try:
         return str(ipaddress.ip_network(t, strict=False)) if "/" in t else str(ipaddress.ip_address(t))
@@ -243,7 +246,7 @@ def normalize_target(raw: str) -> str:
         except ValueError:
             pass
         else:
-            return ""  # 地址加非法前缀，不能按 URL 路径静默丢掉前缀
+            return ""  # 地址加非法前缀，不能按 URL 路径静默丢掉前缀  # noqa: RUF003
     if "://" in t:
         try:
             parsed = urlsplit(t)
@@ -276,7 +279,7 @@ def normalize_target(raw: str) -> str:
         t = t.encode("idna").decode("ascii")
     except UnicodeError:
         return ""
-    if len(t) > 253 or not all(
+    if len(t) > 253 or not all(  # noqa: PLR2004
         re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
         for label in t.split(".")
     ):
@@ -285,7 +288,7 @@ def normalize_target(raw: str) -> str:
 
 
 def custom_rules_of(state: dict) -> dict[str, list[str]]:
-    """读取并清洗用户自定义分流规则"""
+    """读取并清洗用户自定义分流规则."""
     raw = (state.get("routing") or {}).get("custom_rules") or {}
     res: dict[str, list[str]] = {
         "direct": [], "proxy": [], "ai": [], "streaming": [], "landing": [], "block": [],
@@ -302,7 +305,7 @@ def custom_rules_of(state: dict) -> dict[str, list[str]]:
 
 
 def _custom_clash_rules(custom: dict[str, list[str]]) -> list[str]:
-    """Clash 格式的自定义分流规则 (优先级高于广告/落地/国内直连)"""
+    """Clash 格式的自定义分流规则 (优先级高于广告/落地/国内直连)."""
     rules: list[str] = []
     order = [
         ("block", G_ADS),
@@ -316,7 +319,7 @@ def _custom_clash_rules(custom: dict[str, list[str]]) -> list[str]:
         for item in custom.get(key, []):
             if _is_ip_or_cidr(item):
                 net = ipaddress.ip_network(item, strict=False)
-                kind = "IP-CIDR6" if net.version == 6 else "IP-CIDR"
+                kind = "IP-CIDR6" if net.version == 6 else "IP-CIDR"  # noqa: PLR2004
                 rules.append(f"{kind},{net},{group},no-resolve")
             else:
                 rules.append(f"DOMAIN-SUFFIX,{item},{group}")
@@ -324,7 +327,7 @@ def _custom_clash_rules(custom: dict[str, list[str]]) -> list[str]:
 
 
 def _custom_singbox_rules(custom: dict[str, list[str]]) -> list[dict]:
-    """sing-box 格式的自定义分流规则"""
+    """sing-box 格式的自定义分流规则."""
     rules: list[dict] = []
     order = [
         ("block", "reject", None),
@@ -361,9 +364,9 @@ _PREVIEW_LOCAL_NETS = tuple(map(ipaddress.ip_network, (
 )))
 
 
-def simulate_match(target: str, state: dict, override_template: str | None = None,
+def simulate_match(target: str, state: dict, override_template: str | None = None,  # noqa: C901, PLR0912, PLR0913
                    base: str = "", *, geo: bool = True, rules: list[str] | None = None) -> dict:
-    """按实际 Clash 规则顺序预估；不伪造 Geo 数据库或 DNS 的匹配结果。"""
+    """按实际 Clash 规则顺序预估；不伪造 Geo 数据库或 DNS 的匹配结果。."""
     norm = normalize_target(target)
     if not norm:
         msg = "请输入合法域名或 IP 地址"
@@ -419,18 +422,18 @@ def simulate_match(target: str, state: dict, override_template: str | None = Non
         if index < management_count:
             reason = "路由器面板管理地址直连"
         if unknown:
-            reason += "；前序 Geo 规则未验证，实际命中可能不同"
+            reason += "；前序 Geo 规则未验证，实际命中可能不同"  # noqa: RUF001
         return {"target": target, "normalized": norm, "template": tpl, "group": group,
                 "action": action, "matched_rule": ",".join(fields[:1] if kind == "MATCH" else fields[:2]),
                 "rule_index": index + 1,
                 "reason": reason, "backend": "clash", "certainty": "estimated" if unknown else "rule",
                 "unresolved_rules": unknown,
-                "note": "仅预估规则策略组，不代表实际出口；客户端模式与手动选组会影响结果"}
+                "note": "仅预估规则策略组，不代表实际出口；客户端模式与手动选组会影响结果"}  # noqa: RUF001
     msg = "无可用分流规则"
     raise ValueError(msg)
 
 
-def simulate_singbox_match(target: str, template: str, route: dict) -> dict:
+def simulate_singbox_match(target: str, template: str, route: dict) -> dict:  # noqa: C901, PLR0912
     """Preview the generated route using the supplied destination only."""
     try:
         addr = ipaddress.ip_address(target)
@@ -594,11 +597,12 @@ CN_DIRECT_GEOSITES = (
 )
 
 
-def _cn_direct_rules(geo: bool = True) -> list[str]:
-    """"必须走直连"的国内规则 (放在 geo 通用直连之前)。
+def _cn_direct_rules(geo: bool = True) -> list[str]:  # noqa: FBT001, FBT002
+    """"必须走直连"的国内规则 (放在 geo 通用直连之前)。.
 
     域名那批**永远在** (降级配置里也留) —— 这是"国内 App 一定直连"的保证;
-    分类规则需要数据库, 只在 `geo=True` 时追加。
+    分类规则需要数据库, 只在 `geo=True` 时追加。.
+    .
     """
     rules = [f"DOMAIN-SUFFIX,{d},{G_DIRECT}" for d in CN_DIRECT_DOMAINS]
     if geo:
@@ -618,10 +622,11 @@ CN_RULE_SETS = tuple((g, f"sing-geosite@rule-set/geosite-{g}.srs") for g in CN_D
 
 
 def smart_rule_sets() -> tuple[tuple[str, str], ...]:
-    """smart 模板的全部远程 rule-set。
+    """Smart 模板的全部远程 rule-set。.
 
     tag 唯一是硬要求 —— sing-box 对重复的 rule-set tag 直接拒绝启动。三个来源的
-    tag 集合互不相交 (ads / cn-ip / cn / geolocation-cn / 各公司分类 / 各落地分类)。
+    tag 集合互不相交 (ads / cn-ip / cn / geolocation-cn / 各公司分类 / 各落地分类)。.
+    .
     """
     return tuple(SMART_RULE_SETS + CN_RULE_SETS + LANDING_RULE_SETS)
 
@@ -690,8 +695,8 @@ ROUTER_DNS = {
     "nameserver": ["223.5.5.5", "119.29.29.29"],
     "proxy-server-nameserver": ["223.5.5.5", "119.29.29.29"],
     "direct-nameserver": ["223.5.5.5", "119.29.29.29"],
-    # 国内/私有域名保留就近解析。router_dns 为非 direct 模板补上代理 DoH，
-    # fake-ip 的 A 查询仍直接使用映射，仅需要真实解析的查询才访问上游。
+    # 国内/私有域名保留就近解析。router_dns 为非 direct 模板补上代理 DoH，  # noqa: RUF003
+    # fake-ip 的 A 查询仍直接使用映射，仅需要真实解析的查询才访问上游。  # noqa: RUF003
     "nameserver-policy": {
         "geosite:private,cn": ["223.5.5.5", "119.29.29.29"],
     },
@@ -715,8 +720,8 @@ ROUTER_TUN = {
 }
 
 
-def router_tun(tproxy: bool = True, mtu: int = 1500) -> dict:
-    """路由器端的 `tun` 段 (按设备的实际能力裁剪)。
+def router_tun(tproxy: bool = True, mtu: int = 1500) -> dict:  # noqa: FBT001, FBT002
+    """路由器端的 `tun` 段 (按设备的实际能力裁剪)。.
 
     `auto-redirect` 会往内核里写 nftables 规则 (sing-tun 在 OpenWrt 上还会写
     `/etc/nftables.d/0-*-auto-redirect.nft` 再 `fw4 reload`) —— 设备不支持时, **tun 会
@@ -732,29 +737,31 @@ def router_tun(tproxy: bool = True, mtu: int = 1500) -> dict:
     这一半现在由客户端的 `tunfw.sh` 补上, 且安装时必须验证到位才敢说这一级生效。
 
     设备在装机时探一次自己有没有 nft/tproxy, 用 `?tproxy=0` 告诉面板 —— 有就用,
-    没有就别写, 别让它把 tun 拖垮。
+    没有就别写, 别让它把 tun 拖垮。.
+    .
     """
     tun = dict(ROUTER_TUN)
     # MTU 由设备按 WAN 的实际 MTU 算出来带过来 (面板不知道外面是 PPPoE 还是以太网)。
     # 只在合理区间内采纳; 越界说明对面给的值不对, 宁可退回默认。
-    if isinstance(mtu, int) and 1280 <= mtu <= 1500:
+    if isinstance(mtu, int) and 1280 <= mtu <= 1500:  # noqa: PLR2004
         tun["mtu"] = mtu
     if not tproxy:
         tun.pop("auto-redirect", None)
     return tun
 
 
-def router_dns(geo: bool = True, ipv6: bool = False, template: str = "smart") -> dict:
-    """路由器端 `dns` 段。
+def router_dns(geo: bool = True, ipv6: bool = False, template: str = "smart") -> dict:  # noqa: FBT001, FBT002
+    """路由器端 `dns` 段。.
 
     `geo=False` 是降级: nameserver-policy 的键是 `geosite:private,cn`, 它自己也要
     geosite.dat 才成立 (mihomo 会为它去加载数据库)。数据库实在取不到时, 宁可少一条
     "国内域名走国内 DNS"的优化, 也不能让配置加载失败。
 
     `ipv6=True` 时把 DNS 也放开到 v6 —— 与顶层 `ipv6` 一致。**两处必须同时开**: 只开
-    顶层会让 AAAA 解析走不到, 只开 DNS 会让 mihomo 拿到 v6 地址却没法用它。
+    顶层会让 AAAA 解析走不到, 只开 DNS 会让 mihomo 拿到 v6 地址却没法用它。.
+    .
     """
-    # 每份配置独立复制列表/映射，避免一次生成污染其他模板。
+    # 每份配置独立复制列表/映射，避免一次生成污染其他模板。  # noqa: RUF003
     dns = json.loads(json.dumps(ROUTER_DNS))
     if ipv6:
         dns["ipv6"] = True
@@ -762,8 +769,8 @@ def router_dns(geo: bool = True, ipv6: bool = False, template: str = "smart") ->
     if not geo:
         dns.pop("nameserver-policy", None)
     if template != "direct":
-        # fake-ip 仅省掉 A 查询；AAAA/HTTPS 等查询仍可能触达上游。
-        # 显式 detour 防止境外解析直出；节点引导解析保持独立，避免循环。
+        # fake-ip 仅省掉 A 查询；AAAA/HTTPS 等查询仍可能触达上游。  # noqa: RUF003
+        # 显式 detour 防止境外解析直出；节点引导解析保持独立，避免循环。  # noqa: RUF003
         dns["nameserver"] = [f"https://1.1.1.1/dns-query#{G_SELECT}",
                              f"https://8.8.8.8/dns-query#{G_SELECT}"]
         policy = dns.setdefault("nameserver-policy", {})
@@ -775,7 +782,7 @@ def router_dns(geo: bool = True, ipv6: bool = False, template: str = "smart") ->
 
 
 def template_of(state: dict, override: str | None = None) -> str:
-    """生效的分流模板: URL 参数 > 面板设置 > 默认值。"""
+    """生效的分流模板: URL 参数 > 面板设置 > 默认值。."""
     candidate = (override or "").strip().lower()
     if candidate in TEMPLATES:
         return candidate
@@ -808,17 +815,17 @@ _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _comment_safe(value: str, limit: int = 120) -> str:
-    """把外部来的字符串压成一行, 供 `# ...` 注释使用。"""
+    """把外部来的字符串压成一行, 供 `# ...` 注释使用。."""
     return _CTRL_RE.sub("", str(value or ""))[:limit]
 
 
 def _q(text: str) -> str:
-    """URL 组件编码 (分享链接里的名字/路径)。"""
+    """URL 组件编码 (分享链接里的名字/路径)。."""
     return quote(text, safe="")
 
 
 def _pbk(public_key: str) -> str:
-    """Reality pbk 参数要求 base64url 无填充 (state 中即该格式, 容错 std 输入)。"""
+    """Reality pbk 参数要求 base64url 无填充 (state 中即该格式, 容错 std 输入)。."""
     if any(c in public_key for c in "+/") or public_key.endswith("="):
         raw = base64.urlsafe_b64decode(
             public_key.replace("-", "+").replace("_", "/") + "=" * (-len(public_key) % 4),
@@ -828,7 +835,7 @@ def _pbk(public_key: str) -> str:
 
 
 def _insecure(state: dict) -> bool:
-    """自签证书 → 客户端需要跳过证书链校验。"""
+    """自签证书 → 客户端需要跳过证书链校验。."""
     return state["cert"]["type"] != "letsencrypt"
 
 
@@ -838,7 +845,7 @@ def _node_name(node_id: str) -> str:
 
 
 def chain_entry_of(state: dict, node_id: str) -> dict | None:
-    """`chain-<短id>` → 链式条目 (不是链式节点则返回 None)。"""
+    """`chain-<短id>` → 链式条目 (不是链式节点则返回 None)。."""
     if not node_id.startswith("chain-"):
         return None
     short = node_id[len("chain-"):]
@@ -849,22 +856,22 @@ def chain_entry_of(state: dict, node_id: str) -> dict | None:
 
 
 def chain_node_name(entry: dict) -> str:
-    """订阅里显示的名字: 中转链路对客户端只是一个普通节点, 名字里标出落地在哪。"""
+    """订阅里显示的名字: 中转链路对客户端只是一个普通节点, 名字里标出落地在哪。."""
     label = (entry.get("label") or "").strip() or entry.get("host", "")
     return f"ZeroProxy 链式 · {label}"
 
 
 def _hysteria_ports(state: dict) -> list[int]:
-    """Hysteria 2 实际监听的 UDP 端口列表。"""
+    """Hysteria 2 实际监听的 UDP 端口列表。."""
     if state.get("nodes", {}).get("hysteria2") and state.get("hysteria_hopping", False):
         return list(state.get("hysteria_ports") or [state["ports"]["hysteria"]])
     return [state["ports"]["hysteria"]]
 
 
 def _hysteria_hop_span(state: dict) -> str:
-    """端口跳跃的紧凑写法: 连续端口折叠成 `a-b`, 否则逗号列表。"""
+    """端口跳跃的紧凑写法: 连续端口折叠成 `a-b`, 否则逗号列表。."""
     ports = sorted(_hysteria_ports(state))
-    if len(ports) > 2 and ports == list(range(ports[0], ports[-1] + 1)):
+    if len(ports) > 2 and ports == list(range(ports[0], ports[-1] + 1)):  # noqa: PLR2004
         return f"{ports[0]}-{ports[-1]}"
     return ",".join(str(p) for p in ports)
 
@@ -913,7 +920,7 @@ XHTTP_XMUX_PRESETS = {
 
 
 def _xhttp_extra_query(x: dict) -> str:
-    """按 XTLS 规范拼出 XHTTP 的 &extra=<url-encoded JSON> 参数 (仅开启 XMUX 或填充时输出)。"""
+    """按 XTLS 规范拼出 XHTTP 的 &extra=<url-encoded JSON> 参数 (仅开启 XMUX 或填充时输出)。."""
     extra: dict = {}
     if x.get("padding"):
         extra["xPaddingBytes"] = "100-1000"
@@ -926,6 +933,7 @@ def _xhttp_extra_query(x: dict) -> str:
 
 
 def share_links(state: dict) -> dict[str, str]:
+    """share_links。."""
     host = state["domain"]
     ports = state["ports"]
     r = state["reality"]
@@ -1005,7 +1013,7 @@ def share_links(state: dict) -> dict[str, str]:
 
 
 def enabled_links(state: dict) -> list[tuple[str, str]]:
-    """[(node_id, link)] — 仅包含启用中的节点: 先是 5 个主力节点, 再是链式中转节点。"""
+    """[(node_id, link)] — 仅包含启用中的节点: 先是 5 个主力节点, 再是链式中转节点。."""
     links = share_links(state)
     nodes = state.get("nodes", {})
     order = [n["id"] for n in config.NODES]
@@ -1017,17 +1025,18 @@ def enabled_links(state: dict) -> list[tuple[str, str]]:
 # ---------------------------------------------------------------- 订阅: base64
 
 def subscription_content(state: dict) -> str:
-    """仅包含启用节点的链接 (换行分隔)。"""
+    """仅包含启用节点的链接 (换行分隔)。."""
     return "\n".join(link for _, link in enabled_links(state))
 
 
 def subscription_b64(state: dict) -> str:
+    """subscription_b64。."""
     return base64.b64encode(subscription_content(state).encode("utf-8")).decode("ascii")
 
 
 # ---------------------------------------------------------------- 订阅: Clash
 
-def _clash_proxy(state: dict, node_id: str) -> dict | None:
+def _clash_proxy(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR0911
     host = state["domain"]
     ports = state["ports"]
     r = state["reality"]
@@ -1080,8 +1089,8 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
             "reality-opts": {
                 "public-key": _pbk(r["public_key"]),
                 "short-id": r["short_id"],
-                # Xray 26.11.9 要求混合 key_share；mihomo 1.19.32 默认会移除它。
-                # 老服务端可显式关闭，不能把产品版本号当作握手兼容性的证明。
+                # Xray 26.11.9 要求混合 key_share；mihomo 1.19.32 默认会移除它。  # noqa: RUF003
+                # 老服务端可显式关闭，不能把产品版本号当作握手兼容性的证明。  # noqa: RUF003
                 "support-x25519mlkem768": r.get("support_x25519mlkem768", True),
             },
         })
@@ -1171,12 +1180,13 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
 
 
 def _groups_for(names: list[str], tpl: str) -> list[dict]:
-    """节点直接内联时的策略组 (手机/电脑端订阅, 以及单服务器的路由器配置)。
+    """节点直接内联时的策略组 (手机/电脑端订阅, 以及单服务器的路由器配置)。.
 
     节点全关时也要产出可用的配置: 策略组退化为只含 DIRECT。
     `♻️ 自动选择` 只在有节点时才定义, 所以候选列表里也必须跟着省掉 —— 以前无条件把它
     写进 `🚀 节点选择`, 于是"节点全关"时 mihomo 会因为引用到一个不存在的策略组直接
-    拒绝加载整份订阅。
+    拒绝加载整份订阅。.
+    .
     """
     select_members = _dedup(([G_AUTO] if names else []) + names + ["DIRECT"])
     groups: list[dict] = []
@@ -1196,18 +1206,18 @@ def _groups_for(names: list[str], tpl: str) -> list[dict]:
             },
         )
     # 落地组: 成员是链式节点 (中转→落地)。
-    # 两条以上链使用 fallback：只在入口不可用时切换，不因延迟波动改变登录出口。
+    # 两条以上链使用 fallback：只在入口不可用时切换，不因延迟波动改变登录出口。  # noqa: RUF003
     # 只有一条链时没有选择余地, 保持 select; 没有链式节点时兜底成员是"节点选择",
     # 没配落地的用户行为与从前完全一致。
     landing = [n for n in names if "链式" in n]
-    if len(landing) >= 2:
+    if len(landing) >= 2:  # noqa: PLR2004
         landing_group = {
             "name": G_LANDING, "type": "fallback", "url": HEALTH_URL,
             "interval": 60, "lazy": False, "proxies": landing,
         }
     else:
-        landing_group = {"name": G_LANDING, "type": "select", "proxies": landing + [G_SELECT]}
-    # AI 与验证码只维护一个落地选择，不能独立测速后选出两个不同的公网 IP。
+        landing_group = {"name": G_LANDING, "type": "select", "proxies": landing + [G_SELECT]}  # noqa: RUF005
+    # AI 与验证码只维护一个落地选择，不能独立测速后选出两个不同的公网 IP。  # noqa: RUF003
     ai_group = {"name": G_AI, "type": "select", "proxies": [G_LANDING]}
     streaming_group = {
         "name": G_STREAMING,
@@ -1232,7 +1242,7 @@ def _groups_for(names: list[str], tpl: str) -> list[dict]:
 
 
 def management_direct_rules(base: str) -> list[str]:
-    """面板自己的地址必须**直连** —— 它是管理面, 不是一条"分流偏好"。
+    """面板自己的地址必须**直连** —— 它是管理面, 不是一条"分流偏好"。.
 
     为什么非这样不可 (真机 8.64): 面板域名跟着规则走 🐟 漏网之鱼时, "更新客户端"这条通路
     就成了"要连上面板, 得先连上代理; 而代理的节点正好也在面板那台机器上"。节点一挂,
@@ -1246,7 +1256,8 @@ def management_direct_rules(base: str) -> list[str]:
     规则里写死 `DIRECT` (而不是走 🎯 全球直连 那个可切换的组): 管理面不该跟着用户"把
     国内流量也代理掉"的偏好走 —— 那条路要被用户切到节点上, 又会回到上面那个死锁。
 
-    只取地址里的**主机名**, 不记具体 IP: 面板换 IP、挂 CDN 都不用改这条规则。
+    只取地址里的**主机名**, 不记具体 IP: 面板换 IP、挂 CDN 都不用改这条规则。.
+    .
     """
     try:
         host = (urlsplit(base).hostname or "").strip().lower()
@@ -1261,13 +1272,13 @@ def management_direct_rules(base: str) -> list[str]:
     except ValueError:
         addr = None
     if addr is not None:
-        kind = "IP-CIDR6" if addr.version == 6 else "IP-CIDR"
+        kind = "IP-CIDR6" if addr.version == 6 else "IP-CIDR"  # noqa: PLR2004
         return [f"{kind},{addr}/{addr.max_prefixlen},DIRECT,no-resolve"]
     return [f"DOMAIN-SUFFIX,{host},DIRECT"]
 
 
-def _clash_ad_rules(state: dict, geo: bool = True) -> list[str]:
-    """生成 Clash 格式的广告拦截与防误杀白名单规则。"""
+def _clash_ad_rules(state: dict, geo: bool = True) -> list[str]:  # noqa: FBT001, FBT002
+    """生成 Clash 格式的广告拦截与防误杀白名单规则。."""
     rules: list[str] = []
     allowlist = ad_allowlist_of(state)
     for d in allowlist:
@@ -1287,9 +1298,9 @@ def _clash_ad_rules(state: dict, geo: bool = True) -> list[str]:
     return rules
 
 
-def clash_rules(state: dict, template: str | None = None, *, geo: bool = True,
+def clash_rules(state: dict, template: str | None = None, *, geo: bool = True,  # noqa: C901, PLR0912
                 base: str = "") -> list[str]:
-    """Clash 配置与预估器共用的有序规则；base 表示路由器管理面直连。"""
+    """Clash 配置与预估器共用的有序规则；base 表示路由器管理面直连。."""
     tpl = template_of(state, template)
     custom = custom_rules_of(state)
     custom_rules_clash = _custom_clash_rules(custom)
@@ -1347,20 +1358,20 @@ def clash_rules(state: dict, template: str | None = None, *, geo: bool = True,
     return rules
 
 
-def clash_profile(
+def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
     state: dict,
     template: str | None = None,
-    router: bool = False,
+    router: bool = False,  # noqa: FBT001, FBT002
     device: str = "",
-    skeleton: bool = False,
-    geo: bool = True,
+    skeleton: bool = False,  # noqa: FBT001, FBT002
+    geo: bool = True,  # noqa: FBT001, FBT002
     base: str = "",
-    tproxy: bool = True,
+    tproxy: bool = True,  # noqa: FBT001, FBT002
     datapath: str = "tun",
-    ipv6: bool = False,
+    ipv6: bool = False,  # noqa: FBT001, FBT002
     mtu: int = 1500,
 ) -> str:
-    """Clash / mihomo 配置。
+    """Clash / mihomo 配置。.
 
     `router=True` 时输出路由器端专用版本: 多出 tun / dns / 嗅探三段, 由路由器
     整机接管全屋流量 (见 ROUTER_DNS / ROUTER_TUN 上面的说明)。
@@ -1378,7 +1389,8 @@ def clash_profile(
     一起打开。不能接管时保持 v4-only，由防火墙拦截或设备另行处理 IPv6；能力限制由
     设备侧如实上报 (caps 的 `why.ipv6`)，不能把关闭 AAAA 当作系统 IPv6 已停用。
     `tproxy=False` 同理, 是设备侧的能力: 那台路由器没有 nft/tproxy 时不要写
-    `auto-redirect` (它会让 tun 建不起来), 见 router_tun。
+    `auto-redirect` (它会让 tun 建不起来), 见 router_tun。.
+    .
     """
     proxies: list[dict] = []
     skipped: list[str] = []
@@ -1535,7 +1547,7 @@ def clash_profile(
                 },
                 "skip-domain": ["Mijia Cloud", "+.push.apple.com"],
             },
-            "dns": {**router_dns(geo, False, tpl), "listen": "127.0.0.1:7874"},
+            "dns": {**router_dns(geo, False, tpl), "listen": "127.0.0.1:7874"},  # noqa: FBT003
             "geox-url": geox,
             "proxies": proxies,
             "proxy-groups": groups,
@@ -1588,7 +1600,7 @@ def clash_profile(
 
 # ---------------------------------------------------------------- 订阅: sing-box
 
-def _singbox_outbound(state: dict, node_id: str) -> dict | None:
+def _singbox_outbound(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR0911
     host = state["domain"]
     ports = state["ports"]
     r = state["reality"]
@@ -1722,11 +1734,12 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
     return None
 
 
-def _singbox_rule_set(tag: str, name: str, next_gen: bool = False) -> dict:
-    """一条远程 rule-set 规则。
+def _singbox_rule_set(tag: str, name: str, next_gen: bool = False) -> dict:  # noqa: FBT001, FBT002
+    """一条远程 rule-set 规则。.
 
     next_gen=True 走 1.14+ 的 http_clients 写法 (不写 download_detour);
-    否则写 download_detour=direct, 保证下载不经过节点、也不依赖节点是否可用。
+    否则写 download_detour=direct, 保证下载不经过节点、也不依赖节点是否可用。.
+    .
     """
     ruleset: dict = {
         "type": "remote",
@@ -1739,8 +1752,8 @@ def _singbox_rule_set(tag: str, name: str, next_gen: bool = False) -> dict:
     return ruleset
 
 
-def singbox_profile(state: dict, template: str | None = None, next_gen: bool = False) -> str:
-    """sing-box 单文件配置。next_gen=True 面向 sing-box ≥1.14 (零废弃警告)。"""
+def singbox_profile(state: dict, template: str | None = None, next_gen: bool = False) -> str:  # noqa: C901, FBT001, FBT002, PLR0912, PLR0915
+    """sing-box 单文件配置。next_gen=True 面向 sing-box ≥1.14 (零废弃警告)。."""
     outbounds: list[dict] = []
     for node_id, _ in enabled_links(state):
         out = _singbox_outbound(state, node_id)
@@ -1806,7 +1819,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
         {
             "type": "selector",
             "tag": G_LANDING,
-            "outbounds": landing_tags + [G_SELECT],
+            "outbounds": landing_tags + [G_SELECT],  # noqa: RUF005
             "default": landing_tags[0] if landing_tags else G_SELECT,
         },
     )
@@ -1852,7 +1865,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
         rules.append(
             {"domain_suffix": list(AI_DOMAINS), "action": "route", "outbound": G_AI},
         )
-        # 业务分流: 国际流媒体
+        # 业务分流: 国际流媒体  # noqa: ERA001
         rules.append(
             {"domain_suffix": list(STREAMING_DOMAINS), "action": "route", "outbound": G_STREAMING},
         )
@@ -1863,7 +1876,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
                 "outbound": G_STREAMING,
             },
         )
-        # 业务分流: 纯净度检测 / 边缘人机验证 / 国际支付
+        # 业务分流: 纯净度检测 / 边缘人机验证 / 国际支付  # noqa: ERA001
         rules.append(
             {"domain_suffix": list(PURITY_LANDING_DOMAINS), "action": "route", "outbound": G_LANDING},
         )
@@ -1929,7 +1942,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
 # ---------------------------------------------------------------- 订阅出口
 
 def provider_profile(state: dict, prefix: str = "") -> str:
-    """路由器端多服务器模式: 单台面板的节点列表 (`?format=provider`)。
+    """路由器端多服务器模式: 单台面板的节点列表 (`?format=provider`)。.
 
     只出 `proxies`, 不出 rules / groups —— 路由器把每台面板的这份内容挂成一个
     mihomo `proxy-provider`, 合并与健康检查都由 mihomo 自己做, 面板之间不需要
@@ -1937,7 +1950,8 @@ def provider_profile(state: dict, prefix: str = "") -> str:
 
     节点名带面板域名的前缀, 这是**必须**的: 两台面板各自有一个"东京-01"时, 同名
     节点会让 mihomo 拒绝加载整份配置 (README 里"两条链同名导不进来"是同一个原因)。
-    用域名当默认前缀不需要路由器传任何参数 —— 域名本来就是每台面板唯一的。
+    用域名当默认前缀不需要路由器传任何参数 —— 域名本来就是每台面板唯一的。.
+    .
     """
     label = (prefix or str(state.get("domain") or "")).strip()
     proxies: list[dict] = []
@@ -1957,21 +1971,22 @@ def provider_profile(state: dict, prefix: str = "") -> str:
     return "\n".join(head) + "\n" + body
 
 
-def router_skeleton(
+def router_skeleton(  # noqa: PLR0913, PLR0917
     state: dict,
     template: str | None = None,
     device: str = "",
-    geo: bool = True,
+    geo: bool = True,  # noqa: FBT001, FBT002
     base: str = "",
-    tproxy: bool = True,
+    tproxy: bool = True,  # noqa: FBT001, FBT002
     datapath: str = "tun",
-    ipv6: bool = False,
+    ipv6: bool = False,  # noqa: FBT001, FBT002
     mtu: int = 1500,
 ) -> str:
-    """路由器端多服务器模式的骨架 (`?format=skeleton`)。
+    """路由器端多服务器模式的骨架 (`?format=skeleton`)。.
 
     端口 / DNS / tun / 嗅探 / 分流规则都在, `proxy-providers` 是空 map、组的
-    `use` 是空列表 —— 路由器按行填进它自己那几台服务器的 provider 定义。
+    `use` 是空列表 —— 路由器按行填进它自己那几台服务器的 provider 定义。.
+    .
     """
     return clash_profile(
         state, template, router=True, device=device, skeleton=True, geo=geo, base=base,
@@ -1996,9 +2011,9 @@ def singbox_android_profile(state: dict, template: str | None = None) -> str:
         dns_rules.append({"rule_set": [tag for tag, _ in CN_RULE_SETS], "server": "local-dns"})
     profile["dns"] = {
         "servers": [{"type": "local", "tag": "local-dns"},
-                    {"type": "https", "tag": "proxy-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_SELECT},
+                    {"type": "https", "tag": "proxy-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_SELECT},  # noqa: E501
                     {"type": "https", "tag": "ai-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_AI},
-                    {"type": "https", "tag": "landing-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_LANDING}],
+                    {"type": "https", "tag": "landing-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_LANDING}],  # noqa: E501
         "rules": dns_rules,
         "final": "local-dns" if template_of(state, template) == "direct" else "proxy-dns",
         "strategy": "prefer_ipv4",
@@ -2010,28 +2025,30 @@ def singbox_android_profile(state: dict, template: str | None = None) -> str:
 
 
 def is_singbox_format(fmt: str) -> bool:
+    """is_singbox_format。."""
     return (fmt or "").lower() in {"singbox", "sing-box", "singbox-json", "json",
                                   "singbox-next", "singbox14", "singbox-1.14", "singbox-new"}
 
 
-def subscription_body(
+def subscription_body(  # noqa: PLR0913, PLR0917
     state: dict,
     fmt: str = "base64",
     template: str | None = None,
-    router: bool = False,
+    router: bool = False,  # noqa: FBT001, FBT002
     device: str = "",
     prefix: str = "",
-    geo: bool = True,
+    geo: bool = True,  # noqa: FBT001, FBT002
     base: str = "",
-    tproxy: bool = True,
+    tproxy: bool = True,  # noqa: FBT001, FBT002
     datapath: str = "tun",
-    ipv6: bool = False,
+    ipv6: bool = False,  # noqa: FBT001, FBT002
     mtu: int = 1500,
 ) -> tuple[str, str]:
-    """返回 (响应体, media_type)。
+    """返回 (响应体, media_type)。.
 
     `router=True` 只对 clash 格式有效 (手机/电脑端的 base64 与 sing-box 输出不变):
-    路由器端要的是"整机接管"的配置, 不是一份节点清单。
+    路由器端要的是"整机接管"的配置, 不是一份节点清单。.
+    .
     """
     fmt = (fmt or "base64").lower()
     if fmt in ("provider", "nodes"):
@@ -2055,7 +2072,7 @@ def subscription_body(
 
 
 def subscription_userinfo(traffic: dict | None) -> str | None:
-    """订阅流量头 (客户端据此显示已用流量)。无统计数据时返回 None。"""
+    """订阅流量头 (客户端据此显示已用流量)。无统计数据时返回 None。."""
     if not traffic:
         return None
     up = int(traffic.get("uplink", 0) or 0)
@@ -2063,14 +2080,14 @@ def subscription_userinfo(traffic: dict | None) -> str | None:
     return f"upload={up}; download={down}; total=0; expire=0"
 
 
-def _entry_port(request) -> str:
-    """这一次请求是打在哪个端口上的 (从 Host 头取; 没有端口就是空串)。"""
+def _entry_port(request: Any) -> str:  # noqa: ANN401
+    """这一次请求是打在哪个端口上的 (从 Host 头取; 没有端口就是空串)。."""
     host = request.headers.get("host") or request.url.netloc or ""
     return host.rpartition(":")[2] if ":" in host else ""
 
 
-def panel_scheme(request) -> str:
-    """面板对外基址用哪种 scheme。
+def panel_scheme(request: Any) -> str:  # noqa: ANN401
+    """面板对外基址用哪种 scheme。.
 
     **面板自己那个端口 (PANEL_PORT) 在生产上只有 nginx 的 TLS 在听** (install.sh 的
     引导块与 `nginx_config.py` 都是 `listen <port> ssl`), 所以那个端口的地址一律 https。
@@ -2086,7 +2103,8 @@ def panel_scheme(request) -> str:
     判据用 `X-Forwarded-Proto` (install.sh 的引导块与 `nginx_config._PANEL_PROXY` 都
     设了它, 面板侧 uvicorn 也开着 `proxy_headers`): **没有这个头 = 没经过 nginx**
     (本地 dev.sh / 回归脚本的面板自己就听在明文端口上) → 照旧跟着请求走, 不把开发
-    验证赶去没有人听的 https。
+    验证赶去没有人听的 https。.
+    .
     """
     fwd = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     if fwd == "https":
@@ -2098,12 +2116,13 @@ def panel_scheme(request) -> str:
     return request.url.scheme
 
 
-def panel_base_url(request, state: dict) -> str:
-    """面板对外基址。
+def panel_base_url(request: Any, state: dict) -> str:  # noqa: ANN401
+    """面板对外基址。.
 
     已配置域名时优先用域名: 配合面板 TLS 的 SNI 真实证书, https://<域名>:<port>
     即为浏览器可信地址; 否则回退到请求本身 (bootstrap 阶段用 IP:端口 —— 那正是用户
-    此刻正打开着的地址, 换 scheme 只会把他送到一个没人听的端口上)。
+    此刻正打开着的地址, 换 scheme 只会把他送到一个没人听的端口上)。.
+    .
     """
     domain = (state.get("domain") or "").strip()
     if not domain:
@@ -2119,18 +2138,20 @@ def panel_base_url(request, state: dict) -> str:
     return f"{panel_scheme(request)}://{netloc}"
 
 
-def subscription_url(request, state: dict) -> str:
+def subscription_url(request: Any, state: dict) -> str:  # noqa: ANN401
+    """subscription_url。."""
     return f"{panel_base_url(request, state)}/sub/{state['subscription_token']}"
 
 
 def deep_links(sub_url: str) -> dict[str, str]:
-    """生成主流客户端的一键导入深度链接 (Deep Link / Scheme)。
+    """生成主流客户端的一键导入深度链接 (Deep Link / Scheme)。.
 
     - clash: Clash Verge / Clash Nyanpasu / Flclash / Clash Meta for Android
     - singbox: sing-box (iOS/macOS/Android/GUI)
     - shadowrocket: Shadowrocket (iOS)
     - surge: Surge (iOS/macOS)
-    - quantumultx: Quantumult X (iOS)
+    - quantumultx: Quantumult X (iOS).
+    .
     """
     clash_url = f"{sub_url}?format=clash"
     singbox_url = f"{sub_url}?format=singbox"

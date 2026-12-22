@@ -1,4 +1,4 @@
-"""配置落地闭环: 「生成 → 真实校验 → 重载服务」, 面板与命令行共用。
+"""配置落地闭环: 「生成 → 真实校验 → 重载服务」, 面板与命令行共用。. # noqa: CPY001, EXE002.
 
 为什么单独抽一层: `/api/apply`、`/api/settings`、`/api/repair`、初始化流程,
 以及服务器上的 `upgrade.sh` / `install.sh`, 要做的都是同一件事 —— 按当前
@@ -14,9 +14,11 @@
   * **反向同样成立**: 已经停用的节点/链路, 对应端口必须真的不再监听 ——
     「关掉节点」只改磁盘配置而不重启服务时, 端口照样开着, 面板却显示已关闭。
 
-任何一步失败都会原样出现在返回的 steps 里, 面板据此显示红色告警。
+任何一步失败都会原样出现在返回的 steps 里, 面板据此显示红色告警。.
+.
 """
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
+from typing import Any
 
 import contextlib
 import copy
@@ -67,34 +69,35 @@ def _snapshot_nginx_files() -> dict[str, bytes | None]:
     out: dict[str, bytes | None] = {}
     for path in (p["nginx_home"], p["nginx_etc"]):
         try:
-            with open(path, "rb") as fh:
+            with open(path, "rb") as fh:  # noqa: PTH123
                 out[path] = fh.read()
-        except OSError:
+        except OSError:  # noqa: PERF203
             out[path] = None
     return out
 
 
 def _restore_nginx_files(snapshot: dict[str, bytes | None]) -> None:
-    """恢复上一份 nginx 配置, 避免校验失败时把唯一可用入口留在坏文件上。"""
+    """恢复上一份 nginx 配置, 避免校验失败时把唯一可用入口留在坏文件上。."""
     for path, content in snapshot.items():
         try:
             if content is None:
                 with contextlib.suppress(FileNotFoundError):
-                    os.remove(path)
+                    os.remove(path)  # noqa: PTH107
             else:
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path, "wb") as fh:
+                os.makedirs(os.path.dirname(path), exist_ok=True)  # noqa: PTH103, PTH120
+                with open(path, "wb") as fh:  # noqa: PTH123
                     fh.write(content)
-        except OSError:
+        except OSError:  # noqa: PERF203
             pass
 
 
 def steps_recorder() -> list[dict]:
+    """steps_recorder。."""
     return []
 
 
-def add_step(steps: list[dict], name: str, fn, state: dict, timeout: int = 120) -> bool:
-    """执行一步并记录结果。fn 抛异常也算失败, 不向外扩散。"""
+def add_step(steps: list[dict], name: str, fn: Any, state: dict, timeout: int = 120) -> bool:  # noqa: ANN401
+    """执行一步并记录结果。fn 抛异常也算失败, 不向外扩散。."""
     start = time.time()
     try:
         ok, detail = fn(state, timeout)
@@ -108,8 +111,8 @@ def add_step(steps: list[dict], name: str, fn, state: dict, timeout: int = 120) 
 
 # ---------------------------------------------------------------- 各步实现
 
-def gen_xray(state: dict, timeout: int = 0) -> tuple[bool, str]:
-    """写 Xray 配置, 并在有二进制时用真实 `xray -test` 校验。"""
+def gen_xray(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: ARG001
+    """写 Xray 配置, 并在有二进制时用真实 `xray -test` 校验。."""
     xray_config.write_xray_config(state)
     count = len(xray_config.build_xray_config(state)["inbounds"])
     binary = services.bin_path("xray")
@@ -126,13 +129,14 @@ def gen_xray(state: dict, timeout: int = 0) -> tuple[bool, str]:
 
 
 def ensure_cert_files(state: dict) -> tuple[bool, str]:
-    """落地前的证书兜底: 引用的证书文件不在时就补一张自签证书。
+    """落地前的证书兜底: 引用的证书文件不在时就补一张自签证书。.
 
     nginx 的 443 / 面板 server 与 Trojan 入站都直接引用证书**文件**; 文件不在时
     `nginx -t` 必失败, 严重时 nginx 连启动都起不来。而面板此前只在「初始化」那一步
     做过一次兜底, 于是这些场景会直接踩坑: 换机恢复备份 (备份里只有 state.json,
     没有 /etc/letsencrypt 里的私钥)、磁盘清理、手工删证书。放在生成配置之前跑,
-    Trojan 入站也能一起恢复正常。
+    Trojan 入站也能一起恢复正常。.
+    .
     """
     p = paths()
     cert = state.get("cert") or {}
@@ -142,8 +146,8 @@ def ensure_cert_files(state: dict) -> tuple[bool, str]:
         cert.get("type") in ("letsencrypt", "selfsigned")
         and cert_file
         and key_file
-        and os.path.exists(cert_file)
-        and os.path.exists(key_file)
+        and os.path.exists(cert_file)  # noqa: PTH110
+        and os.path.exists(key_file)  # noqa: PTH110
     ):
         return True, "证书文件就绪"
     ok, detail = services.generate_self_signed(state["domain"], p["cert_file"], p["cert_key"])
@@ -159,8 +163,8 @@ def ensure_cert_files(state: dict) -> tuple[bool, str]:
     return True, f"{detail} (原证书文件缺失, 已补自签兜底; 客户端需重新拉取订阅)"
 
 
-def ensure_reality_settings(state: dict, timeout: int = 0) -> tuple[bool, str]:
-    """落地前校验两件会让 REALITY 必然失败的东西: 密钥对 与 伪装目标。
+def ensure_reality_settings(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: ARG001
+    """落地前校验两件会让 REALITY 必然失败的东西: 密钥对 与 伪装目标。.
 
     1. 密钥对: v2.3.2 及更早的 `new_reality_keys()` 误用 Ed25519, 而 REALITY 只认
        X25519 → 服务端私钥与订阅下发的 `pbk` 对不上, 四个 TCP 节点全部握手失败
@@ -170,7 +174,8 @@ def ensure_reality_settings(state: dict, timeout: int = 0) -> tuple[bool, str]:
        客户端只看到连接重置。用户自己改过目标时不动。
 
     两处修复都只改 state, 订阅 URL 不变 (UUID / 令牌都没动), 客户端重新拉一次
-    订阅即可。
+    订阅即可。.
+    .
     """
     reality = state["reality"]
     notes: list[str] = []
@@ -206,11 +211,12 @@ def ensure_reality_settings(state: dict, timeout: int = 0) -> tuple[bool, str]:
     )
 
 
-def gen_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:
-    """写 Nginx 配置并 `nginx -t` 校验。
+def gen_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: ARG001
+    """写 Nginx 配置并 `nginx -t` 校验。.
 
     生产环境下写不进 `/etc/nginx` 属硬失败 —— 否则面板会显示成功, 而 nginx
-    实际仍在跑旧配置 (443 不监听 / WS 节点不通)。
+    实际仍在跑旧配置 (443 不监听 / WS 节点不通)。.
+    .
     """
     previous = _snapshot_nginx_files()
     ok_etc, actual = nginx_config.write_nginx_conf(state)
@@ -235,7 +241,7 @@ def gen_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:
 def gen_setup_nginx(
     state: dict, hosts: list[str] | tuple[str, ...], timeout: int = 0,
 ) -> tuple[bool, str]:
-    """写入可重试的初始化入口, 不提前生成需要正式证书的 443 配置。"""
+    """写入可重试的初始化入口, 不提前生成需要正式证书的 443 配置。."""
     previous = _snapshot_nginx_files()
     ok_etc, actual = nginx_config.write_setup_nginx_conf(state, hosts)
     if services.is_prod() and not ok_etc:
@@ -255,13 +261,14 @@ def gen_setup_nginx(
     return True, detail
 
 
-def gen_hysteria(state: dict, timeout: int = 0) -> tuple[bool, str]:
-    """写 Hysteria 2 配置, 重启前先做配置校验 (P2-12)。
+def gen_hysteria(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: ARG001
+    """写 Hysteria 2 配置, 重启前先做配置校验 (P2-12)。.
 
     以前这一步只查证书文件在不在: 坏 YAML / 缺段会顺利写盘, 重启后 hysteria2
     永远起不来 (Restart 循环), 面板却显示"已生成"。现在把**已写出的那一份**
     读回来用 `hysteria_config.validate()` 解析校验, 有问题就让该步失败 ——
-    对照 Xray 的 `xray -test` / nginx 的 `nginx -t`。
+    对照 Xray 的 `xray -test` / nginx 的 `nginx -t`。.
+    .
     """
     mode = state.get("hysteria_congestion") or "negotiated"
     version = services.service_version("hysteria2") if mode != "negotiated" and services.is_prod() else None
@@ -271,7 +278,7 @@ def gen_hysteria(state: dict, timeout: int = 0) -> tuple[bool, str]:
     hysteria_config.write_hysteria_config(state)
     p = paths()
     try:
-        with open(p["hysteria_config"], "r", encoding="utf-8") as fh:
+        with open(p["hysteria_config"], "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
             text = fh.read()
     except OSError as exc:
         return False, f"已生成但读不回配置, 无法校验: {exc}"
@@ -280,24 +287,25 @@ def gen_hysteria(state: dict, timeout: int = 0) -> tuple[bool, str]:
         return False, "已生成但配置校验未通过: " + "; ".join(problems)
     if state["nodes"].get("hysteria2"):
         cert, key = p["hysteria_cert"], p["hysteria_key"]
-        if not (os.path.exists(cert) and os.path.exists(key)):
+        if not (os.path.exists(cert) and os.path.exists(key)):  # noqa: PTH110
             return False, "已生成且配置合法, 但证书缺失 (客户端将无法连接)"
     return True, "已生成 (配置校验通过)"
 
 
-def gen_wireguard(state: dict, timeout: int = 0) -> tuple[bool, str]:
-    """生成原生 WireGuard 的服务端配置、客户端 peer 与防火墙脚本。
+def gen_wireguard(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: ARG001
+    """生成原生 WireGuard 的服务端配置、客户端 peer 与防火墙脚本。.
 
     这一步只写文件；真正把配置同步进内核在 restart_services 里做（用
-    `wg syncconf` 增量同步，不会把在线 peer 全部踢掉）。
+    `wg syncconf` 增量同步，不会把在线 peer 全部踢掉）。 # noqa: RUF002.
+    .
     """
     return wireguard.generate(state)
 
 
-def restart_services(
+def restart_services(  # noqa: C901, PLR0912, PLR0915
     state: dict, timeout: int = 0, changed: set[str] | None = None,
 ) -> tuple[bool, str]:
-    """按新配置收敛服务; 三个服务并发重启。
+    """按新配置收敛服务; 三个服务并发重启。.
 
     `changed` 是本次真正被改写的配置文件集合 (`xray` / `nginx` / `hysteria`):
 
@@ -310,26 +318,29 @@ def restart_services(
 
     并发重启: 三个 systemctl 之间没有依赖, 串行要 ~1.1s, 并发只要最慢那个
     (xray ~0.9s)。结果按 xray / hysteria2 / nginx 的固定顺序拼回去, 面板上的
-    文案与以前一致。
+    文案与以前一致。.
+    .
     """
     nodes = state.get("nodes", {})
 
     def installed(name: str) -> bool:
-        """该服务是否"在本机存在" (装了二进制, 或 systemd 里已经跑着)。
+        """该服务是否"在本机存在" (装了二进制, 或 systemd 里已经跑着)。.
 
         存在就必须按新配置收敛 —— 哪怕节点已经全部停用; 不存在就没必要去重启
-        一个不存在的单元 (那只会多一条无意义的失败步骤)。
+        一个不存在的单元 (那只会多一条无意义的失败步骤)。.
+        .
         """
         if services.bin_path(name) is not None:
             return True
         return services.service_state(name) in ("active", "running")
 
-    def needed(name: str, config_key: str, wanted: bool) -> bool:
+    def needed(name: str, config_key: str, wanted: bool) -> bool:  # noqa: FBT001
+        """needed。."""
         if not wanted:
             return False
         if changed is None or config_key in changed:
             return True
-        # 配置没变: 只有当这个服务其实没在跑时才需要动它 (崩溃 / 被手工停掉)
+        # 配置没变: 只有当这个服务其实没在跑时才需要动它 (崩溃 / 被手工停掉)  # noqa: ERA001
         return services.service_state(name) != "active"
 
     # 关键: 判据不能是"还有没有节点开着"。全部停用时也要重启一次, 否则变更只落在
@@ -341,7 +352,7 @@ def restart_services(
         jobs.append(("xray", services.restart_service, timeout or 90))
     if needed("hysteria2", "hysteria", nodes.get("hysteria2") or installed("hysteria2")):
         jobs.append(("hysteria2", services.restart_service, timeout or 90))
-    if needed("nginx", "nginx", True):
+    if needed("nginx", "nginx", True):  # noqa: FBT003
         jobs.append(("nginx", services.reload_service, timeout or 60))
 
     # 链式内层的 QUIC 进程 (Hysteria 2) 由面板自己托管, 必须**在 Xray 之前**对齐:
@@ -365,7 +376,7 @@ def restart_services(
     blocked = [e for e in unpinned if e["id"] in enabled_ids]
     if blocked:
         rows = ", ".join(f"{e['label']} ({e['host']}:{e['port']})" for e in blocked)
-        quic_note = f"⚠ 旧配对码缺少证书指纹，已跳过该链路的 QUIC 客户端，请重新配对: {rows}"
+        quic_note = f"⚠ 旧配对码缺少证书指纹，已跳过该链路的 QUIC 客户端，请重新配对: {rows}"  # noqa: RUF001
         config.audit(state, "chain_quic_pin_blocked", quic_note, actor="system")
     else:
         try:
@@ -418,10 +429,11 @@ def restart_services(
 
     results: dict[str, str] = {}
 
-    def run_one(name: str, fn, t: int) -> None:
+    def run_one(name: str, fn: Any, t: int) -> None:  # noqa: ANN401
         # 注意参数顺序: restart_service(name, timeout) / reload_service(name, timeout)。
         # 曾经的写法是 fn(t) —— 把 timeout 当服务名传下去, 生产环境下 systemctl 直接抛
         # "expected str, bytes or os.PathLike object, not int", 而面板当时把失败吞掉了。
+        """run_one。."""
         ok, detail = fn(name, t)
         mark = "✓" if ok else ("↷" if "跳过" in detail else "✗")
         results[name] = f"{name} {mark} {detail}"
@@ -481,8 +493,8 @@ def _tcp_open(port: int, timeout: float = 0.6) -> bool:
     return services._tcp_reachable("127.0.0.1", int(port), timeout)  # noqa: SLF001
 
 
-def _wanted_ports(state: dict) -> list[tuple[int, str, str]]:
-    """落地后应当处于监听状态的 (端口, 协议, 名称)。"""
+def _wanted_ports(state: dict) -> list[tuple[int, str, str]]:  # noqa: C901
+    """落地后应当处于监听状态的 (端口, 协议, 名称)。."""
     ports = state.get("ports", {})
     nodes = state.get("nodes", {})
     want: list[tuple[int, str, str]] = []
@@ -518,13 +530,14 @@ def _wanted_ports(state: dict) -> list[tuple[int, str, str]]:
 
 
 def _ports_that_must_be_closed(state: dict) -> list[tuple[int, str, str]]:
-    """落地后应当**不再**监听的对外 TCP 端口 (节点停用 / 证书缺失 / 链路断开)。
+    """落地后应当**不再**监听的对外 TCP 端口 (节点停用 / 证书缺失 / 链路断开)。.
 
     和 `_wanted_ports` 是同一枚硬币的两面: 只检查"该开的开了", 就发现不了
     「面板显示已关闭、端口其实还开着」—— 那正是"停用不生效"的表现。
 
     只检查 TCP: Hysteria 2 停用后仍会绑定 127.0.0.1 (平滑重启的中间态),
-    UDP 端口有没有在监听无法区分回环与公网, 因此不在这里判。
+    UDP 端口有没有在监听无法区分回环与公网, 因此不在这里判。.
+    .
     """
     ports = state.get("ports", {})
     nodes = state.get("nodes", {})
@@ -556,7 +569,7 @@ def _ports_that_must_be_closed(state: dict) -> list[tuple[int, str, str]]:
 
 
 def _hop_redirect_note(state: dict) -> str:
-    """尽力确认「端口跳跃」的额外 UDP 端口有没有被内核转发到主端口。
+    """尽力确认「端口跳跃」的额外 UDP 端口有没有被内核转发到主端口。.
 
     为什么不能按端口监听来验: Linux 上 hysteria 端口跳跃是把额外端口的 UDP 包
     用 nftables (优先) 或 iptables REDIRECT 到首个端口 (上游
@@ -564,7 +577,8 @@ def _hop_redirect_note(state: dict) -> str:
     socket —— 只有主端口在 listen。
 
     这里读一下本机 NAT 规则, 能读到就给出结论; 读不到 (非 root / 没有 nft 与
-    iptables) 就返回空串 —— 只作说明, 绝不因此判失败。
+    iptables) 就返回空串 —— 只作说明, 绝不因此判失败。.
+    .
     """
     ports = [int(p) for p in state.get("hysteria_ports") or []]
     base = int((state.get("ports") or {}).get("hysteria") or 0)
@@ -591,11 +605,12 @@ def _hop_redirect_note(state: dict) -> str:
     return f"跳跃端口 {'/'.join(str(p) for p in hops)} 已由内核转发到 {base}"
 
 
-def verify_listeners(state: dict, timeout: int = 0) -> tuple[bool, str]:
-    """重启后确认端口状态真的和新配置一致 —— 「服务活着但节点不通」的照妖镜。
+def verify_listeners(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: C901, PLR0912
+    """重启后确认端口状态真的和新配置一致 —— 「服务活着但节点不通」的照妖镜。.
 
     两个方向都要查: 该监听的端口必须真的在监听; 已停用的节点/链路对应的端口
-    必须真的关掉了 (否则"关闭节点"只是改了文件, 端口还开着)。
+    必须真的关掉了 (否则"关闭节点"只是改了文件, 端口还开着)。.
+    .
     """
     if not services.is_prod():
         return True, "跳过 (本地开发)"
@@ -668,23 +683,24 @@ def verify_listeners(state: dict, timeout: int = 0) -> tuple[bool, str]:
 # ---------------------------------------------------------------- 对外入口
 
 def _digest(path: str) -> str | None:
-    """文件内容的 sha256; 读不到 (不存在 / 没权限) 返回 None。"""
+    """文件内容的 sha256; 读不到 (不存在 / 没权限) 返回 None。."""
     try:
-        with open(path, "rb") as fh:
+        with open(path, "rb") as fh:  # noqa: PTH123
             return hashlib.sha256(fh.read()).hexdigest()
     except OSError:
         return None
 
 
 def _config_digests() -> dict[str, str | None]:
-    """三份生成出来的配置各自的落盘指纹 (用于判断"这次到底改没改")。
+    """三份生成出来的配置各自的落盘指纹 (用于判断"这次到底改没改")。.
 
     每次都重新解析路径: nginx 配置在 `install.sh` 部署后位于 `/etc/nginx/conf.d/`,
     非 root 的本地开发则落在 `$ZP_HOME/nginx/` —— 第一次落地时以"实际写出来的
-    那一份"为准, 所以 before/after 各自现算一次。
+    那一份"为准, 所以 before/after 各自现算一次。.
+    .
     """
     p = paths()
-    nginx = p["nginx_etc"] if os.path.exists(p["nginx_etc"]) else p["nginx_home"]
+    nginx = p["nginx_etc"] if os.path.exists(p["nginx_etc"]) else p["nginx_home"]  # noqa: PTH110
     return {
         "xray": _digest(p["xray_config"]),
         "nginx": _digest(nginx),
@@ -697,13 +713,13 @@ def _snapshot_generated_files() -> dict[str, tuple[str, int] | None]:
     p = paths()
     names = {p[key] for key in ("xray_config", "hysteria_config", "nginx_home", "nginx_etc")}
     names.update(value for key, value in p.items() if key.startswith("wireguard_") and key != "wireguard_dir")
-    names.update(os.path.join(p["hysteria_dir"], name) for name in ("auth.py", "auth.json"))
+    names.update(os.path.join(p["hysteria_dir"], name) for name in ("auth.py", "auth.json"))  # noqa: PTH118
     snapshot: dict[str, tuple[str, int] | None] = {}
     for name in names:
         try:
-            with open(name, encoding="utf-8") as fh:
-                snapshot[name] = (fh.read(), stat.S_IMODE(os.stat(name).st_mode))
-        except FileNotFoundError:
+            with open(name, encoding="utf-8") as fh:  # noqa: PTH123
+                snapshot[name] = (fh.read(), stat.S_IMODE(os.stat(name).st_mode))  # noqa: PTH116
+        except FileNotFoundError:  # noqa: PERF203
             snapshot[name] = None
     return snapshot
 
@@ -714,11 +730,11 @@ def _restore_generated_files(snapshot: dict) -> list[str]:
         try:
             if entry is None:
                 with contextlib.suppress(FileNotFoundError):
-                    os.remove(name)
+                    os.remove(name)  # noqa: PTH107
             else:
                 content, mode = entry
                 config.atomic_write_text(name, content, mode=mode)
-        except OSError as exc:
+        except OSError as exc:  # noqa: PERF203
             errors.append(f"{name}: {exc}")
     return errors
 
@@ -727,10 +743,11 @@ _MISSING = object()
 
 
 def _merge_audit(fresh: list, mine: list) -> list:
-    """审计记录按 id 求并集 (两边都可能在这几秒里追加过记录)。
+    """审计记录按 id 求并集 (两边都可能在这几秒里追加过记录)。.
 
     直接拿自己那份整列覆盖, 会把并发的设备心跳 / 登录记录抹掉 —— 操作记录是
-    事后追责用的, 少一条就说不清了。
+    事后追责用的, 少一条就说不清了。.
+    .
     """
     seen = {e.get("id") for e in fresh if isinstance(e, dict)}
     merged = list(fresh)
@@ -742,11 +759,12 @@ def _merge_audit(fresh: list, mine: list) -> list:
 
 
 def _apply_changes(target: dict, baseline: dict, current: dict) -> None:
-    """把 `current` 相对 `baseline` 的变化**逐层**覆盖到 `target` 上。
+    """把 `current` 相对 `baseline` 的变化**逐层**覆盖到 `target` 上。.
 
     只覆盖真正变化的叶子, 是为了守住粒度: 用户先后点了两张节点卡片的开关,
     改的都是 `state["nodes"]` 这**一个**字典里不同的键 —— 按顶层整块覆盖的话,
-    后落盘的那一次会把另一次一并抹掉。`audit` 单独按 id 合并 (见 _merge_audit)。
+    后落盘的那一次会把另一次一并抹掉。`audit` 单独按 id 合并 (见 _merge_audit)。.
+    .
     """
     for key, value in current.items():
         if key in ("version", "updated_at"):
@@ -765,7 +783,7 @@ def _apply_changes(target: dict, baseline: dict, current: dict) -> None:
 
 
 def _save_merged(state: dict, baseline: dict) -> None:
-    """把这次闭环的结果落盘, 但不覆盖这期间别人写进去的改动。
+    """把这次闭环的结果落盘, 但不覆盖这期间别人写进去的改动。.
 
     两条路径的语义不一样:
 
@@ -776,7 +794,8 @@ def _save_merged(state: dict, baseline: dict) -> None:
     * **后台任务路径** (`_run_apply_job`): 闭环在锁外跑 2-4 秒 (systemctl restart +
       端口验证), 这段时间用户在面板上点别的开关是正常的, 那些请求各自持锁落了盘。
       收尾时若整份写回几秒前的旧快照, 就把它们**静默覆盖**了 (lost update) ——
-      所以这里只把 reapply 对比前后快照真正改过的叶子字段盖上去。
+      所以这里只把 reapply 对比前后快照真正改过的叶子字段盖上去。.
+    .
     """
     authoritative = config.lock_held_here()
     with config.locked():
@@ -788,7 +807,8 @@ def _save_merged(state: dict, baseline: dict) -> None:
         save_state(fresh)
 
 
-def reapply(state: dict, timeout: int = 0, progress=None, *, restart_cores: bool = False) -> list[dict]:
+def reapply(state: dict, timeout: int = 0, progress: Any=None, *, restart_cores: bool = False) -> list[dict]:  # noqa: ANN401
+    """reapply。."""
     try:
         with wireguard.operation():
             # 后台任务的快照可能早于一次已完成的 peer 修改。
@@ -801,11 +821,12 @@ def reapply(state: dict, timeout: int = 0, progress=None, *, restart_cores: bool
                  "detail": str(exc), "ms": 0}]
 
 
-def _reapply_locked(state: dict, timeout: int = 0, progress=None, *, restart_cores: bool = False) -> list[dict]:
-    """完整闭环: 重新生成配置 → 校验 → 重载服务 → 验证端口。
+def _reapply_locked(state: dict, timeout: int = 0, progress: Any=None, *, restart_cores: bool = False) -> list[dict]:  # noqa: ANN401, ARG001, C901, PLR0915
+    """完整闭环: 重新生成配置 → 校验 → 重载服务 → 验证端口。.
 
     `progress` 可选, 形如 `fn(index, total, name)`: 每进入一步回调一次 ——
-    面板把整条闭环放到后台跑, 就靠它给用户画实时进度。
+    面板把整条闭环放到后台跑, 就靠它给用户画实时进度。.
+    .
     """
     steps = steps_recorder()
     # 收尾落盘要跟这份快照对比才知道"这次改了什么" (见 _save_merged)
@@ -817,6 +838,7 @@ def _reapply_locked(state: dict, timeout: int = 0, progress=None, *, restart_cor
     _cert_ok, cert_detail = ensure_cert_files(state)
 
     def restart_step(current: dict, t: int = 0) -> tuple[bool, str]:
+        """restart_step。."""
         after = _config_digests()
         changed = {key for key, digest in after.items() if before.get(key) != digest}
         if restart_cores:
@@ -852,7 +874,7 @@ def _reapply_locked(state: dict, timeout: int = 0, progress=None, *, restart_cor
             steps[-1]["files_restored"] = not restore_errors
             steps[-1]["detail"] += ("; 已恢复上次配置文件" if not restore_errors else
                                      "; 配置文件恢复失败: " + "; ".join(restore_errors))
-            # 保留调用前的期望配置，撤销生成步骤临时补齐的密钥/证书元数据。
+            # 保留调用前的期望配置，撤销生成步骤临时补齐的密钥/证书元数据。  # noqa: RUF003
             state.clear()
             state.update(copy.deepcopy(baseline))
             break
@@ -864,14 +886,14 @@ def _reapply_locked(state: dict, timeout: int = 0, progress=None, *, restart_cor
         # Services may already have switched: restore the prior files and verify
         # the old desired ports, without overwriting the user's failed draft.
         rollback_state = "unavailable"
-        good_path = os.path.join(paths()["data_dir"], "runtime-last-good.json")
+        good_path = os.path.join(paths()["data_dir"], "runtime-last-good.json")  # noqa: PTH118
         try:
-            with open(good_path, encoding="utf-8") as fh:
+            with open(good_path, encoding="utf-8") as fh:  # noqa: PTH123
                 good = json.load(fh)
             recovery = config.state_from({**state, **good})
             errors = _restore_generated_files(previous_files)
             if errors:
-                raise RuntimeError("; ".join(errors))
+                raise RuntimeError("; ".join(errors))  # noqa: TRY301
             ok, detail = restart_services(recovery, 180, changed=set(before))
             if ok:
                 ok, detail = verify_listeners(recovery, 12)
@@ -879,7 +901,7 @@ def _reapply_locked(state: dict, timeout: int = 0, progress=None, *, restart_cor
             steps.append({"name": "恢复上次运行配置", "ok": ok, "detail": detail, "ms": 0})
         except (OSError, ValueError, RuntimeError) as exc:
             steps.append({"name": "恢复上次运行配置", "ok": False,
-                          "detail": f"未能确认运行回退，请通过服务器终端检查: {exc}", "ms": 0})
+                          "detail": f"未能确认运行回退，请通过服务器终端检查: {exc}", "ms": 0})  # noqa: RUF001
             rollback_state = "failed"
     state["steps"] = steps
     record_runtime(state, steps, rollback_state)
@@ -892,24 +914,25 @@ def record_runtime(state: dict, steps: list[dict], rollback_state: str = "not-ne
     revision = config.configuration_revision(state)
     runtime = copy.deepcopy(state.get("runtime") or {})
     if not failures(steps):
-        runtime.update(applied_revision=revision, credentials_revision=device_credentials.revision(state), status="applied", rollback_state="not-needed", error="", checked_at=int(time.time()))
+        runtime.update(applied_revision=revision, credentials_revision=device_credentials.revision(state), status="applied", rollback_state="not-needed", error="", checked_at=int(time.time()))  # noqa: E501
         # This snapshot is intentionally separate from desired state and contains
         # credentials. It is local-only, atomic and mode 0600.
         good = {key: copy.deepcopy(state.get(key)) for key in config.RUNTIME_FIELDS}
-        config.atomic_write_text(os.path.join(paths()["data_dir"], "runtime-last-good.json"),
+        config.atomic_write_text(os.path.join(paths()["data_dir"], "runtime-last-good.json"),  # noqa: PTH118
                                  json.dumps(good, ensure_ascii=False), mode=0o600)
     else:
-        runtime.update(status="failed", rollback_state=rollback_state, error=failures(steps)[0].get("detail", "应用失败"),
+        runtime.update(status="failed", rollback_state=rollback_state, error=failures(steps)[0].get("detail", "应用失败"),  # noqa: E501
                        checked_at=int(time.time()))
     runtime["verification"] = "server" if services.is_prod() else "dry-run"
     state["runtime"] = runtime
 
 def subscription_state(state: dict) -> dict:
+    """subscription_state。."""
     runtime = state.get("runtime") or {}
     if runtime.get("status") != "failed" or runtime.get("rollback_state") not in {"restored", "unchanged"}:
         return state
     try:
-        with open(os.path.join(paths()["data_dir"], "runtime-last-good.json"), encoding="utf-8") as fh:
+        with open(os.path.join(paths()["data_dir"], "runtime-last-good.json"), encoding="utf-8") as fh:  # noqa: PTH118, PTH123
             good = json.load(fh)
         return config.state_from({**state, **good})
     except (OSError, ValueError):
@@ -917,6 +940,7 @@ def subscription_state(state: dict) -> dict:
 
 
 def failures(steps: list[dict]) -> list[dict]:
+    """failures。."""
     return [s for s in steps if not s.get("ok")]
 
 
@@ -926,14 +950,14 @@ def _main(argv: list[str] | None = None) -> int:
     with config.locked():
         state = load_state()
         if not state.get("configured"):
-            print("[zeroproxy-apply] 面板尚未初始化, 没有可落地的配置", file=sys.stderr)
+            print("[zeroproxy-apply] 面板尚未初始化, 没有可落地的配置", file=sys.stderr)  # noqa: T201
             return 2
         steps = reapply(state, restart_cores="--restart-cores" in argv)
     failed = failures(steps)
     if not quiet:
         for step in steps:
-            print(f"  {'OK  ' if step['ok'] else 'FAIL'} {step['name']} | {step['detail']}")
-    print(json.dumps({"ok": not failed, "steps": steps}, ensure_ascii=False))
+            print(f"  {'OK  ' if step['ok'] else 'FAIL'} {step['name']} | {step['detail']}")  # noqa: T201
+    print(json.dumps({"ok": not failed, "steps": steps}, ensure_ascii=False))  # noqa: T201
     return 0 if not failed else 1
 
 

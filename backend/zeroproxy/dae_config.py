@@ -1,4 +1,4 @@
-"""性能模式 (eBPF / dae) 的数据面配置 —— dae 用的是它**自己的一套**配置语言。
+"""性能模式 (eBPF / dae) 的数据面配置 —— dae 用的是它**自己的一套**配置语言。. # noqa: CPY001.
 
 为什么单独渲染一份, 而不是从 mihomo 的 YAML 改过来
 --------------------------------------------------
@@ -21,7 +21,8 @@ TCP / WS / TLS / gRPC / Meek / HTTPUpgrade)。所以 `vless-xhttp` 会被排除,
 给调用方 —— 少一个节点, 而不是让整份配置起不来。
 
 `geo=False` 是降级: 面板上还没有 geoip.dat / geosite.dat 时, 引用它们的规则**不是**"不生效"
-而是让 dae 起不来 (读不到文件)。那就把那些规则整条去掉 —— 与 mihomo 那边的降级配置同一个道理。
+而是让 dae 起不来 (读不到文件)。那就把那些规则整条去掉 —— 与 mihomo 那边的降级配置同一个道理。.
+.
 """
 from __future__ import annotations
 
@@ -50,7 +51,7 @@ QUIC_BLOCK = "l4proto(udp) && dport(443) -> block"
 
 
 def _quote(value: str) -> str:
-    """dae 的字符串字面量: 单引号包裹, 内部转义。"""
+    """Dae 的字符串字面量: 单引号包裹, 内部转义。."""
     return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
@@ -62,12 +63,13 @@ _IDENT_BAD = re.compile(r"[^0-9A-Za-z_.\-]")
 
 
 def _ident(value: str) -> str:
-    """把节点 id 变成 dae 认的裸键名。
+    """把节点 id 变成 dae 认的裸键名。.
 
     实测 (dae v2.1.1 的 ANTLR 语法): 首字符不能是数字或 `-`, 不能出现 `:` 与非 ASCII;
     中段允许字母数字与 `_ . / + @ # % -`。节点 id 是我们自己生成的 (vless-reality /
     vless-ws / trojan / hysteria2), 本来就合规 —— 这里做净化是为了"以后加节点"时
-    面板仍然发得出一份**能起**的配置, 而不是把这个问题再留给下一次真机。
+    面板仍然发得出一份**能起**的配置, 而不是把这个问题再留给下一次真机。.
+    .
     """
     name = _IDENT_BAD.sub("_", str(value))
     if not name or not (name[0].isascii() and (name[0].isalpha() or name[0] == "_")):
@@ -76,7 +78,7 @@ def _ident(value: str) -> str:
 
 
 def panel_direct_rules(base: str) -> list[str]:
-    """管理面 (面板) 直连 —— 与 mihomo 那边同一条规则、同一套理由。"""
+    """管理面 (面板) 直连 —— 与 mihomo 那边同一条规则、同一套理由。."""
     try:
         host = (urlsplit(base).hostname or "").strip().lower()
     except ValueError:
@@ -91,17 +93,18 @@ def panel_direct_rules(base: str) -> list[str]:
     except ValueError:
         addr = None
     if addr is not None:
-        prefix = 128 if addr.version == 6 else 32
-        text = f"[{addr}]" if addr.version == 6 else str(addr)
+        prefix = 128 if addr.version == 6 else 32  # noqa: PLR2004
+        text = f"[{addr}]" if addr.version == 6 else str(addr)  # noqa: PLR2004
         return [f"dip({text}/{prefix}) -> direct"]
     return [f"domain(suffix: {host}) -> direct"]
 
 
 def usable_nodes(state: dict) -> tuple[list[tuple[str, str]], list[str]]:
-    """(dae 能拨的节点, 被跳过的 node id)。
+    """(dae 能拨的节点, 被跳过的 node id)。.
 
     节点集合来自 `share_links.enabled_links` —— 与主订阅同一份实现, 于是"面板上关掉的节点"
-    在性能模式里也是关掉的。
+    在性能模式里也是关掉的。.
+    .
     """
     out: list[tuple[str, str]] = []
     skipped: list[str] = []
@@ -113,7 +116,7 @@ def usable_nodes(state: dict) -> tuple[list[tuple[str, str]], list[str]]:
     return out, skipped
 
 
-def render(
+def render(  # noqa: C901, PLR0912, PLR0915
     state: dict,
     base: str,
     *,
@@ -121,9 +124,10 @@ def render(
     template: str | None = None,
     geo: bool = True,
 ) -> tuple[str, list[str]]:
-    """生成 dae 配置。返回 (正文, 被跳过的节点 id 列表)。
+    """生成 dae 配置。返回 (正文, 被跳过的节点 id 列表)。.
 
-    `lan_interface` 由**设备**报上来 (dae 不会自己猜局域网口, 只有 wan 能 auto)。
+    `lan_interface` 由**设备**报上来 (dae 不会自己猜局域网口, 只有 wan 能 auto)。.
+    .
     """
     tpl = template or share_links.template_of(state)
     nodes, skipped = usable_nodes(state)
@@ -161,9 +165,9 @@ def render(
     has_landing = bool(chain_keys)
 
     if has_landing:
-        add("# 多策略组: 已为链式落地节点启用独立 landing 组，承载 AI / 流媒体 / 落地精细分流。")
+        add("# 多策略组: 已为链式落地节点启用独立 landing 组，承载 AI / 流媒体 / 落地精细分流。")  # noqa: RUF001
     else:
-        add("# 策略降级: 未接入链式落地节点，dae 当前使用统一 proxy 组。")
+        add("# 策略降级: 未接入链式落地节点，dae 当前使用统一 proxy 组。")  # noqa: RUF001
     add("")
     add("global {")
     add(f"    tproxy_port: {TPROXY_PORT}")
@@ -225,7 +229,7 @@ def render(
     for rule in panel_direct_rules(base):
         add(f"    {rule}")
 
-    # 与 Clash 同序：block > landing > ai > streaming > proxy > direct。
+    # 与 Clash 同序：block > landing > ai > streaming > proxy > direct。  # noqa: RUF003
     custom = share_links.custom_rules_of(state)
     landing_target = "landing" if has_landing else "proxy"
     for key in ("block", "landing", "ai", "streaming", "proxy", "direct"):
@@ -238,10 +242,10 @@ def render(
         for target in custom.get(key, []):
             try:
                 net = ipaddress.ip_network(target, strict=False)
-            except ValueError:
+            except ValueError:  # noqa: PERF203
                 add(f"    domain(suffix: {_quote(target)}) -> {action}")
             else:
-                value = _quote(str(net)) if net.version == 6 else str(net)
+                value = _quote(str(net)) if net.version == 6 else str(net)  # noqa: PLR2004
                 add(f"    dip({value}) -> {action}")
 
     # 私有/回环地址直连。有分流数据就用 geoip:private; 降级 (geo=False) 时必须换成
@@ -254,7 +258,7 @@ def render(
             "    dip(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, "
             "169.254.0.0/16, 'fc00::/7', 'fe80::/10') -> direct",
         )
-    # 广告防误杀白名单 (优先级高于任何广告拦截规则)
+    # 广告防误杀白名单 (优先级高于任何广告拦截规则)  # noqa: ERA001
     allowlist = share_links.ad_allowlist_of(state)
     for w in allowlist:
         add(f"    domain(suffix: '{w}') -> direct")

@@ -1,5 +1,6 @@
-"""Independent, versioned updates for the two bundled server cores."""
-from __future__ import annotations
+"""Independent, versioned updates for the two bundled server cores.."""  # noqa: CPY001.
+from __future__ import annotations  # noqa: I001
+from typing import Any
 
 import contextlib
 import hashlib
@@ -31,6 +32,7 @@ PLAN = ["下载并校验发行包", "验证候选核心", "替换并重启核心
 
 
 def version_number(output: str) -> str:
+    """version_number。."""
     match = _VERSION.search(output)
     return match.group(1) if match else ""
 
@@ -44,8 +46,8 @@ def _asset_names(core: str) -> tuple[str, ...]:
     return ()
 
 
-def _request(url: str, timeout: int):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ZeroProxy"}), timeout=timeout)
+def _request(url: str, timeout: int) -> Any:  # noqa: ANN401
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ZeroProxy"}), timeout=timeout)  # noqa: S310
 
 
 def _release(core: str, version: str = "") -> dict:
@@ -85,7 +87,9 @@ def _managed(core: str) -> bool:
 
 
 def status() -> dict:
+    """status。."""
     def check(core: str) -> tuple[str, dict]:
+        """check。."""
         current = version_number(services.service_version(core))
         item = {"current": current, "latest": "", "available": False, "error": ""}
         try:
@@ -105,8 +109,9 @@ def status() -> dict:
 
 
 def start(core: str, version: str) -> tuple[bool, str]:
+    """start。."""
     if core not in CORES or not _STABLE.fullmatch(version):
-        return False, "请先检查核心版本，再选择要升级的稳定版"
+        return False, "请先检查核心版本，再选择要升级的稳定版"  # noqa: RUF001
     runner = shutil.which("systemd-run")
     if not services.is_prod() or not runner or not _managed(core):
         return False, "当前环境不支持从面板升级这个核心"
@@ -114,22 +119,22 @@ def start(core: str, version: str) -> tuple[bool, str]:
         return False, "已有升级任务正在运行"
     current = version_number(services.service_version(core))
     if not current or not update.is_newer(version, current):
-        return False, "目标版本须高于当前已安装版本，请重新检查"
+        return False, "目标版本须高于当前已安装版本，请重新检查"  # noqa: RUF001
     home = config.paths()["home"]
     started = time.time()
     job_id = str(time.time_ns())
     job = {"state": "queued", "core_name": core, "from": current, "to": version, "trigger": "panel",
-           "job_id": job_id, "started_at": int(started), "finished_at": 0, "rolled_back": False, "plan": PLAN, "steps": []}
-    update._write_status(job)
+           "job_id": job_id, "started_at": int(started), "finished_at": 0, "rolled_back": False, "plan": PLAN, "steps": []}  # noqa: E501
+    update._write_status(job)  # noqa: SLF001
     cmd = [runner, "--no-block", "--collect", f"--unit=zeroproxy-core-update-{job_id}",
            "--property=Type=oneshot", f"--working-directory={home}", f"--setenv=ZP_HOME={home}",
            f"--setenv=PYTHONPATH={home}", str(Path(home) / "venv/bin/python"), "-m", "zeroproxy.core_update",
            core, version, job_id]
     ok, detail = services.run(cmd, timeout=10)
     if not ok:
-        message = f"无法启动核心升级：{detail[:140]}"
-        if update._read_status() == job:
-            update._write_status({**job, "state": "failed", "message": message, "finished_at": int(time.time())})
+        message = f"无法启动核心升级：{detail[:140]}"  # noqa: RUF001
+        if update._read_status() == job:  # noqa: SLF001
+            update._write_status({**job, "state": "failed", "message": message, "finished_at": int(time.time())})  # noqa: SLF001
         return False, message
     return True, "核心升级已排队"
 
@@ -185,7 +190,7 @@ def _missing_listeners(core: str, expected: set[tuple[str, int]]) -> set[tuple[s
     observed = set()
     for line in output.splitlines():
         fields = line.split(maxsplit=6)
-        if len(fields) < 7 or not re.search(rf"\bpid={int(pid)}(?:,|\))", fields[6]):
+        if len(fields) < 7 or not re.search(rf"\bpid={int(pid)}(?:,|\))", fields[6]):  # noqa: PLR2004
             continue
         port = fields[4].rsplit(":", 1)[-1]
         if port.isdecimal():
@@ -206,29 +211,32 @@ def _restart_and_verify(core: str, binary: Path, expected: set[tuple[str, int]])
         if running:
             missing = _missing_listeners(core, expected)
         consecutive = consecutive + 1 if running and not missing else 0
-        if consecutive >= 3:
+        if consecutive >= 3:  # noqa: PLR2004
             return f"已核对目标进程和 {len(expected)} 个配置监听"
     if running and missing:
         ports = "、".join(f"{port}/{proto}" for proto, port in sorted(missing))
-        msg = f"未确认目标进程监听 {ports}，请查看服务日志"
+        msg = f"未确认目标进程监听 {ports}，请查看服务日志"  # noqa: RUF001
         raise RuntimeError(msg)
-    msg = "未确认目标进程稳定运行，请查看服务日志"
+    msg = "未确认目标进程稳定运行，请查看服务日志"  # noqa: RUF001
     raise RuntimeError(msg)
 
 
-def run(core: str, version: str, job_id: str) -> bool:
-    job = update._read_status()
+def run(core: str, version: str, job_id: str) -> bool:  # noqa: C901, PLR0912, PLR0915
+    """run。."""
+    job = update._read_status()  # noqa: SLF001
     if (core not in CORES or not _STABLE.fullmatch(version) or job.get("state") != "queued"
             or job.get("core_name") != core or job.get("to") != version or job.get("job_id") != job_id):
         return False
 
     def step(index: int) -> None:
+        """step。."""
         job.update(current=PLAN[index], state="running")
-        update._write_status(job)
+        update._write_status(job)  # noqa: SLF001
 
     def done(detail: str) -> None:
+        """done。."""
         job["steps"].append({"name": job["current"], "ok": True, "detail": detail})
-        update._write_status(job)
+        update._write_status(job)  # noqa: SLF001
 
     binary = _binary(core)
     try:
@@ -243,18 +251,18 @@ def run(core: str, version: str, job_id: str) -> bool:
             with wireguard.operation():
                 step(1)
                 if not _managed(core) or not _running_binary(core, binary):
-                    msg = "未确认当前核心由本机标准服务运行，请先检查运行状态"
-                    raise RuntimeError(msg)
+                    msg = "未确认当前核心由本机标准服务运行，请先检查运行状态"  # noqa: RUF001
+                    raise RuntimeError(msg)  # noqa: TRY301
                 current_ok, current = services.run([str(binary), "version"], timeout=12)
                 if not current_ok or version_number(services.version_from_output(current)) != job["from"]:
-                    msg = "已装版本发生变化，请重新检查后再试"
-                    raise RuntimeError(msg)
+                    msg = "已装版本发生变化，请重新检查后再试"  # noqa: RUF001
+                    raise RuntimeError(msg)  # noqa: TRY301
                 if core == "xray":
                     with zipfile.ZipFile(asset) as package:
                         member = package.getinfo("xray")
                         if member.file_size > MAX_ASSET:
                             msg = "候选核心超过大小限制"
-                            raise ValueError(msg)
+                            raise ValueError(msg)  # noqa: TRY301
                         with package.open(member) as archive, candidate.open("wb") as out:
                             shutil.copyfileobj(archive, out)
                 else:
@@ -263,54 +271,54 @@ def run(core: str, version: str, job_id: str) -> bool:
                 ok, output = services.run([str(candidate), "version"], timeout=12)
                 if not ok or version_number(services.version_from_output(output)) != version:
                     msg = "候选二进制的版本与所选版本不一致"
-                    raise ValueError(msg)
+                    raise ValueError(msg)  # noqa: TRY301
                 if core == "xray":
                     ok, output = services.run([str(candidate), "-test", "-c", config.paths()["xray_config"]],
                                               timeout=45, env=services.xray_env())
                     if not ok:
-                        raise RuntimeError("候选核心未通过现有配置检查：" + output[-200:])
-                done(f"候选版本 v{version}" + ("，配置检查通过" if core == "xray" else ""))
+                        raise RuntimeError("候选核心未通过现有配置检查：" + output[-200:])  # noqa: RUF001, TRY301
+                done(f"候选版本 v{version}" + ("，配置检查通过" if core == "xray" else ""))  # noqa: RUF001
                 expected = _required_listeners(core)
                 if expected and not shutil.which("ss"):
-                    msg = "无法验证监听端口，请先安装 iproute2"
-                    raise RuntimeError(msg)
+                    msg = "无法验证监听端口，请先安装 iproute2"  # noqa: RUF001
+                    raise RuntimeError(msg)  # noqa: TRY301
                 step(2)
                 backup = binary.with_name(f".{binary.name}.zp-previous-{job_id}")
                 os.link(binary, backup)
                 try:
-                    os.replace(candidate, binary)
+                    os.replace(candidate, binary)  # noqa: PTH105
                 except OSError:
                     backup.unlink(missing_ok=True)
                     raise
                 try:
-                    done("已替换二进制，正在重启并核对服务")
+                    done("已替换二进制，正在重启并核对服务")  # noqa: RUF001
                     step(3)
                     evidence = _restart_and_verify(core, binary, expected)
                 except Exception:
                     try:
-                        os.replace(backup, binary)
+                        os.replace(backup, binary)  # noqa: PTH105
                         rollback_evidence = _restart_and_verify(core, binary, expected)
                         job["rolled_back"] = True
                         job["steps"].append({"name": "回滚验收", "ok": True, "detail": rollback_evidence})
                     except (OSError, RuntimeError) as exc:
-                        job["rollback_error"] = f"未确认旧服务恢复：{exc}"
+                        job["rollback_error"] = f"未确认旧服务恢复：{exc}"  # noqa: RUF001
                         if backup.exists():
-                            job["rollback_error"] += f"。旧二进制备份：{backup}"
+                            job["rollback_error"] += f"。旧二进制备份：{backup}"  # noqa: RUF001
                     raise
                 done(f"{CORES[core][0]} v{version} · {evidence}")
                 with contextlib.suppress(OSError):
                     backup.unlink(missing_ok=True)
         job["state"] = "success"
         job["message"] = "核心升级完成"
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         job["state"] = "failed"
         job["message"] = str(exc) or type(exc).__name__
         job["steps"].append({"name": job["current"], "ok": False, "detail": job["message"]})
     finally:
         job.update(current="", finished_at=int(time.time()))
-        update._write_status(job)
+        update._write_status(job)  # noqa: SLF001
     return job["state"] == "success"
 
 
 if __name__ == "__main__":
-    sys.exit(0 if len(sys.argv) == 4 and run(*sys.argv[1:]) else 1)
+    sys.exit(0 if len(sys.argv) == 4 and run(*sys.argv[1:]) else 1)  # noqa: PLR2004

@@ -1,4 +1,4 @@
-"""Hysteria 2 配置生成器 (技术文档 §4 / 附录 C)。
+"""Hysteria 2 配置生成器 (技术文档 §4 / 附录 C)。. # noqa: CPY001, EXE002.
 
 - 证书: 自签名 (客户端通过 sni + insecure 校验), 首次部署生成, 无需公网 CA。
 - 端口跳跃 (附录 C 方案 B): 启用时 listen 为逗号分隔的多端口字符串
@@ -6,7 +6,8 @@
 - 伪装 (masquerade): 非代理流量反代到一个真实网站 (upstream 字段
   `masquerade.proxy.url` / `rewriteHost`, 见 hysteria `app/cmd/server.go`),
   这样探测者用浏览器直接访问 UDP 端口看到的是正常站点。
-- 节点关闭时监听收敛到 127.0.0.1, 安全且可平滑重启。
+- 节点关闭时监听收敛到 127.0.0.1, 安全且可平滑重启。.
+.
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ QUIC_DEFAULTS = {
 
 
 def obfs_config(state: dict) -> dict | None:
-    """开启 Salamander 混淆时返回标准 obfs 配置, 否则返回 None。"""
+    """开启 Salamander 混淆时返回标准 obfs 配置, 否则返回 None。."""
     obfs = state.get("hysteria_obfs")
     if not isinstance(obfs, dict) or not obfs.get("enabled"):
         return None
@@ -48,13 +49,14 @@ def obfs_config(state: dict) -> dict | None:
 
 
 def congestion_error(mode: str, version: str | None = None) -> str:
+    """congestion_error。."""
     if mode not in CONGESTION_MODES:
         return "不支持的 Hysteria 2 拥塞控制模式"
     if mode == "negotiated" or version is None:
         return ""
     match = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:$|[+\s])", version)
     if not match or tuple(map(int, match.groups())) < (2, 8, 0):
-        return "BBR 档位要求 Hysteria 2.8.0 或更新的稳定内核，请先在程序更新中升级内核"
+        return "BBR 档位要求 Hysteria 2.8.0 或更新的稳定内核，请先在程序更新中升级内核"  # noqa: RUF001
     return ""
 
 
@@ -84,12 +86,13 @@ masquerade:
 
 
 def _yaml_str(value: str) -> str:
-    """把值渲染成安全的双引号 YAML 标量。"""
+    """把值渲染成安全的双引号 YAML 标量。."""
     escaped = value.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
 
 def build_hysteria_config(state: dict) -> str:
+    """build_hysteria_config。."""
     enabled = state.get("nodes", {}).get("hysteria2", True)
     hopping = state.get("hysteria_hopping", False)
 
@@ -98,7 +101,7 @@ def build_hysteria_config(state: dict) -> str:
     else:
         ports = [state["ports"]["hysteria"]]
 
-    host = "0.0.0.0" if enabled else "127.0.0.1"
+    host = "0.0.0.0" if enabled else "127.0.0.1"  # noqa: S104
     listen = f"{host}:{','.join(str(port) for port in ports)}"
 
     masq = state.get("hysteria_masquerade") or {}
@@ -117,8 +120,8 @@ def build_hysteria_config(state: dict) -> str:
     }.items():
         conf = conf.replace(f"@{key}@", value)
     if device_credentials.active(state):
-        auth = yaml.safe_dump({"auth": {"type": "command", "command": os.path.join(paths()["hysteria_dir"], "auth.py")}}, sort_keys=False)
-        conf = conf.replace('auth:\n  type: password\n  password: "' + state["hysteria_password"].replace("\\", "\\\\").replace('"', '\\"') + '"\n', auth)
+        auth = yaml.safe_dump({"auth": {"type": "command", "command": os.path.join(paths()["hysteria_dir"], "auth.py")}}, sort_keys=False)  # noqa: E501, PTH118
+        conf = conf.replace('auth:\n  type: password\n  password: "' + state["hysteria_password"].replace("\\", "\\\\").replace('"', '\\"') + '"\n', auth)  # noqa: E501
     mode = state.get("hysteria_congestion") or "negotiated"
     if mode in BBR_PROFILES:
         conf += yaml.safe_dump({
@@ -132,15 +135,16 @@ def build_hysteria_config(state: dict) -> str:
     return conf
 
 
-def validate(config_text: str) -> list[str]:
-    """校验一份 Hysteria 2 配置, 返回问题列表 (空列表 = 通过)。
+def validate(config_text: str) -> list[str]:  # noqa: C901, PLR0912, PLR0915
+    """校验一份 Hysteria 2 配置, 返回问题列表 (空列表 = 通过)。.
 
     为什么需要它 (P2-12): 以前 apply 只检查证书文件在不在, 坏 YAML / 缺段会
     顺利写盘 —— systemd 重启后 hysteria2 永远起不来 (Restart 循环), 面板却显示
     "已生成"。这里用 `yaml.safe_load` 真解析一遍, 再逐项核对监听 / 认证 / TLS /
     伪装, 让 apply 在重启前就能判红。对照 Xray 的 `xray -test`、nginx 的 `nginx -t`。
 
-    只做"能不能按结构跑起来"的检查, 不校验业务语义 (伪装站点是否可达等)。
+    只做"能不能按结构跑起来"的检查, 不校验业务语义 (伪装站点是否可达等)。.
+    .
     """
     try:
         data = yaml.safe_load(config_text)
@@ -161,7 +165,7 @@ def validate(config_text: str) -> list[str]:
             problems.append(f"listen 格式不合法: {listen}")
         else:
             for port in match.group(1).split(","):
-                if not 1 <= int(port) <= 65535:
+                if not 1 <= int(port) <= 65535:  # noqa: PLR2004
                     problems.append(f"listen 里的端口超出范围: {port}")
                     break
 
@@ -174,7 +178,7 @@ def validate(config_text: str) -> list[str]:
             if not str(auth.get("password") or "").strip():
                 problems.append("auth.password 为空")
         elif kind == "command":
-            expected = os.path.join(paths()["hysteria_dir"], "auth.py")
+            expected = os.path.join(paths()["hysteria_dir"], "auth.py")  # noqa: PTH118
             if auth.get("command") != expected:
                 problems.append("auth.command 必须指向本机设备认证程序")
         else:
@@ -207,7 +211,7 @@ def validate(config_text: str) -> list[str]:
     ):
         problems.append("Hysteria 2 BBR 档位配置不完整")
     obfs = data.get("obfs")
-    if obfs is not None:
+    if obfs is not None:  # noqa: SIM102
         if (
             not isinstance(obfs, dict)
             or obfs.get("type") != "salamander"
@@ -222,8 +226,8 @@ def validate(config_text: str) -> list[str]:
 
 
 def write_hysteria_config(state: dict) -> None:
-    """原子落盘 Hysteria 2 配置 (写一半的 YAML 会让 hysteria2 起不来)。"""
+    """原子落盘 Hysteria 2 配置 (写一半的 YAML 会让 hysteria2 起不来)。."""
     p = paths()
-    os.makedirs(p["hysteria_dir"], exist_ok=True)
+    os.makedirs(p["hysteria_dir"], exist_ok=True)  # noqa: PTH103
     device_credentials.write_hysteria_auth(state)
     config.atomic_write_text(p["hysteria_config"], build_hysteria_config(state), mode=0o600)

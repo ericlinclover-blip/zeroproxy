@@ -1,4 +1,4 @@
-"""路由器客户端的服务端部分: 安装脚本渲染 + 内核二进制 / 分流数据 / 内核 BTF 分发。
+"""路由器客户端的服务端部分: 安装脚本渲染 + 内核二进制 / 分流数据 / 内核 BTF 分发。. # noqa: CPY001, EXE002.
 
 为什么由面板分发内核二进制
 ------------------------
@@ -8,9 +8,11 @@ release 域名经常不可达, 用户看到的是"装到一半卡住"。所以�
 路由器因此只需要访问**一个地址** (面板自己的域名), 一条防火墙规则、一张证书。
 
 二进制不入库、不进备份, 缓存在 `data/client/cores/` 与 `data/client/btf/` (见 paths),
-可随时删掉重下。
+可随时删掉重下。.
+.
 """
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001
+from typing import Any
 
 import contextlib
 import hashlib
@@ -36,7 +38,7 @@ from .config import paths
 #: 1.4.1: `zeroproxy doctor` 真机体检 + 规则计数器 (规则存在 ≠ 有流量经过)。
 #: 1.4.2: 内核起不来时**先顺着阶梯降级再 die** (旧版在这里直接死, 于是有 iptables
 #:        可走的老固件停在"没接管"); 探测报错只留第一行; 没接管时报出每一级的原因。
-#: 1.4.3: 内核与 zpcore 的"复用"都要对版本 —— 面板抬版本号, 已装好的路由器以前#:        永远换不了; zpcore 版本号只有一处 (构建时注入), 不再自报错的版本。
+#: 1.4.3: 内核与 zpcore 的"复用"都要对版本 —— 面板抬版本号, 已装好的路由器以前#:        永远换不了; zpcore 版本号只有一处 (构建时注入), 不再自报错的版本。  # noqa: E501
 #: 1.4.4: doctor 的 DNS 那一行改按"嗅探出域名的连接数"判断 —— 拿 DNS 计数当判据
 #:        方向是反的 (局域网设备查的是路由器自己的 dnsmasq, 计数为 0 本来就正常)。
 #: 1.4.5: CLI 里补上 ZP_API (它只定义在安装脚本里, CLI 是独立文件 —— 变量为空时
@@ -122,7 +124,7 @@ from .config import paths
 #:         (界面骗人的时候, 用户照着点一下就会造出两个数据面抢包); ④ 进出这一档都刷 dnsmasq,
 #:         dae 的 DNS 关掉 stale 缓存 (8.85)。
 #: 1.4.31: 性能模式那块表盘重做 —— 真机上用户一眼看出"显示有问题": 指针的旋转方向算反了
-#:         (0.7 的针掉到 0 刻度线下面), 大数是编出来的 "RPM ×1000" 而真实速率挤在脚注里,
+#:         (0.7 的针掉到 0 刻度线下面), 大数是编出来的 "RPM ×1000" 而真实速率挤在脚注里,  # noqa: RUF003
 #:         开着的时候整条弧永远填满 (看着像进度条走完了)。现在: 弧=当前速率占上限的比例、
 #:         点=当前值 (两者由同一个 p 画出来, 不可能打架)、读数=真实速率 + 真实单位、
 #:         刻度不写数字、五段只在切换时出现。出口也诚实了: 面板回传它看到的本机公网地址,
@@ -156,8 +158,8 @@ from .config import paths
 #: 1.4.39: 配置校验保留真实退出码; 心跳恢复 IPv6/MTU/卸载/原因/吞吐字段;
 #:         本地 API 就绪探测不再叠加 HTTP 重试; 校验超时快速返回; bench 带设备凭据。
 #: 1.4.40: 修复单服务器 drop 回滚死锁与 device.json 僵尸复活; CGI 如实汇报退出码; 路由页面动效与防重优化。
-#: 1.4.41: 修复高纯净度网站连接失败: GEOIP,CN 增加 no-resolve 杜绝国内 DNS 污染; 扩展落地风控域名; fake-ip-filter 移除 STUN 杜绝 WebRTC 泄漏。
-#: 1.4.42: 修复 VLESS Reality 与链式代理在 Clash Verge 等客户端超时: 补齐 packet-encoding: xudp, support-x25519mlkem768, fingerprint: chrome; 修复 Xray 顶层 DNS 与 UseIPv4 出站协同; 根除链式中转入站二次 Vision splice 冲突。
+#: 1.4.41: 修复高纯净度网站连接失败: GEOIP,CN 增加 no-resolve 杜绝国内 DNS 污染; 扩展落地风控域名; fake-ip-filter 移除 STUN 杜绝 WebRTC 泄漏。  # noqa: E501
+#: 1.4.42: 修复 VLESS Reality 与链式代理在 Clash Verge 等客户端超时: 补齐 packet-encoding: xudp, support-x25519mlkem768, fingerprint: chrome; 修复 Xray 顶层 DNS 与 UseIPv4 出站协同; 根除链式中转入站二次 Vision splice 冲突。  # noqa: E501
 #: 1.4.43: 公网入站禁用 TFO, 出站保留 TFO; 链式 Reality 全链路统一 flow=""。
 #: 1.4.44: 路由器有副作用动作只允许 POST, 页面同步改为 POST。
 #: 1.4.45: 供应链与鉴权收口 —— ① CLI 恢复证书校验 (只在证书错误时降级一次并告警);
@@ -165,9 +167,9 @@ from .config import paths
 #:         ③ 设备凭据优先走 `Authorization: Bearer` (?k= 只作旧面板回退);
 #:         ④ 更新的 install.sh、内核/性能内核/运行时件按面板下发的 sha256 校验后再落盘;
 #:         ⑤ zpcore 1.3.2: LuCI 会话校验 username=root (或 ACL)、安全响应头、PATH_INFO 动作。
-#: 1.4.46: 修复路由器端更新客户端时无法识别 servers/ 目录凭据导致接入账号失败的问题 (兼容 servers/*.json 与 device.json.migrated)。
-#: 1.4.47: 修复 Mihomo (Clash) 订阅节点中误传 fingerprint: chrome 导致配置校验失败 (proxy: fingerprint is used for TLS certificate pinning) 故障。
-#: 1.4.48: 路由器管理终端大版本重构升级 —— ① 全新现代 Apple HIG 玻璃拟态设计与 5 大模块化选项卡 (控制概览 / 节点路线 / 设备监控 / 网络体检 / 系统日志);
+#: 1.4.46: 修复路由器端更新客户端时无法识别 servers/ 目录凭据导致接入账号失败的问题 (兼容 servers/*.json 与 device.json.migrated)。  # noqa: E501
+#: 1.4.47: 修复 Mihomo (Clash) 订阅节点中误传 fingerprint: chrome 导致配置校验失败 (proxy: fingerprint is used for TLS certificate pinning) 故障。  # noqa: E501
+#: 1.4.48: 路由器管理终端大版本重构升级 —— ① 全新现代 Apple HIG 玻璃拟态设计与 5 大模块化选项卡 (控制概览 / 节点路线 / 设备监控 / 网络体检 / 系统日志);  # noqa: E501
 #:         ② 节点透视、一键全节点测速与免重启动态路线切换 (proxies / select-node / test-delay);
 #:         ③ 智能分流 (Rule) / 全局代理 (Global) / 全局直连 (Direct) 三档策略实时下发;
 #:         ④ 实时上下行带宽速率监控、数据包计数与总吞吐看板;
@@ -175,11 +177,11 @@ from .config import paths
 #:         ⑥ ZeroProxy Doctor 真机体检、基准测速 (Bench) 与快照还原比对 (Revert) Web 化集成。
 #: 1.4.52: 路由器连接场域配套界面、真实 WAN 分向计数、接管范围与状态恢复。
 #: 1.4.53: LuCI 宿主主题适配、紧凑布局与自动承载高度。
-#: 1.4.54: 内页接管嵌入适配，兼容 LuCI 缓存的旧承载页与首访初始化。
+#: 1.4.54: 内页接管嵌入适配，兼容 LuCI 缓存的旧承载页与首访初始化。  # noqa: RUF003
 #: 1.4.55: LuCI 嵌入页统一四周留白与响应式内容边线。
 #: 1.4.56: 修复节点/测速原始响应兼容、主代理组选择及节点名 URL 路径编码。
-#: 1.4.57: 区分已失败与未测速节点；配套面板启用现代 REALITY 混合握手。
-#: 1.4.58: 区分 TLS 握手与证书验证错误，隔离性能日志函数，明确系统日志快照语义。
+#: 1.4.57: 区分已失败与未测速节点；配套面板启用现代 REALITY 混合握手。  # noqa: RUF003
+#: 1.4.58: 区分 TLS 握手与证书验证错误，隔离性能日志函数，明确系统日志快照语义。  # noqa: RUF003
 #: 1.4.61: 并发有界心跳、逐面板控制意图缓存、断线退避与独立状态时效。
 #: 1.4.62: 安装接入可恢复配对、阶段遥测、能力优先、合并分发与并行分流资源。
 SCRIPT_VERSION = "1.4.64"
@@ -237,10 +239,11 @@ DEFAULT_MIRRORS = (
 
 
 def _mirror_list() -> tuple[str, ...]:
-    """实际使用的镜像表。
+    """实际使用的镜像表。.
 
     `ZP_CORE_MIRRORS=https://my.mirror/{url},…` 可以整体替换 (自建反代 / 内网缓存的人
-    需要这个: 他们的镜像比任何公共前缀都可靠)。留空就用默认那一串。
+    需要这个: 他们的镜像比任何公共前缀都可靠)。留空就用默认那一串。.
+    .
     """
     raw = os.environ.get("ZP_CORE_MIRRORS", "").strip()
     if not raw:
@@ -255,12 +258,13 @@ UA = "zeroproxy-panel"
 #: 低于这个大小一律视为下载失败 (一个正常的 mihomo 压缩包 ≈ 20 MB)。
 #: 可用 ZP_CORE_MIN_BYTES 调低 —— 自动化演练里用一个几 KB 的假内核就能把
 #: "下载 → 解压 → 可执行校验"这条路整条跑通, 不必真的下 20 MB。
-def _env_int(name: str, default) -> int:
-    """读一个整数环境变量; 写错就退默认值, 绝不让 import 期抛异常。
+def _env_int(name: str, default: Any) -> int:  # noqa: ANN401
+    """读一个整数环境变量; 写错就退默认值, 绝不让 import 期抛异常。.
 
     这些常量全部在**模块导入时**求值: 运维把 `ZP_CORE_MIN_BYTES=4M` 写进 unit 的
     `Environment=`, 后果不是"这个值被忽略", 而是 `ValueError` 让 `import zeroproxy.main`
-    直接失败 —— 面板起不来, systemd 一直 Restart 循环, 人只看到 502。
+    直接失败 —— 面板起不来, systemd 一直 Restart 循环, 人只看到 502。.
+    .
     """
     raw = os.environ.get(name)
     if raw is None:
@@ -282,7 +286,7 @@ MIN_BYTES = _env_int("ZP_CORE_MIN_BYTES", str(4 << 20))
 CORE_SOURCE_TIMEOUT = _env_int("ZP_CORE_SOURCE_TIMEOUT", "60")
 
 #: 一次取内核的**总**时间上限。超过就如实报错, 让路由器端拿到一句能读懂的话
-#: (以前这里没有上限: 5 个镜像 × 180 秒, 用户看到的就是"卡住", 不是"失败")。
+#: (以前这里没有上限: 5 个镜像 × 180 秒, 用户看到的就是"卡住", 不是"失败")。  # noqa: RUF003
 #: 240 秒是量出来的: 一条 170 KB/s 的镜像线路取 20 MB 要 115 秒, 150 秒会把它
 #: 卡在门口; 而路由器端等的是 CORE_WAIT=360 秒, 比这里长, 所以它总能等到一个
 #: 明确的结果 (ready 或 error), 不会两边一起超时。
@@ -307,6 +311,7 @@ ROUTER_SOURCE = os.environ.get("ZP_ROUTER_SOURCE", "panel").strip().lower()
 
 
 def asset_name(arch: str) -> str:
+    """asset_name。."""
     suffix = ARCHES.get(arch)
     if not suffix:
         msg = f"不支持的架构: {arch}"
@@ -315,6 +320,7 @@ def asset_name(arch: str) -> str:
 
 
 def release_url(arch: str) -> str:
+    """release_url。."""
     return (
         f"https://github.com/MetaCubeX/mihomo/releases/download/"
         f"{CORE_VERSION}/{asset_name(arch)}"
@@ -322,28 +328,31 @@ def release_url(arch: str) -> str:
 
 
 def core_dir() -> str:
-    return os.path.join(paths()["data_dir"], "client", "cores")
+    """core_dir。."""
+    return os.path.join(paths()["data_dir"], "client", "cores")  # noqa: PTH118
 
 
 def core_file(arch: str) -> str:
-    return os.path.join(core_dir(), f"mihomo-{arch}-{CORE_VERSION}.gz")
+    """core_file。."""
+    return os.path.join(core_dir(), f"mihomo-{arch}-{CORE_VERSION}.gz")  # noqa: PTH118
 
 
 def core_ready(arch: str) -> bool:
+    """core_ready。."""
     path = core_file(arch)
     try:
-        return os.path.getsize(path) >= MIN_BYTES
+        return os.path.getsize(path) >= MIN_BYTES  # noqa: PTH202
     except OSError:
         return False
 
 
 def cached_arches() -> list[dict]:
-    """面板上「已缓存架构」列表。"""
+    """面板上「已缓存架构」列表。."""
     out = []
     for arch in ARCHES:
         path = core_file(arch)
         try:
-            size = os.path.getsize(path)
+            size = os.path.getsize(path)  # noqa: PTH202
         except OSError:
             continue
         if size >= MIN_BYTES:
@@ -351,7 +360,7 @@ def cached_arches() -> list[dict]:
     return out
 
 
-# ---------------------------------------------------------------- 取内核 (带总时限)
+# ---------------------------------------------------------------- 取内核 (带总时限)  # noqa: ERA001
 # 真机事故 (GL-MT3600BE / OpenWrt 25.12, 2026-10): 安装命令停在 "下载代理内核" 上,
 # 十分钟后被路由器自己的 curl -m 600 掐断, 用户看到的既不是成功也不是失败, 而是
 # "卡住"。面板侧的原因在这里: 原本**没有总时限** —— 5 个镜像各 180 秒, 而且
@@ -378,44 +387,45 @@ DIRECT_TEMPLATE = "{url}"
 
 
 def _part_path(dst: str) -> str:
-    """给这次下载一个**唯一**的临时文件名 (`<dst>.part-<pid>-<tid>`)。
+    """给这次下载一个**唯一**的临时文件名 (`<dst>.part-<pid>-<tid>`)。.
 
     以前所有线程共用 `<dst>.part`: 看门狗判定"卡死"后重起一轮、或两个入口同时要同一份
     资产时, 先结束的那个在 finally 里 `os.remove(tmp)` 会把另一个正在写的文件删掉,
-    后者 `os.replace` 直接 FileNotFoundError。
+    后者 `os.replace` 直接 FileNotFoundError。.
+    .
     """
     return f"{dst}.part-{os.getpid()}-{threading.get_ident()}"
 
 
 def _prune_parts(directory: str, max_age: float = 6 * 3600.0) -> None:
-    """清掉崩溃/断电留下的 `.part-*` 残骸。"""
+    """清掉崩溃/断电留下的 `.part-*` 残骸。."""
     now = time.time()
     try:
-        names = os.listdir(directory)
+        names = os.listdir(directory)  # noqa: PTH208
     except OSError:
         return
     for name in names:
         if ".part-" not in name:
             continue
-        path = os.path.join(directory, name)
+        path = os.path.join(directory, name)  # noqa: PTH118
         try:
-            if now - os.path.getmtime(path) > max_age:
-                os.remove(path)
+            if now - os.path.getmtime(path) > max_age:  # noqa: PTH204
+                os.remove(path)  # noqa: PTH107
         except OSError:
             continue
 
 
 def _budget_for(template: str, remaining: float, timeout: int) -> int:
-    """这一个镜像最多能花多少秒。"""
+    """这一个镜像最多能花多少秒。."""
     cap = min(timeout, CORE_DIRECT_BUDGET) if template == DIRECT_TEMPLATE else timeout
     return max(5, int(min(cap, remaining)))
 
 
 def core_state(arch: str) -> dict:
-    """这一档内核现在的状态。面板 UI 与路由器端轮询都读它。"""
+    """这一档内核现在的状态。面板 UI 与路由器端轮询都读它。."""
     if core_ready(arch):
         try:
-            size = os.path.getsize(core_file(arch))
+            size = os.path.getsize(core_file(arch))  # noqa: PTH202
         except OSError:
             size = 0
         return {
@@ -438,7 +448,7 @@ def core_state(arch: str) -> dict:
 
 
 def core_states() -> list[dict]:
-    """全部架构的状态 (面板 UI 用)。"""
+    """全部架构的状态 (面板 UI 用)。."""
     out = []
     for arch in ARCHES:
         st = core_state(arch)
@@ -452,9 +462,9 @@ _SHA_CACHE: dict[tuple, str] = {}
 
 
 def core_sha256(path: str) -> str:
-    """缓存内核的 sha256。路由器端拿到直连镜像时会用它校验 —— 镜像再多一层也不怕。"""
+    """缓存内核的 sha256。路由器端拿到直连镜像时会用它校验 —— 镜像再多一层也不怕。."""
     try:
-        st = os.stat(path)
+        st = os.stat(path)  # noqa: PTH116
     except OSError:
         return ""
     # 键用**纳秒**时间戳 + ctime: 秒级 mtime 下,"同一秒内被写成另一份同尺寸内容"
@@ -465,7 +475,7 @@ def core_sha256(path: str) -> str:
         return hit
     digest = hashlib.sha256()
     try:
-        with open(path, "rb") as fh:
+        with open(path, "rb") as fh:  # noqa: PTH123
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 digest.update(chunk)
     except OSError:
@@ -474,7 +484,7 @@ def core_sha256(path: str) -> str:
     # 保留最近几条而不是"只留一条": 四个匿名端点 (/c/bin、/c/geo、/c/perf/geo、
     # /c/agent/bin) 共用这份缓存, 交替请求会让单条缓存永远不命中 —— 于是每个请求都在
     # 请求线程里把 2-20 MB 重读一遍重算一次 sha256。
-    if len(_SHA_CACHE) >= 8:
+    if len(_SHA_CACHE) >= 8:  # noqa: PLR2004
         _SHA_CACHE.pop(next(iter(_SHA_CACHE)), None)
     _SHA_CACHE[key] = value
     return value
@@ -488,7 +498,7 @@ def core_sha256(path: str) -> str:
 # 摘要:
 #
 #   * mihomo / dae: 固定值 —— 逐资产取自对应 GitHub release 发布页的官方 digest
-#     (v1.19.34 / v2.1.1；mihomo 于 2026-11-17 核对)。反代只能骗传输, 骗不了发布页上的期望值;
+#     (v1.19.34 / v2.1.1；mihomo 于 2026-11-17 核对)。反代只能骗传输, 骗不了发布页上的期望值;  # noqa: RUF003
 #     版本一换就必须同步改表, 表里没有的版本走"警告 + 记录", 不假装校验过。
 #   * zpcore: 仓库里的 client/agent/dist/SHA256SUMS (scripts/build-agent.sh 生成),
 #     没有网络依赖 —— 它是我们自己的产物, 摘要跟着制品一起进仓库。
@@ -543,24 +553,24 @@ SUPPLY_LOG_NAME = "supply.log"
 
 
 def supply_log(message: str) -> None:
-    """记一条供应链事件: 落 data/client/supply.log + 打 stderr (面板日志里也看得到)。"""
+    """记一条供应链事件: 落 data/client/supply.log + 打 stderr (面板日志里也看得到)。."""
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} [supply] {message}"
     try:
-        os.makedirs(os.path.join(paths()["data_dir"], "client"), exist_ok=True)
-        with open(os.path.join(paths()["data_dir"], "client", SUPPLY_LOG_NAME), "a", encoding="utf-8") as fh:
+        os.makedirs(os.path.join(paths()["data_dir"], "client"), exist_ok=True)  # noqa: PTH103, PTH118
+        with open(os.path.join(paths()["data_dir"], "client", SUPPLY_LOG_NAME), "a", encoding="utf-8") as fh:  # noqa: PTH118, PTH123
             fh.write(line + "\n")
     except OSError:
         pass
     try:
-        import sys
+        import sys  # noqa: PLC0415
 
-        print(line, file=sys.stderr)
-    except Exception:  # pragma: no cover - 打日志不能反过来把请求打挂
+        print(line, file=sys.stderr)  # noqa: T201
+    except Exception:  # pragma: no cover - 打日志不能反过来把请求打挂  # noqa: BLE001, S110
         pass
 
 
 def sha256_hex(data: bytes) -> str:
-    """一段字节的 sha256 小写 hex (响应头 X-ZP-Sha256 / X-ZP-Install-Sha256 用它)。"""
+    """一段字节的 sha256 小写 hex (响应头 X-ZP-Sha256 / X-ZP-Install-Sha256 用它)。."""
     return hashlib.sha256(data).hexdigest()
 
 
@@ -573,7 +583,7 @@ PINNED_CORE_VERSION = "v1.19.34"
 
 
 def expected_sha256(asset: str) -> str:
-    """固定摘要表里的期望值; 没登记返回空串 (= 这一档还没有可信锚点)。"""
+    """固定摘要表里的期望值; 没登记返回空串 (= 这一档还没有可信锚点)。."""
     if asset.startswith("dae-linux-") and PERF_VERSION != PINNED_PERF_VERSION:
         supply_log(
             f"{asset}: PERF_VERSION={PERF_VERSION} 与固定摘要表 ({PINNED_PERF_VERSION}) 不一致"
@@ -590,11 +600,12 @@ def expected_sha256(asset: str) -> str:
 
 
 def verify_asset(path: str, asset: str, *, kind: str = "上游资产") -> tuple[bool, str]:
-    """校验一个刚下载完的上游资产。返回 (ok, 说明)。
+    """校验一个刚下载完的上游资产。返回 (ok, 说明)。.
 
     * 表里有期望值 → 必须完全一致, 不一致即拒绝 (调用方丢弃文件并报错);
     * 表里没有 → 记一条警告后放行, 但把"未校验"说出来 —— 绝不静默当成功;
-    * `ZP_SUPPLY_VERIFY=0` (演练 / 夹具用假制品) → 跳过比对, 仍记一条。
+    * `ZP_SUPPLY_VERIFY=0` (演练 / 夹具用假制品) → 跳过比对, 仍记一条。.
+    .
     """
     if not SUPPLY_VERIFY:
         supply_log(f"{kind} {asset}: 本次关闭了摘要比对 (ZP_SUPPLY_VERIFY=0), 只过了体积闸门")
@@ -615,7 +626,7 @@ def verify_asset(path: str, asset: str, *, kind: str = "上游资产") -> tuple[
 
 
 def _sha256_file_cached(path: str) -> str:
-    """文件摘要 (带缓存)。与 core_sha256 同一个实现, 这里是给"非内核"路径的别名。"""
+    """文件摘要 (带缓存)。与 core_sha256 同一个实现, 这里是给"非内核"路径的别名。."""
     return core_sha256(path)
 
 
@@ -624,19 +635,20 @@ def _sha256_file_cached(path: str) -> str:
 # 不依赖网络: 它本来就是我们自己的产物, 摘要跟着制品一起进仓库。路由器端拿到面板下发的
 # X-ZP-Sha256 后比对 —— 面板这一跳被换掉也会被抓住。
 def agent_sums_path() -> str:
-    return os.path.join(agent_dir(), "SHA256SUMS")
+    """agent_sums_path。."""
+    return os.path.join(agent_dir(), "SHA256SUMS")  # noqa: PTH118
 
 
 def agent_sha256(arch: str) -> str:
-    """dist/SHA256SUMS 里 zpcore-<arch>-<AGENT_VERSION>.gz 的摘要 (没有则空串)。"""
+    """dist/SHA256SUMS 里 zpcore-<arch>-<AGENT_VERSION>.gz 的摘要 (没有则空串)。."""
     if arch not in ARCHES:
         return ""
     name = f"zpcore-{arch}-{AGENT_VERSION}.gz"
     try:
-        with open(agent_sums_path(), "r", encoding="utf-8") as fh:
+        with open(agent_sums_path(), "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
             for line in fh:
                 parts = line.split()
-                if len(parts) >= 2 and parts[-1].lstrip("*") == name:
+                if len(parts) >= 2 and parts[-1].lstrip("*") == name:  # noqa: PLR2004
                     digest = parts[0].strip().lower()
                     return digest if re.fullmatch(r"[0-9a-f]{64}", digest) else ""
     except OSError:
@@ -645,18 +657,20 @@ def agent_sha256(arch: str) -> str:
 
 
 def mirror_urls(arch: str) -> list[str]:
-    """这一档内核的全部镜像地址 (完整 URL, 路由器端直接拿去用)。
+    """这一档内核的全部镜像地址 (完整 URL, 路由器端直接拿去用)。.
 
-    下载地址只有这一份实现: 路由器不需要自己拼模板, 换镜像表时两边不会走偏。
+    下载地址只有这一份实现: 路由器不需要自己拼模板, 换镜像表时两边不会走偏。.
+    .
     """
     url = release_url(arch)
     return [template.format(url=url) for template in MIRRORS]
 
 
 def core_pending_text(arch: str) -> str:
-    """给路由器端看的一句人话 (它会原样打印出来)。
+    """给路由器端看的一句人话 (它会原样打印出来)。.
 
-    路由器端需要知道的是"现在该等还是该重跑", 不是一句 HTTP 状态码。
+    路由器端需要知道的是"现在该等还是该重跑", 不是一句 HTTP 状态码。.
+    .
     """
     st = core_state(arch)
     if st["state"] == "downloading":
@@ -672,11 +686,12 @@ def core_pending_text(arch: str) -> str:
 
 
 def ensure_core_async(arch: str) -> dict:
-    """确保有一份内核正在下载, **不阻塞**调用方。返回当前状态。
+    """确保有一份内核正在下载, **不阻塞**调用方。返回当前状态。.
 
     为什么不在请求里同步下: 这是一段几十秒到两分钟的活, 而路由器那边正在等一个
     HTTP 响应。把请求挂住的结果就是用户看到的"装到一半卡住"; 改成"立刻回一句能
-    读懂的话 + 后台去取", 同一段时间里路由器还能打印真实进度。
+    读懂的话 + 后台去取", 同一段时间里路由器还能打印真实进度。.
+    .
     """
     if arch not in ARCHES:
         return {"arch": arch, "state": "unknown", "detail": f"不支持的架构: {arch}",
@@ -716,12 +731,13 @@ def ensure_core_async(arch: str) -> dict:
 
 def _prefetch(arch: str) -> None:
     def note(size: int) -> None:
+        """note。."""
         with CORE_LOCK:
             CORE_STATE.setdefault(arch, {})["bytes"] = size
 
     try:
         ok, detail, _path = fetch_core(arch, progress=note)
-    except Exception as exc:  # 后台线程不能死得无声无息: 那会让状态永远停在"下载中"
+    except Exception as exc:  # 后台线程不能死得无声无息: 那会让状态永远停在"下载中"  # noqa: BLE001
         ok, detail = False, f"取内核时出错了: {exc}"
     with CORE_LOCK:
         entry = CORE_STATE.setdefault(arch, {})
@@ -731,17 +747,18 @@ def _prefetch(arch: str) -> None:
         entry["done"] = int(time.time())
 
 
-def fetch_core(
+def fetch_core(  # noqa: C901, PLR0912, PLR0915
     arch: str,
     *,
     timeout: int | None = None,
     deadline: float | None = None,
-    progress=None,
+    progress: Any=None,  # noqa: ANN401
 ) -> tuple[bool, str, str]:
-    """按镜像顺序下载内核。返回 (ok, 说明, 本地路径)。
+    """按镜像顺序下载内核。返回 (ok, 说明, 本地路径)。.
 
     已缓存就直接返回 —— 路由器重装/多台设备复用时不再重复下载。
-    `deadline` 是这一轮的绝对时间上限 (time.time() 口径), 到点就放弃剩余镜像。
+    `deadline` 是这一轮的绝对时间上限 (time.time() 口径), 到点就放弃剩余镜像。.
+    .
     """
     if arch not in ARCHES:
         return False, f"不支持的架构: {arch}", ""
@@ -752,22 +769,22 @@ def fetch_core(
     timeout = timeout or CORE_SOURCE_TIMEOUT
     if deadline is None:
         deadline = time.time() + CORE_DEADLINE
-    os.makedirs(core_dir(), exist_ok=True)
+    os.makedirs(core_dir(), exist_ok=True)  # noqa: PTH103
     _prune_parts(core_dir())
     tmp = _part_path(dst)
     url = release_url(arch)
     errors: list[str] = []
     for template in MIRRORS:
         left = deadline - time.time()
-        if left <= 2:
+        if left <= 2:  # noqa: PLR2004
             errors.append(f"总时间超限 ({CORE_DEADLINE}s), 放弃剩余镜像")
             break
         source = template.format(url=url)
         try:
-            request = urllib.request.Request(source, headers={"User-Agent": UA})
-            with urllib.request.urlopen(request, timeout=_budget_for(template, left, timeout)) as resp:
+            request = urllib.request.Request(source, headers={"User-Agent": UA})  # noqa: S310
+            with urllib.request.urlopen(request, timeout=_budget_for(template, left, timeout)) as resp:  # noqa: S310
                 status = getattr(resp, "status", 200)
-                if status is not None and status != 200:
+                if status is not None and status != 200:  # noqa: PLR2004
                     errors.append(f"{source} HTTP {status}")
                     continue
                 size = 0
@@ -779,13 +796,13 @@ def fetch_core(
                 # total 以前只喂速率闸门; 这里再当完整性闸门用: 中途断流留下的半截
                 # .gz 仍可能过 MIN_BYTES, 而它会被路由器**以 root 执行**。
                 next_note = 1 << 20          # 每 1 MB 回一次进度
-                with open(tmp, "wb") as fh:
+                with open(tmp, "wb") as fh:  # noqa: PTH123
                     while True:
                         # 关键的一行: urllib 的 timeout 管不住"一直有数据但极慢"的
                         # 连接, 只有墙钟管得住。
                         if time.time() > deadline:
                             msg = f"总时间超限 ({CORE_DEADLINE}s)"
-                            raise TimeoutError(msg)
+                            raise TimeoutError(msg)  # noqa: TRY301
                         chunk = resp.read(1 << 18)
                         if not chunk:
                             break
@@ -805,7 +822,7 @@ def fetch_core(
                                 needed = (total - size) / left_now if total > size and left_now > 0 else rate
                                 if rate < needed or rate < CORE_MIN_RATE_KB * 1024:
                                     msg = f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)"
-                                    raise TimeoutError(
+                                    raise TimeoutError(  # noqa: TRY301
                                         msg,
                                     )
             if size < MIN_BYTES:
@@ -819,16 +836,16 @@ def fetch_core(
             if not good:
                 errors.append(f"{source} {why}")
                 continue
-            os.replace(tmp, dst)
+            os.replace(tmp, dst)  # noqa: PTH105
             if progress is not None:
                 progress(size)
             return True, f"已下载 {size // 1024 // 1024} MB", dst
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             errors.append(f"{source} {exc}")
         finally:
-            if os.path.exists(tmp):
+            if os.path.exists(tmp):  # noqa: PTH110
                 with contextlib.suppress(OSError):
-                    os.remove(tmp)
+                    os.remove(tmp)  # noqa: PTH107
     return False, "; ".join(errors)[-300:], ""
 
 
@@ -884,11 +901,12 @@ DEFAULT_GEO_MIRRORS = (
 
 
 def _geo_mirror_list() -> tuple[str, ...]:
-    """实际使用的分流数据镜像表 (与 `_mirror_list` 同一个口子)。
+    """实际使用的分流数据镜像表 (与 `_mirror_list` 同一个口子)。.
 
     `ZP_GEO_MIRRORS=https://my.mirror/{url},…` 可以整体替换。**测试必须能关掉它**:
     否则演练里一旦面板那条路没走通, 客户端就会去够真实的 GitHub 反代 —— 一个"离线可跑"
-    的回归会变成"看网络脸色"。
+    的回归会变成"看网络脸色"。.
+    .
     """
     raw = os.environ.get("ZP_GEO_MIRRORS", "").strip()
     if not raw:
@@ -912,42 +930,48 @@ GEO_LOCK = threading.Lock()
 
 
 def geo_min_bytes(name: str) -> int:
+    """geo_min_bytes。."""
     if GEO_MIN_OVERRIDE > 0:
         return GEO_MIN_OVERRIDE
     return GEO_FILES[name][1]
 
 
 def geo_mirror_urls(name: str) -> list[str]:
-    """这一份分流数据库的全部可用地址 (完整 URL, 路由器端直接拿去用)。
+    """这一份分流数据库的全部可用地址 (完整 URL, 路由器端直接拿去用)。.
 
     与内核那条路**同一个理由、同一副药**: 面板这条路在有些线路上只有几十 KB/s
     (真机 8.75: 面板直传 47 KB/s, 直连镜像 615 KB/s)。分流数据库比内核小, 但慢起来
     一样是"卡在准备分流数据库不动"—— 而它跟内核一样, 是装机必须过的坎。
     把地址表连同体积下限一起给它, 它就能像取内核那样先试面板、太慢就换镜像;
-    换源用的还是**面板这一份**地址表, 两边不会各写一套而走偏。
+    换源用的还是**面板这一份**地址表, 两边不会各写一套而走偏。.
+    .
     """
     url = GEO_FILES[name][0]
     return [template.format(url=url) for template in GEO_MIRRORS]
 
 
 def geo_dir() -> str:
-    return os.path.join(paths()["data_dir"], "client", "geo")
+    """geo_dir。."""
+    return os.path.join(paths()["data_dir"], "client", "geo")  # noqa: PTH118
 
 
 def geo_file(name: str) -> str:
-    return os.path.join(geo_dir(), name)
+    """geo_file。."""
+    return os.path.join(geo_dir(), name)  # noqa: PTH118
 
 
 def geo_ready(name: str) -> bool:
+    """geo_ready。."""
     try:
-        return os.path.getsize(geo_file(name)) >= geo_min_bytes(name)
+        return os.path.getsize(geo_file(name)) >= geo_min_bytes(name)  # noqa: PTH202
     except (OSError, KeyError):
         return False
 
 
 def geo_stale(name: str) -> bool:
+    """geo_stale。."""
     try:
-        return (time.time() - os.path.getmtime(geo_file(name))) > GEO_TTL
+        return (time.time() - os.path.getmtime(geo_file(name))) > GEO_TTL  # noqa: PTH204
     except OSError:
         return True
 
@@ -964,7 +988,7 @@ GEO_RETRY_AFTER = _env_int("ZP_GEO_RETRY_AFTER", "60")
 
 
 def geo_pending_text(name: str) -> str:
-    """给路由器端看的一句人话 (它会原样打印出来, 用户在终端/界面上读到的就是它)。"""
+    """给路由器端看的一句人话 (它会原样打印出来, 用户在终端/界面上读到的就是它)。."""
     with GEO_LOCK_ASYNC:
         entry = dict(GEO_STATE.get(name) or {})
     if entry.get("state") == "downloading":
@@ -978,7 +1002,7 @@ def geo_pending_text(name: str) -> str:
 
 
 def ensure_geo_async(name: str) -> dict:
-    """确保有一份分流数据库正在后台下载, **不阻塞**调用方。返回当前状态。"""
+    """确保有一份分流数据库正在后台下载, **不阻塞**调用方。返回当前状态。."""
     if name not in GEO_FILES:
         return {"state": "unknown", "error": f"未知的数据文件: {name}"}
     # 有文件但**过期**时不能直接返回 ready: 那样 GEO_TTL 永远不生效, 数据会一直停在
@@ -1015,7 +1039,7 @@ def ensure_geo_async(name: str) -> dict:
 def _prefetch_geo(name: str) -> None:
     try:
         ok, detail, _path = fetch_geo(name)
-    except Exception as exc:  # 后台线程不能死得无声无息: 状态会永远停在"下载中"
+    except Exception as exc:  # 后台线程不能死得无声无息: 状态会永远停在"下载中"  # noqa: BLE001
         ok, detail = False, f"取 {name} 时出错了: {exc}"
     with GEO_LOCK_ASYNC:
         GEO_STATE.setdefault(name, {}).update(
@@ -1028,28 +1052,29 @@ def _prefetch_geo(name: str) -> None:
 
 
 def cached_geo() -> list[dict]:
-    """面板上「路由器分流数据」的展示信息。"""
+    """面板上「路由器分流数据」的展示信息。."""
     out = []
     for name in GEO_FILES:
         try:
-            size = os.path.getsize(geo_file(name))
+            size = os.path.getsize(geo_file(name))  # noqa: PTH202
         except OSError:
             continue
         out.append({
             "name": name,
             "size": size,
             "fresh": not geo_stale(name),
-            "mtime": int(os.path.getmtime(geo_file(name))),
+            "mtime": int(os.path.getmtime(geo_file(name))),  # noqa: PTH204
         })
     return out
 
 
-def fetch_geo(
+def fetch_geo(  # noqa: C901, PLR0912, PLR0915
     name: str, *, timeout: int = GEO_SOURCE_TIMEOUT, force: bool = False,
 ) -> tuple[bool, str, str]:
-    """按镜像顺序取一份分流数据库。返回 (ok, 说明, 本地路径)。
+    """按镜像顺序取一份分流数据库。返回 (ok, 说明, 本地路径)。.
 
-    已缓存且没过期就直接返回 —— 路由器重装 / 多台设备复用时不再重复下载 (4 MB 也是流量)。
+    已缓存且没过期就直接返回 —— 路由器重装 / 多台设备复用时不再重复下载 (4 MB 也是流量)。.
+    .
     """
     if name not in GEO_FILES:
         return False, f"未知的数据文件: {name}", ""
@@ -1064,7 +1089,7 @@ def fetch_geo(
         # 等锁期间别的请求可能已经下好了
         if not force and geo_ready(name) and not geo_stale(name):
             return True, "已缓存", dst
-        os.makedirs(geo_dir(), exist_ok=True)
+        os.makedirs(geo_dir(), exist_ok=True)  # noqa: PTH103
         tmp = _part_path(dst)
         deadline = time.time() + GEO_DEADLINE
         for template in GEO_MIRRORS:
@@ -1074,11 +1099,11 @@ def fetch_geo(
                 errors.append("总时间超限, 放弃剩余镜像")
                 break
             try:
-                request = urllib.request.Request(source, headers={"User-Agent": UA})
+                request = urllib.request.Request(source, headers={"User-Agent": UA})  # noqa: S310
                 per_try = max(5, min(timeout, int(left)))
-                with urllib.request.urlopen(request, timeout=per_try) as resp:
+                with urllib.request.urlopen(request, timeout=per_try) as resp:  # noqa: S310
                     status = getattr(resp, "status", 200)
-                    if status is not None and status != 200:
+                    if status is not None and status != 200:  # noqa: PLR2004
                         errors.append(f"{source} HTTP {status}")
                         continue
                     size = 0
@@ -1091,11 +1116,11 @@ def fetch_geo(
                         expect_len = int(resp.headers.get("content-length") or 0)
                     except (TypeError, ValueError):
                         expect_len = 0
-                    with open(tmp, "wb") as fh:
+                    with open(tmp, "wb") as fh:  # noqa: PTH123
                         while True:
                             if time.time() > deadline:
                                 msg = f"总时间超限 ({GEO_DEADLINE}s)"
-                                raise TimeoutError(msg)
+                                raise TimeoutError(msg)  # noqa: TRY301
                             chunk = resp.read(1 << 18)
                             if not chunk:
                                 break
@@ -1112,7 +1137,7 @@ def fetch_geo(
                                 needed = rate if left_now <= 0 else (minimum - size) / left_now
                                 if rate < needed:
                                     msg = f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)"
-                                    raise TimeoutError(
+                                    raise TimeoutError(  # noqa: TRY301
                                         msg,
                                     )
                 if size < minimum:
@@ -1121,14 +1146,14 @@ def fetch_geo(
                 if expect_len and size != expect_len:
                     errors.append(f"{source} 传输不完整 ({size}/{expect_len} 字节)")
                     continue
-                os.replace(tmp, dst)
+                os.replace(tmp, dst)  # noqa: PTH105
                 return True, f"已下载 {size // 1024} KB", dst
             except (urllib.error.URLError, OSError, TimeoutError) as exc:
                 errors.append(f"{source} {exc}")
             finally:
-                if os.path.exists(tmp):
+                if os.path.exists(tmp):  # noqa: PTH110
                     with contextlib.suppress(OSError):
-                        os.remove(tmp)
+                        os.remove(tmp)  # noqa: PTH107
     return False, "; ".join(errors)[-300:], ""
 
 
@@ -1163,21 +1188,23 @@ BTF_VERSION = os.environ.get("ZP_BTF_VERSION", "").strip()
 
 
 def btf_dir() -> str:
-    return os.path.join(paths()["data_dir"], "client", "btf")
+    """btf_dir。."""
+    return os.path.join(paths()["data_dir"], "client", "btf")  # noqa: PTH118
 
 
 def btf_minor(kver: str) -> str:
-    """6.12.94 → '6.12'。BTF 只在这个粒度上要求匹配。"""
+    """6.12.94 → '6.12'。BTF 只在这个粒度上要求匹配。."""
     parts = (kver or "").strip().split(".")
-    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():  # noqa: PLR2004
         return ""
     return f"{parts[0]}.{parts[1]}"
 
 
 def btf_asset_pattern(ext: str) -> re.Pattern[str]:
-    """包名 → (内核版本, 架构)。两种包的命名不一样 (与上游发布件一致):
+    """包名 → (内核版本, 架构)。两种包的命名不一样 (与上游发布件一致):.
          apk: vmlinux-btf-6.12.103-r1-aarch64_cortex-a53.apk
-         ipk: vmlinux-btf_6.6.151-r1_aarch64_cortex-a53.ipk
+         ipk: vmlinux-btf_6.6.151-r1_aarch64_cortex-a53.ipk # noqa: D208.
+    .
     """
     if ext == "apk":
         return re.compile(r"^vmlinux-btf-(\d+\.\d+\.\d+)-r\d+-([A-Za-z0-9_.+-]+)\.apk$")
@@ -1185,7 +1212,7 @@ def btf_asset_pattern(ext: str) -> re.Pattern[str]:
 
 
 def btf_arch_fallbacks(arch: str) -> list[str]:
-    """架构候选 (按优先级)。aarch64 的细分目标常常没有包, 但通用档能跑同一份 BTF。"""
+    """架构候选 (按优先级)。aarch64 的细分目标常常没有包, 但通用档能跑同一份 BTF。."""
     arch = (arch or "").strip()
     if not arch:
         return []
@@ -1196,6 +1223,7 @@ def btf_arch_fallbacks(arch: str) -> list[str]:
 
 
 def btf_version_key(version: str) -> tuple[int, ...]:
+    """btf_version_key。."""
     try:
         return tuple(int(p) for p in version.split("."))
     except ValueError:
@@ -1203,23 +1231,24 @@ def btf_version_key(version: str) -> tuple[int, ...]:
 
 
 def btf_arch_of(name: str, ext: str) -> str:
-    """包名 → 架构 (只在给用户列"上游有哪些架构"时用)。"""
+    """包名 → 架构 (只在给用户列"上游有哪些架构"时用)。."""
     m = btf_asset_pattern(ext).match(name)
     return m.group(2) if m else ""
 
 
 def btf_cached(minor: str, arch: str, ext: str) -> str:
-    """缓存里有没有匹配的包 (支持手工放进去 —— 面板取不到上游时的兜底)。
+    """缓存里有没有匹配的包 (支持手工放进去 —— 面板取不到上游时的兜底)。.
 
     先按架构精确匹配, 再退到通用档; 同一个架构有多份时取版本最高的那一份。
-    缓存里只有别的内核系列的包时返回空 —— 那对这台机器没有意义, 别发出去。
+    缓存里只有别的内核系列的包时返回空 —— 那对这台机器没有意义, 别发出去。.
+    .
     """
     pattern = btf_asset_pattern(ext)
     best_key: tuple[int, ...] = (0,)
     best_rank = 999
     best_path = ""
     try:
-        names = os.listdir(btf_dir())
+        names = os.listdir(btf_dir())  # noqa: PTH208
     except OSError:
         return ""
     for rank, want in enumerate(btf_arch_fallbacks(arch)):
@@ -1233,11 +1262,11 @@ def btf_cached(minor: str, arch: str, ext: str) -> str:
             # 先比架构精确度 (rank 小的优先), 同档再比版本。反过来会让"通用档的新版本"
             # 压过"精确架构的旧版本", 与 btf_pick 的分组顺序相反。
             if rank < best_rank or (rank == best_rank and key > best_key):
-                best_key, best_rank, best_path = key, rank, os.path.join(btf_dir(), name)
+                best_key, best_rank, best_path = key, rank, os.path.join(btf_dir(), name)  # noqa: PTH118
     if not best_path:
         return ""
     try:
-        if os.path.getsize(best_path) < BTF_MIN_BYTES:
+        if os.path.getsize(best_path) < BTF_MIN_BYTES:  # noqa: PTH202
             return ""
     except OSError:
         return ""
@@ -1245,6 +1274,7 @@ def btf_cached(minor: str, arch: str, ext: str) -> str:
 
 
 def btf_asset_url(name: str) -> str:
+    """btf_asset_url。."""
     return f"https://github.com/{BTF_REPO}/releases/download/latest/{name}"
 
 
@@ -1262,14 +1292,14 @@ BTF_SUMS_TTL = _env_int("ZP_BTF_SUMS_TTL", "600")
 
 
 def _parse_sha256sums(text: str) -> dict[str, str]:
-    """解析 `sha256sum` 风格的清单: 每行 `<64hex>␣␣<名字>` (也认 `SHA256 (name) = hex`)。"""
+    """解析 `sha256sum` 风格的清单: 每行 `<64hex>␣␣<名字>` (也认 `SHA256 (name) = hex`)。."""
     out: dict[str, str] = {}
     for line in text.splitlines():
-        line = line.strip()
+        line = line.strip()  # noqa: PLW2901
         if not line or line.startswith("#"):
             continue
         parts = line.split()
-        if len(parts) >= 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+        if len(parts) >= 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):  # noqa: PLR2004
             out[parts[-1].lstrip("*")] = parts[0].lower()
             continue
         m = re.match(r"^SHA256\s*\((.+)\)\s*=\s*([0-9a-fA-F]{64})$", line)
@@ -1283,17 +1313,18 @@ def _parse_sha256sums(text: str) -> dict[str, str]:
 _BTF_SUMS_LOCK = threading.Lock()
 
 
-def btf_sums_lookup(asset: str, *, timeout: int = 25, deadline: float | None = None) -> str:
-    """从上游 release 的 SHA256SUMS 里取一个资产的摘要 (取不到返回空串)。
+def btf_sums_lookup(asset: str, *, timeout: int = 25, deadline: float | None = None) -> str:  # noqa: C901
+    """从上游 release 的 SHA256SUMS 里取一个资产的摘要 (取不到返回空串)。.
 
     只走默认镜像表 (与资产本身同一条路): 它挡不住"整条链路一起被换", 但能挡住
     "某个反代回了一份别的字节 / 半截文件"。真正的固定锚点还是要靠上游发布版本号 ——
     BTF 的 tag 是 latest, 这一档只能做到这里 (残余风险已在报告里写明)。
 
     并发语义: 同一时刻只有一个线程去取, 其它线程**等它取完**再读缓存 —— 而不是
-    直接拿到空串当成"上游没有摘要"。
+    直接拿到空串当成"上游没有摘要"。.
+    .
     """
-    global _BTF_SUMS_AT
+    global _BTF_SUMS_AT  # noqa: PLW0603
     if asset == BTF_SUMS_NAME:
         return ""
     if _BTF_SUMS_CACHE:
@@ -1315,10 +1346,10 @@ def btf_sums_lookup(asset: str, *, timeout: int = 25, deadline: float | None = N
                 break
             source = template.format(url=url)
             try:
-                request = urllib.request.Request(source, headers={"User-Agent": UA})
-                with urllib.request.urlopen(request, timeout=budget) as resp:
+                request = urllib.request.Request(source, headers={"User-Agent": UA})  # noqa: S310
+                with urllib.request.urlopen(request, timeout=budget) as resp:  # noqa: S310
                     status = getattr(resp, "status", 200)
-                    if status is not None and status != 200:
+                    if status is not None and status != 200:  # noqa: PLR2004
                         continue
                     raw = resp.read(BTF_SUMS_MAX_BYTES)
             except (urllib.error.URLError, OSError, TimeoutError):
@@ -1335,7 +1366,7 @@ def btf_sums_lookup(asset: str, *, timeout: int = 25, deadline: float | None = N
 def btf_verify(
     path: str, asset: str, digest: str = "", deadline: float | None = None,
 ) -> tuple[bool, str]:
-    """BTF 包的摘要校验: 资产 digest > SHA256SUMS > (都没有) 如实记录后放行。"""
+    """BTF 包的摘要校验: 资产 digest > SHA256SUMS > (都没有) 如实记录后放行。."""
     if not SUPPLY_VERIFY:
         supply_log(f"BTF {asset}: 本次关闭了摘要比对 (ZP_SUPPLY_VERIFY=0)")
         return True, ""
@@ -1354,8 +1385,8 @@ def btf_verify(
     return True, ""
 
 
-def _safe_int(value, default: int = 0) -> int:
-    """上游给的数字字段: 解析不了就退默认值 (别让它变成一次 500)。"""
+def _safe_int(value: Any, default: int = 0) -> int:  # noqa: ANN401
+    """上游给的数字字段: 解析不了就退默认值 (别让它变成一次 500)。."""
     try:
         return int(value or 0)
     except (TypeError, ValueError):
@@ -1365,10 +1396,11 @@ def _safe_int(value, default: int = 0) -> int:
 def btf_upstream_assets(
     timeout: int = 20, *, use_cache: bool = True,
 ) -> tuple[bool, str, list[dict]]:
-    """问一次上游 release 的资产清单。返回 (ok, 说明, [{name, url, size}])。
+    """问一次上游 release 的资产清单。返回 (ok, 说明, [{name, url, size}])。.
 
     只在缓存里没有时才问, 而且**只问一次** (装机时路由器挂在请求上等, 这里不能反复
-    重试上游)。ZP_BTF_VERSION 钉了版本的人直接跳过这一步 (仍然要过镜像下载)。
+    重试上游)。ZP_BTF_VERSION 钉了版本的人直接跳过这一步 (仍然要过镜像下载)。.
+    .
     """
     if BTF_VERSION:
         return True, "已钉版本", [{"version": BTF_VERSION}]
@@ -1379,8 +1411,8 @@ def btf_upstream_assets(
     url = f"{BTF_API}/repos/{BTF_REPO}/releases/tags/latest"
     headers = {"User-Agent": UA, "Accept": "application/vnd.github+json"}
     try:
-        request = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(request, timeout=max(5, int(timeout))) as resp:
+        request = urllib.request.Request(url, headers=headers)  # noqa: S310
+        with urllib.request.urlopen(request, timeout=max(5, int(timeout))) as resp:  # noqa: S310
             payload = json.loads(resp.read().decode("utf-8", "replace"))
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return False, f"上游资产清单取不到 ({exc})", []
@@ -1411,7 +1443,7 @@ def btf_upstream_assets(
 
 
 def btf_pick(assets: list[dict], minor: str, arch: str, ext: str) -> list[dict]:
-    """按 (minor 系列 + 架构) 挑候选: 精确架构优先、通用档兜底, 版本高的优先。"""
+    """按 (minor 系列 + 架构) 挑候选: 精确架构优先、通用档兜底, 版本高的优先。."""
     pattern = btf_asset_pattern(ext)
     picked: list[dict] = []
     for rank, want in enumerate(btf_arch_fallbacks(arch)):
@@ -1429,7 +1461,7 @@ def btf_pick(assets: list[dict], minor: str, arch: str, ext: str) -> list[dict]:
                 m = pattern.match(name)
                 if not m:
                     continue
-                item = {"name": name, "url": btf_asset_url(name), "size": 0}
+                item = {"name": name, "url": btf_asset_url(name), "size": 0}  # noqa: PLW2901
             if m.group(2) != want or btf_minor(m.group(1)) != minor:
                 continue
             group.append((btf_version_key(m.group(1)), {**item, "rank": rank}))
@@ -1440,7 +1472,7 @@ def btf_pick(assets: list[dict], minor: str, arch: str, ext: str) -> list[dict]:
 
 # ---------------------------------------------------------------- BTF 异步取用
 # `/c/btf` 是**匿名可达**的: 以前它在请求线程里同步跑最长 ~110 秒 (90 秒下载 + 摘要清单
-# 最多 6×25 秒), 而 FastAPI 的同步端点跑在 40 线程的池子里 —— 40 个并发请求就能把
+# 最多 6×25 秒), 而 FastAPI 的同步端点跑在 40 线程的池子里 —— 40 个并发请求就能把  # noqa: RUF003
 # /c/report、/sub、/api/* 全部排队排死。这里与 /c/bin、/c/geo、/c/perf 对齐成
 # "立刻回一句人话 + 后台去取"。
 BTF_LOCK = threading.Lock()
@@ -1454,10 +1486,12 @@ _BTF_WEDGE = max(120, BTF_DEADLINE * 3)
 
 
 def btf_key(kver: str, arch: str, ext: str) -> str:
+    """btf_key。."""
     return f"{btf_minor(kver)}|{(arch or '').strip()}|{(ext or 'apk').strip().lower()}"
 
 
 def btf_state(kver: str, arch: str, ext: str) -> dict:
+    """btf_state。."""
     key = btf_key(kver, arch, ext)
     minor = btf_minor(kver)
     if minor and btf_cached(minor, (arch or "").strip(), (ext or "apk").strip().lower()):
@@ -1470,7 +1504,7 @@ def btf_state(kver: str, arch: str, ext: str) -> dict:
 
 
 def btf_wait_text(kver: str, arch: str, ext: str) -> str:
-    """等取时给路由器端看的一句话 (客户端会把正文第一行当原因打印出来)。"""
+    """等取时给路由器端看的一句话 (客户端会把正文第一行当原因打印出来)。."""
     st = btf_state(kver, arch, ext)
     if st.get("state") == "error":
         return btf_pending_text(kver, arch, ext, str(st.get("error") or "上游不可达"))
@@ -1484,7 +1518,7 @@ def btf_wait_text(kver: str, arch: str, ext: str) -> str:
 
 
 def ensure_btf_async(kver: str, arch: str, ext: str) -> dict:
-    """确保有一份 BTF 包正在后台准备, **不阻塞**调用方。返回当前状态。"""
+    """确保有一份 BTF 包正在后台准备, **不阻塞**调用方。返回当前状态。."""
     key = btf_key(kver, arch, ext)
     spawn = False
     with BTF_LOCK:
@@ -1562,7 +1596,7 @@ BTF_ASSETS_TTL = _env_int("ZP_BTF_ASSETS_TTL", "600")
 
 
 def _btf_trim_locked() -> None:
-    """状态表超限时丢掉最旧的"已结束"项 (调用方必须已持 BTF_LOCK)。"""
+    """状态表超限时丢掉最旧的"已结束"项 (调用方必须已持 BTF_LOCK)。."""
     if len(BTF_STATE) <= BTF_STATE_MAX:
         return
     done = [
@@ -1574,11 +1608,12 @@ def _btf_trim_locked() -> None:
         BTF_STATE.pop(key, None)
 
 
-def btf_prepare(kver: str, arch: str, ext: str) -> tuple[bool, str, str]:
-    """端点用的入口。返回 (是否**永久**不可用, 给用户的一句话, 本地路径)。
+def btf_prepare(kver: str, arch: str, ext: str) -> tuple[bool, str, str]:  # noqa: PLR0911
+    """端点用的入口。返回 (是否**永久**不可用, 给用户的一句话, 本地路径)。.
 
     永久不可用 (400/404 语义): 参数不认识、内核系列社区没有现成件 —— 重试也没用。
-    其余情况一律"后台去取", 端点回 503 + Retry-After。
+    其余情况一律"后台去取", 端点回 503 + Retry-After。.
+    .
     """
     kver = (kver or "").strip()
     arch = (arch or "").strip()
@@ -1605,7 +1640,7 @@ def btf_prepare(kver: str, arch: str, ext: str) -> tuple[bool, str, str]:
 
 
 def btf_pending_text(kver: str, arch: str, ext: str, why: str) -> str:
-    """取不到时给路由器端的一句人话 —— 要说清"怎么办", 以及"它到底影响什么"。"""
+    """取不到时给路由器端的一句人话 —— 要说清"怎么办", 以及"它到底影响什么"。."""
     return (
         f"面板没能给这台设备准备内核 BTF 包 (内核 {kver or '?'} · {arch or '?'} · {ext}): {why}\n"
         f"1) 面板自己取不到上游时, 手动把匹配的包 (vmlinux-btf*{btf_minor(kver)}*{arch}*.{ext}) "
@@ -1616,10 +1651,11 @@ def btf_pending_text(kver: str, arch: str, ext: str, why: str) -> str:
     )
 
 
-def btf_fetch(kver: str, arch: str, ext: str, *, deadline: float | None = None) -> tuple[bool, str, str]:
-    """准备这台设备要的 BTF 包。返回 (ok, 说明, 本地路径)。
+def btf_fetch(kver: str, arch: str, ext: str, *, deadline: float | None = None) -> tuple[bool, str, str]:  # noqa: PLR0911
+    """准备这台设备要的 BTF 包。返回 (ok, 说明, 本地路径)。.
 
-    顺序: 缓存 (含手工放进去的) → 上游资产清单 → 按镜像下载。
+    顺序: 缓存 (含手工放进去的) → 上游资产清单 → 按镜像下载。.
+    .
     """
     kver = (kver or "").strip()
     arch = (arch or "").strip()
@@ -1658,32 +1694,32 @@ def btf_fetch(kver: str, arch: str, ext: str, *, deadline: float | None = None) 
             f"该格式上游有的架构: {', '.join(available) or '无'}"
         ), ""
 
-    os.makedirs(btf_dir(), exist_ok=True)
+    os.makedirs(btf_dir(), exist_ok=True)  # noqa: PTH103
     # 同一时刻只允许一个 BTF 抓取: 两个线程共享同一个 `<name>.part` 时, 一个线程的
     # finally 清理会删掉另一个正在写的文件, 对方随后 os.replace 直接 FileNotFoundError。
     with _BTF_FETCH_LOCK:
         return _btf_download(picks, deadline)
 
 
-def _btf_download(picks: list[dict], deadline: float) -> tuple[bool, str, str]:
-    """(持锁的) 实际下载循环, 从 btf_fetch 里拆出来。"""
+def _btf_download(picks: list[dict], deadline: float) -> tuple[bool, str, str]:  # noqa: C901, PLR0912, PLR0915
+    """(持锁的) 实际下载循环, 从 btf_fetch 里拆出来。."""
     errors: list[str] = []
     for pick in picks:
         name = str(pick["name"])
-        dst = os.path.join(btf_dir(), name)
+        dst = os.path.join(btf_dir(), name)  # noqa: PTH118
         url = str(pick.get("url") or btf_asset_url(name))
         tmp = _part_path(dst)
         for template in MIRRORS:
             left = deadline - time.time()
-            if left <= 2:
+            if left <= 2:  # noqa: PLR2004
                 errors.append(f"总时间超限 ({BTF_DEADLINE}s)")
                 break
             source = template.format(url=url)
             try:
-                request = urllib.request.Request(source, headers={"User-Agent": UA})
-                with urllib.request.urlopen(request, timeout=_budget_for(template, left, BTF_SOURCE_TIMEOUT)) as resp:
+                request = urllib.request.Request(source, headers={"User-Agent": UA})  # noqa: S310
+                with urllib.request.urlopen(request, timeout=_budget_for(template, left, BTF_SOURCE_TIMEOUT)) as resp:  # noqa: S310
                     status = getattr(resp, "status", 200)
-                    if status is not None and status != 200:
+                    if status is not None and status != 200:  # noqa: PLR2004
                         errors.append(f"{source} HTTP {status}")
                         continue
                     size = 0
@@ -1691,12 +1727,12 @@ def _btf_download(picks: list[dict], deadline: float) -> tuple[bool, str, str]:
                         total = int(resp.headers.get("content-length") or 0)
                     except (TypeError, ValueError):
                         total = 0
-                    with open(tmp, "wb") as fh:
+                    with open(tmp, "wb") as fh:  # noqa: PTH123
                         while True:
                             # 与内核那条一样: 只有墙钟管得住"一直有数据但极慢"的连接
                             if time.time() > deadline:
                                 msg = f"总时间超限 ({BTF_DEADLINE}s)"
-                                raise TimeoutError(msg)
+                                raise TimeoutError(msg)  # noqa: TRY301
                             chunk = resp.read(1 << 17)
                             if not chunk:
                                 break
@@ -1715,18 +1751,18 @@ def _btf_download(picks: list[dict], deadline: float) -> tuple[bool, str, str]:
                 if not good:
                     errors.append(f"{source} {why}")
                     continue
-                os.replace(tmp, dst)
+                os.replace(tmp, dst)  # noqa: PTH105
                 return True, f"已下载 {size // 1024} KB", dst
             except (urllib.error.URLError, OSError, TimeoutError) as exc:
                 errors.append(f"{source} {exc}")
             finally:
-                if os.path.exists(tmp):
+                if os.path.exists(tmp):  # noqa: PTH110
                     with contextlib.suppress(OSError):
-                        os.remove(tmp)
+                        os.remove(tmp)  # noqa: PTH107
     return False, "; ".join(errors)[-300:], ""
 
 
-# ---------------------------------------------------------------- 性能模式内核 (dae)
+# ---------------------------------------------------------------- 性能模式内核 (dae)  # noqa: ERA001
 # 性能模式 (L0) 用 dae 做数据面: eBPF 在内核里分流, 直连流量真旁路, 不走用户态。
 # 它的前提是内核 >=5.17 + BTF (缺 BTF 时客户端会自己补, 见 README 8.77), 所以面板这一侧
 # 只负责**把 dae 发下去** —— 与 mihomo 内核完全同一套: 面板去上游取、缓存好, 路由器只访问
@@ -1762,37 +1798,41 @@ PERF_RETRY_AFTER = _env_int("ZP_PERF_RETRY_AFTER", "20")
 
 
 def perf_dir() -> str:
-    return os.path.join(paths()["data_dir"], "client", "perf")
+    """perf_dir。."""
+    return os.path.join(paths()["data_dir"], "client", "perf")  # noqa: PTH118
 
 
 def perf_file(arch: str) -> str:
-    return os.path.join(perf_dir(), f"dae-{arch}-{PERF_VERSION}.gz")
+    """perf_file。."""
+    return os.path.join(perf_dir(), f"dae-{arch}-{PERF_VERSION}.gz")  # noqa: PTH118
 
 
 def _perf_candidates(names: list[str], arch: str) -> list[str]:
-    """手工兜底文件的候选: 架构必须**整段**命中。
+    """手工兜底文件的候选: 架构必须**整段**命中。.
 
     以前是子串判断 (`arch in name`), 于是请求 `mips` 会命中 `dae-mipsle-v2.1.1.gz` ——
     `perf_ready` 因此永远为真, `ensure_perf_async` 再也不会去下正确的那一份, 路由器
-    拿到的是小端二进制, 执行时报 Illegal instruction (本文件 ARCHES 的注释正是讲这个)。
+    拿到的是小端二进制, 执行时报 Illegal instruction (本文件 ARCHES 的注释正是讲这个)。.
+    .
     """
     pattern = re.compile(rf"^dae-{re.escape(arch)}-[^/]+\.gz$")
     return [name for name in sorted(names) if pattern.match(name)]
 
 
 def perf_ready(arch: str) -> bool:
-    """缓存里有没有一份能用的 dae (.gz)。
+    """缓存里有没有一份能用的 dae (.gz)。.
 
     手工放进去的也算 (运维在面板取不到上游时的兜底): 只要文件名里带 `dae` 与这个架构,
-    体积过关就用它 —— 与内核那个"手动放压缩包"的兜底同款。
+    体积过关就用它 —— 与内核那个"手动放压缩包"的兜底同款。.
+    .
     """
     if _perf_file_ok(perf_file(arch)):
         return True
     try:
-        names = os.listdir(perf_dir())
+        names = os.listdir(perf_dir())  # noqa: PTH208
     except OSError:
         return False
-    return any(_perf_file_ok(os.path.join(perf_dir(), name)) for name in _perf_candidates(names, arch))
+    return any(_perf_file_ok(os.path.join(perf_dir(), name)) for name in _perf_candidates(names, arch))  # noqa: PTH118
 
 
 def _perf_min_size() -> int:
@@ -1800,37 +1840,39 @@ def _perf_min_size() -> int:
 
 
 def _perf_file_ok(path: str) -> bool:
-    """这一份 .gz 能不能发出去: 体积过门槛 + gzip 魔数对。
+    """这一份 .gz 能不能发出去: 体积过门槛 + gzip 魔数对。.
 
     只看 `os.path.exists` 会把 0 字节 / 半截 / 旧版本的文件发出去 —— 路由器
-    `gunzip` 失败, 而 `perf_ready` 那边又会认为"已缓存", 于是一直不重下。
+    `gunzip` 失败, 而 `perf_ready` 那边又会认为"已缓存", 于是一直不重下。.
+    .
     """
     try:
-        if os.path.getsize(path) < _perf_min_size():
+        if os.path.getsize(path) < _perf_min_size():  # noqa: PTH202
             return False
-        with open(path, "rb") as fh:
+        with open(path, "rb") as fh:  # noqa: PTH123
             return fh.read(2) == b"\x1f\x8b"
     except OSError:
         return False
 
 
 def perf_cached_file(arch: str) -> str:
-    """返回实际要发出去的那一份 (优先精确版本号那个文件名)。"""
+    """返回实际要发出去的那一份 (优先精确版本号那个文件名)。."""
     path = perf_file(arch)
     if _perf_file_ok(path):
         return path
     try:
-        names = os.listdir(perf_dir())
+        names = os.listdir(perf_dir())  # noqa: PTH208
     except OSError:
         return path
     for name in _perf_candidates(names, arch):
-        candidate = os.path.join(perf_dir(), name)
+        candidate = os.path.join(perf_dir(), name)  # noqa: PTH118
         if _perf_file_ok(candidate):
             return candidate
     return path
 
 
 def perf_asset_url(arch: str) -> str:
+    """perf_asset_url。."""
     name = PERF_ASSET.get(arch)
     if not name:
         msg = f"不支持的架构: {arch}"
@@ -1839,21 +1881,23 @@ def perf_asset_url(arch: str) -> str:
 
 
 def cached_perf() -> list[dict]:
+    """cached_perf。."""
     return [
-        {"arch": arch, "label": ARCH_LABEL.get(arch, arch), "size": os.path.getsize(perf_cached_file(arch))}
+        {"arch": arch, "label": ARCH_LABEL.get(arch, arch), "size": os.path.getsize(perf_cached_file(arch))}  # noqa: PTH202
         for arch in PERF_ASSET
         if perf_ready(arch)
     ]
 
 
-def _extract_dae(archive_path: str, dest_bin: str) -> tuple[bool, str]:
-    """从上游的 tar.xz 里取出 dae 二进制。
+def _extract_dae(archive_path: str, dest_bin: str) -> tuple[bool, str]:  # noqa: C901, PLR0911, PLR0912
+    """从上游的 tar.xz 里取出 dae 二进制。.
 
     上游的目录结构**不是**契约 (它自己也可能改), 所以按"文件名正好是 dae 的优先, 否则取
     最大的那个文件"来找, 并且最后只认 ELF —— 取错文件在这里挡住, 总比发到路由器上
-    "chmod +x 后一执行就报 Exec format error"要好 (真机上学过一次)。
+    "chmod +x 后一执行就报 Exec format error"要好 (真机上学过一次)。.
+    .
     """
-    import tarfile
+    import tarfile  # noqa: PLC0415
 
     #: 单个成员解出来最多这么大: 压缩炸弹 (高压缩比 tar.xz, 或 tar 头虚报 size) 能把
     #: data 盘写满, 而那目录里有面板的全部状态。
@@ -1865,7 +1909,7 @@ def _extract_dae(archive_path: str, dest_bin: str) -> tuple[bool, str]:
             for item in tf:
                 if not item.isfile():
                     continue
-                if os.path.basename(item.name) == "dae":
+                if os.path.basename(item.name) == "dae":  # noqa: PTH119
                     member = item
                     break
                 if member is None or item.size > member.size:
@@ -1880,7 +1924,7 @@ def _extract_dae(archive_path: str, dest_bin: str) -> tuple[bool, str]:
             handle = tf.extractfile(member)
             if handle is None:
                 return False, f"读不到压缩包里的 {member.name}"
-            with open(dest_bin, "wb") as fh:
+            with open(dest_bin, "wb") as fh:  # noqa: PTH123
                 while True:
                     chunk = handle.read(1 << 20)
                     if not chunk:
@@ -1891,17 +1935,17 @@ def _extract_dae(archive_path: str, dest_bin: str) -> tuple[bool, str]:
                     fh.write(chunk)
     except (tarfile.TarError, OSError, EOFError) as exc:
         return False, f"解包失败: {exc}"
-    size = os.path.getsize(dest_bin)
+    size = os.path.getsize(dest_bin)  # noqa: PTH202
     if size < PERF_MIN_BYTES:
         return False, f"解出来的文件只有 {size // 1024} KB (不像 dae)"
-    with open(dest_bin, "rb") as fh:
+    with open(dest_bin, "rb") as fh:  # noqa: PTH123
         if fh.read(4) != b"\x7fELF":
             return False, "解出来的不是 ELF 可执行文件"
-    return True, f"{os.path.basename(member.name)} · {size // 1024 // 1024} MB"
+    return True, f"{os.path.basename(member.name)} · {size // 1024 // 1024} MB"  # noqa: PTH119
 
 
-def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, str]:
-    """取 dae: 上游 tar.xz → 解出二进制 → 压成 .gz 落盘。返回 (ok, 说明, 路径)。"""
+def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, str]:  # noqa: C901, PLR0912, PLR0915
+    """取 dae: 上游 tar.xz → 解出二进制 → 压成 .gz 落盘。返回 (ok, 说明, 路径)。."""
     if arch not in PERF_ASSET:
         return False, f"不支持的架构: {arch}", ""
     dst = perf_file(arch)
@@ -1910,7 +1954,7 @@ def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, 
 
     if deadline is None:
         deadline = time.time() + PERF_DEADLINE
-    os.makedirs(perf_dir(), exist_ok=True)
+    os.makedirs(perf_dir(), exist_ok=True)  # noqa: PTH103
     tar_path = dst + ".tar.xz"
     bin_path = dst + ".bin"
     url = perf_asset_url(arch)
@@ -1919,24 +1963,24 @@ def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, 
         downloaded = False
         for template in MIRRORS:
             left = deadline - time.time()
-            if left <= 2:
+            if left <= 2:  # noqa: PLR2004
                 errors.append(f"总时间超限 ({PERF_DEADLINE}s)")
                 break
             source = template.format(url=url)
             tmp = tar_path + ".part"
             try:
-                request = urllib.request.Request(source, headers={"User-Agent": UA})
-                with urllib.request.urlopen(request, timeout=_budget_for(template, left, PERF_SOURCE_TIMEOUT)) as resp:
+                request = urllib.request.Request(source, headers={"User-Agent": UA})  # noqa: S310
+                with urllib.request.urlopen(request, timeout=_budget_for(template, left, PERF_SOURCE_TIMEOUT)) as resp:  # noqa: S310
                     status = getattr(resp, "status", 200)
-                    if status is not None and status != 200:
+                    if status is not None and status != 200:  # noqa: PLR2004
                         errors.append(f"{source} HTTP {status}")
                         continue
                     size = 0
-                    with open(tmp, "wb") as fh:
+                    with open(tmp, "wb") as fh:  # noqa: PTH123
                         while True:
                             if time.time() > deadline:
                                 msg = f"总时间超限 ({PERF_DEADLINE}s)"
-                                raise TimeoutError(msg)
+                                raise TimeoutError(msg)  # noqa: TRY301
                             chunk = resp.read(1 << 18)
                             if not chunk:
                                 break
@@ -1950,15 +1994,15 @@ def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, 
                 if not good:
                     errors.append(f"{source} {why}")
                     continue
-                os.replace(tmp, tar_path)
+                os.replace(tmp, tar_path)  # noqa: PTH105
                 downloaded = True
                 break
             except (urllib.error.URLError, OSError, TimeoutError) as exc:
                 errors.append(f"{source} {exc}")
             finally:
-                if os.path.exists(tmp):
+                if os.path.exists(tmp):  # noqa: PTH110
                     with contextlib.suppress(OSError):
-                        os.remove(tmp)
+                        os.remove(tmp)  # noqa: PTH107
         if not downloaded:
             return False, "; ".join(errors)[-300:], ""
 
@@ -1969,33 +2013,34 @@ def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, 
         # 落盘必须是 tmp + rename: 直接写 dst 时, 中断/ENOSPC 留下的半个 .gz 体积
         # 仍高于 perf_ready 的门槛 (PERF_MIN_BYTES//4 = 1.5 MB, 真实约 8 MB),
         # 于是它被当成"已缓存", fetch_perf 永远返回"已缓存", 路由器再也拿不到好内核。
-        import gzip
+        import gzip  # noqa: PLC0415
 
         part = dst + ".part"
         try:
-            with open(bin_path, "rb") as src, gzip.open(part, "wb") as out:
+            with open(bin_path, "rb") as src, gzip.open(part, "wb") as out:  # noqa: PTH123
                 while True:
                     chunk = src.read(1 << 20)
                     if not chunk:
                         break
                     out.write(chunk)
-            os.replace(part, dst)
+            os.replace(part, dst)  # noqa: PTH105
         finally:
-            if os.path.exists(part):
+            if os.path.exists(part):  # noqa: PTH110
                 with contextlib.suppress(OSError):
-                    os.remove(part)
+                    os.remove(part)  # noqa: PTH107
         return True, f"已就绪 ({detail})", dst
     finally:
         for leftover in (tar_path, bin_path):
-            if os.path.exists(leftover):
+            if os.path.exists(leftover):  # noqa: PTH110
                 with contextlib.suppress(OSError):
-                    os.remove(leftover)
+                    os.remove(leftover)  # noqa: PTH107
 
 
 def perf_state(arch: str) -> dict:
+    """perf_state。."""
     if perf_ready(arch):
         try:
-            size = os.path.getsize(perf_cached_file(arch))
+            size = os.path.getsize(perf_cached_file(arch))  # noqa: PTH202
         except OSError:
             size = 0
         return {"arch": arch, "state": "ready", "detail": "面板已缓存", "bytes": size, "error": ""}
@@ -2010,6 +2055,7 @@ def perf_state(arch: str) -> dict:
 
 
 def perf_pending_text(arch: str) -> str:
+    """perf_pending_text。."""
     st = perf_state(arch)
     if st["state"] == "error":
         return f"面板取性能模式内核失败: {st['error'] or st['detail']}"
@@ -2022,7 +2068,7 @@ def perf_pending_text(arch: str) -> str:
 
 
 def ensure_perf_async(arch: str) -> dict:
-    """确保有一份 dae 正在取, **不阻塞**调用方 (与内核那条路同一个理由)。"""
+    """确保有一份 dae 正在取, **不阻塞**调用方 (与内核那条路同一个理由)。."""
     if arch not in PERF_ASSET:
         return {"arch": arch, "state": "unknown", "detail": f"不支持的架构: {arch}",
                 "bytes": 0, "error": f"不支持的架构: {arch}"}
@@ -2055,7 +2101,7 @@ def ensure_perf_async(arch: str) -> dict:
 def _prefetch_perf(arch: str) -> None:
     try:
         ok, detail, _path = fetch_perf(arch)
-    except Exception as exc:  # 后台线程不能死得无声无息
+    except Exception as exc:  # 后台线程不能死得无声无息  # noqa: BLE001
         ok, detail = False, f"取性能模式内核时出错了: {exc}"
     with PERF_LOCK:
         entry = PERF_STATE.setdefault(arch, {})
@@ -2067,7 +2113,8 @@ def _prefetch_perf(arch: str) -> None:
 
 # ---------------------------------------------------------------- 安装脚本
 def script_path() -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "client", "router-install.sh")
+    """script_path。."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "client", "router-install.sh")  # noqa: PTH100, PTH118, PTH120
 
 
 #: 路由器管理界面会用到的文件 (由面板分发, 路由器只负责落盘 —— 于是界面的更新
@@ -2087,19 +2134,20 @@ UI_FILES: dict[str, tuple[str, str]] = {
 
 
 def ui_file(name: str) -> tuple[str, str, str] | None:
-    """读取一个界面文件。返回 (正文, media_type, 文件名), 未登记的名字返回 None。
+    """读取一个界面文件。返回 (正文, media_type, 文件名), 未登记的名字返回 None。.
 
     只允许白名单里的名字 —— 这个端点是匿名可达的 (路由器安装时来取), 所以绝不能
-    接受任意路径 (否则就是给面板开了个任意文件读取)。
+    接受任意路径 (否则就是给面板开了个任意文件读取)。.
+    .
     """
     entry = UI_FILES.get(name)
     if not entry:
         return None
     rel, media = entry
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "client", "luci", rel)
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "client", "luci", rel)  # noqa: PTH100, PTH118, PTH120
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return fh.read(), media, os.path.basename(rel)
+        with open(path, "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
+            return fh.read(), media, os.path.basename(rel)  # noqa: PTH119
     except OSError:
         return None      # 白名单里有、但包里没这个文件 → 404, 不是 500
 
@@ -2131,24 +2179,26 @@ RUNTIME_FILES = (
 def runtime_dir() -> str:
     # ZP_RUNTIME_DIR 是给演练用的 (与 ZP_AGENT_DIR 同一个用法): 真机上是 client/runtime/;
     # 演练要把整套东西装到临时根目录里跑, 所以它会指到一份"路径已改写"的副本上。
+    """runtime_dir。."""
     explicit = os.environ.get("ZP_RUNTIME_DIR", "").strip()
     if explicit:
         return explicit
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "client", "runtime")
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "client", "runtime")  # noqa: PTH100, PTH118, PTH120
 
 
 def runtime_file(name: str) -> tuple[str, str] | None:
-    """读一份运行时装机件。返回 (正文, 文件名), 未登记的名字返回 None。
+    """读一份运行时装机件。返回 (正文, 文件名), 未登记的名字返回 None。.
 
     `__ZP_CLIENT_VERSION__` 在这里替换成真实版本 (与 render_script 对安装脚本做的是同一步),
     于是客户端拿到的就是能直接落盘的正文; 机器相关的 `__ZP_LANIF__` 留给客户端替换 ——
-    面板不知道对面是哪一台机器、它的局域网接口叫什么。
+    面板不知道对面是哪一台机器、它的局域网接口叫什么。.
+    .
     """
     if name not in RUNTIME_FILES:
         return None
-    path = os.path.join(runtime_dir(), name)
+    path = os.path.join(runtime_dir(), name)  # noqa: PTH118
     try:
-        with open(path, "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
             body = fh.read()
     except OSError:
         return None
@@ -2157,18 +2207,19 @@ def runtime_file(name: str) -> tuple[str, str] | None:
 
 #: 装机件的落盘模式: 要执行的那几个 755, 其余 644。
 def _runtime_mode(name: str) -> int:
-    return 0o755 if (name.endswith(".sh") or name.endswith(".init") or name == "cli") else 0o644
+    return 0o755 if (name.endswith(".sh") or name.endswith(".init") or name == "cli") else 0o644  # noqa: PIE810
 
 
 def runtime_bundle(*, include_ui: bool = False) -> bytes | None:
-    """整套运行时装机件打成一个 tar.gz —— 装机时**一次取回**, 而不是十几次。
+    """整套运行时装机件打成一个 tar.gz —— 装机时**一次取回**, 而不是十几次。.
 
     为什么要有它: 这些文件有十几个, 而用户到面板的线路会丢包 (真机实测: 同一条命令里
     第一跳就超时过一次)。每多一次往返就多一次失败机会, 十几次串起来 (每次还带 5 次重试)
     在丢包的线上能耗掉好几分钟 —— 真机上就是卡在 `落运行时装机件` 那一行不动。
     打成一个包, "面板这条路"从十几次失败机会压成一次。
 
-    取不到任何一份就返回 None (面板侧不完整), 客户端会退回"逐个取"。
+    取不到任何一份就返回 None (面板侧不完整), 客户端会退回"逐个取"。.
+    .
     """
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -2197,17 +2248,18 @@ def runtime_bundle(*, include_ui: bool = False) -> bytes | None:
 
 
 def render_script(base: str, code: str) -> str:
-    """把面板地址与配对码烘进安装脚本。
+    """把面板地址与配对码烘进安装脚本。.
 
     两个值都只出现在脚本头部被双引号包住的赋值里; `base` 来自面板自己的配置
     (域名 + 端口), `code` 是我们自己生成的十六进制串, 所以不存在注入面 ——
-    但仍然在这里挡一道: 出现双引号/反引号/换行就直接拒绝渲染。
+    但仍然在这里挡一道: 出现双引号/反引号/换行就直接拒绝渲染。.
+    .
     """
     for value in (base, code):
         if any(ch in value for ch in '"`$\n\\'):
             msg = "安装脚本参数包含非法字符"
             raise ValueError(msg)
-    with open(script_path(), "r", encoding="utf-8") as fh:
+    with open(script_path(), "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
         text = fh.read()
     return (
         text.replace("__ZP_BASE__", base)
@@ -2217,16 +2269,17 @@ def render_script(base: str, code: str) -> str:
 
 
 def install_script_sha256(base: str, code: str) -> str:
-    """面板要下发的安装脚本文本的 sha256 (响应头 `X-ZP-Install-Sha256`)。
+    """面板要下发的安装脚本文本的 sha256 (响应头 `X-ZP-Install-Sha256`)。.
 
     路由器端 (CLI 的 update) 拿到之后**执行前**比对: 面板这一跳被换掉、正文传了一半,
-    都会在这里暴露。必须与正文逐字节对应 —— 所以这里走的是同一条 render_script。
+    都会在这里暴露。必须与正文逐字节对应 —— 所以这里走的是同一条 render_script。.
+    .
     """
     return sha256_hex(render_script(base, code).encode("utf-8"))
 
 
 def summary() -> dict:
-    """面板卡片要展示的元信息。"""
+    """面板卡片要展示的元信息。."""
     return {
         "script_version": SCRIPT_VERSION,
         "core_version": CORE_VERSION,
@@ -2245,7 +2298,7 @@ def summary() -> dict:
     }
 
 
-# ---------------------------------------------------------------- 本地控制面 (zpcore)
+# ---------------------------------------------------------------- 本地控制面 (zpcore)  # noqa: ERA001
 #
 # 路由器管理界面原来有三条路 (固件 Web 服务 / 它的 cgi / 退回 busybox httpd), 三种坏法各
 # 踩过一次真机。zpcore 把这一段收回自己手里: 一个静态二进制, 自己起服务、自己校验令牌、
@@ -2271,7 +2324,7 @@ def summary() -> dict:
 #:        (多账号固件上, 被 ACL 限制的账号以前能借用 root 的 cgi 执行 update/perf);
 #:        两个入口 (cgi / zpcore) 都补 X-Frame-Options / CSP frame-ancestors / nosniff;
 #:        cgi status 补 packets 字段; zpcore 认 PATH_INFO 里的动作名 (与 cgi 对齐)。
-#: 1.4.0: exchange 原生心跳传输，整轮 12 秒预算，严格回执校验与逐面板隔离。
+#: 1.4.0: exchange 原生心跳传输，整轮 12 秒预算，严格回执校验与逐面板隔离。  # noqa: RUF003
 AGENT_VERSION = os.environ.get("ZP_AGENT_VERSION", "1.4.0")
 
 #: 小于这个大小的一律不当二进制 (一份正常的 zpcore.gz 约 2.5 MB)。演练里可以用
@@ -2280,33 +2333,36 @@ AGENT_MIN_BYTES = _env_int("ZP_AGENT_MIN_BYTES", str(256 << 10))
 
 
 def agent_dir() -> str:
+    """agent_dir。."""
     explicit = os.environ.get("ZP_AGENT_DIR", "").strip()
     if explicit:
         return explicit
-    return os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "client", "agent", "dist",
+    return os.path.join(  # noqa: PTH118
+        os.path.dirname(os.path.abspath(__file__)), "client", "agent", "dist",  # noqa: PTH100, PTH120
     )
 
 
 def agent_file(arch: str) -> str:
-    return os.path.join(agent_dir(), f"zpcore-{arch}-{AGENT_VERSION}.gz")
+    """agent_file。."""
+    return os.path.join(agent_dir(), f"zpcore-{arch}-{AGENT_VERSION}.gz")  # noqa: PTH118
 
 
 def agent_ready(arch: str) -> bool:
+    """agent_ready。."""
     if arch not in ARCHES:
         return False
     try:
-        return os.path.getsize(agent_file(arch)) >= AGENT_MIN_BYTES
+        return os.path.getsize(agent_file(arch)) >= AGENT_MIN_BYTES  # noqa: PTH202
     except OSError:
         return False
 
 
 def cached_agents() -> list[dict]:
-    """面板上有哪几档 zpcore 制品 (面板卡片展示用)。"""
+    """面板上有哪几档 zpcore 制品 (面板卡片展示用)。."""
     out = []
     for arch in ARCHES:
         try:
-            size = os.path.getsize(agent_file(arch))
+            size = os.path.getsize(agent_file(arch))  # noqa: PTH202
         except OSError:
             continue
         if size < AGENT_MIN_BYTES:

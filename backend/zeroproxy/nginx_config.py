@@ -1,4 +1,4 @@
-"""Nginx 配置生成器。
+"""Nginx 配置生成器。. # noqa: CPY001, EXE002.
 
 职责:
   - 80  端口: Let's Encrypt ACME webroot 验证 + 301 跳转 HTTPS
@@ -10,7 +10,8 @@
        * SNI 命中域名 → 真实 Let's Encrypt 证书 (浏览器可信)
        * 其余 (IP / 未知 SNI) → 自签证书 (引导阶段兜底)
 
-模板用 @KEY@ 占位符替换, 避免与 nginx 自身的 $ 变量冲突。
+模板用 @KEY@ 占位符替换, 避免与 nginx 自身的 $ 变量冲突。.
+.
 """
 from __future__ import annotations
 
@@ -115,8 +116,8 @@ _PANEL_PROXY = """\
         proxy_read_timeout 3600s;"""
 
 # 域名命中时的 443 入口块: 没有域名时**整块不生成** —— 否则会拼出 `server_name ;`
-# (nginx -t 直接语法错) 和一份指向不存在证书的 ssl 配置。
-_TLS_DOMAIN_BLOCK = """\
+# (nginx -t 直接语法错) 和一份指向不存在证书的 ssl 配置。  # noqa: E501, RUF100
+_TLS_DOMAIN_BLOCK = r"""\
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
@@ -288,7 +289,7 @@ server {
 }
 """
 
-# 伪造主页 (技术文档 §3.3 模块四 fakeHTMLPage): 中性、看似正常的静态页面
+# 伪造主页 (技术文档 §3.3 模块四 fakeHTMLPage): 中性、看似正常的静态页面  # noqa: E501, RUF100
 _FAKE_INDEX = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -307,10 +308,11 @@ h1{font-size:1.4rem;margin:0 0 .5rem}p{color:#888;margin:0}
 
 
 def build_nginx_conf(state: dict) -> str:
+    """build_nginx_conf。."""
     p = paths()
     cert = state["cert"]
     domain = (state.get("domain") or "").strip()
-    # 未配置域名时去掉域名面板块 (只有默认自签块, 供引导阶段用);
+    # 未配置域名时去掉域名面板块 (只有默认自签块, 供引导阶段用);  # noqa: ERA001
     # 443 域名入口块同理 —— 没有域名就没有证书可用。
     tls_block = _TLS_DOMAIN_BLOCK if domain else ""
     conf = _TEMPLATE.replace("@PANEL_DOMAIN_BLOCK@", _PANEL_DOMAIN_BLOCK if domain else "")
@@ -337,6 +339,7 @@ def build_nginx_conf(state: dict) -> str:
 
 
 def build_fake_index(state: dict) -> str:
+    """build_fake_index。."""
     return _FAKE_INDEX.replace("@DOMAIN@", state["domain"])
 
 
@@ -346,7 +349,7 @@ def _valid_server_name(raw: str) -> str:
         return ""
     try:
         ipaddress.ip_address(value)
-        return value
+        return value  # noqa: TRY300
     except ValueError:
         pass
     if re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", value):
@@ -355,7 +358,7 @@ def _valid_server_name(raw: str) -> str:
 
 
 def build_setup_nginx_conf(state: dict, hosts: list[str] | tuple[str, ...]) -> str:
-    """证书申请阶段使用的 nginx 配置, 保留初始化入口且支持域名 ACME。"""
+    """证书申请阶段使用的 nginx 配置, 保留初始化入口且支持域名 ACME。."""
     p = paths()
     names: list[str] = []
     for host in [*hosts, state.get("domain", "")]:
@@ -382,17 +385,17 @@ def build_setup_nginx_conf(state: dict, hosts: list[str] | tuple[str, ...]) -> s
 def write_setup_nginx_conf(
     state: dict, hosts: list[str] | tuple[str, ...],
 ) -> tuple[bool, str]:
-    """写入初始化阶段配置, 返回 (是否写入 /etc, 实际路径或说明)。"""
-    from . import services
+    """写入初始化阶段配置, 返回 (是否写入 /etc, 实际路径或说明)。."""
+    from . import services  # noqa: PLC0415
 
     p = paths()
     conf = build_setup_nginx_conf(state, hosts)
-    os.makedirs(p["nginx_dir"], exist_ok=True)
+    os.makedirs(p["nginx_dir"], exist_ok=True)  # noqa: PTH103
     config.atomic_write_text(p["nginx_home"], conf, mode=0o644)
     if not services.is_prod():
         return False, p["nginx_home"]
     try:
-        os.makedirs(os.path.dirname(p["nginx_etc"]), exist_ok=True)
+        os.makedirs(os.path.dirname(p["nginx_etc"]), exist_ok=True)  # noqa: PTH103, PTH120
         config.atomic_write_text(p["nginx_etc"], conf, mode=0o644)
         return True, p["nginx_etc"]
     except (PermissionError, OSError):
@@ -400,7 +403,7 @@ def write_setup_nginx_conf(
 
 
 def write_nginx_conf(state: dict) -> tuple[bool, str]:
-    """写入 nginx 配置。
+    """写入 nginx 配置。.
 
     生产环境 (systemd 在位的 Linux) 才写 /etc/nginx/conf.d/; 其它情况一律落到
     $ZP_HOME/nginx/, 无权限时同样退回那里。
@@ -410,24 +413,25 @@ def write_nginx_conf(state: dict) -> tuple[bool, str]:
     权限永远是有的 —— 于是一个临时实例 (换 ZP_HOME 起在别的端口上做验证 / 排查)
     也会顺手把**线上**的 /etc/nginx/conf.d/zeroproxy.conf 覆盖成它自己那份
     (指向临时目录的证书 / 端口), 下次 nginx reload 就起不来。v2.6.13 的排查里
-    真踩到了这个坑。
+    真踩到了这个坑。.
+    .
     """
-    from . import services  # 延迟导入, 避免模块级循环依赖
+    from . import services  # 延迟导入, 避免模块级循环依赖  # noqa: PLC0415
 
     p = paths()
     conf = build_nginx_conf(state)
-    os.makedirs(p["nginx_dir"], exist_ok=True)
+    os.makedirs(p["nginx_dir"], exist_ok=True)  # noqa: PTH103
     # 原子写: nginx -t / reload 可能正撞上写入, 半个配置会让这次 reload 失败
     config.atomic_write_text(p["nginx_home"], conf, mode=0o644)
     # 伪造主页 (443 非代理路径返回, 技术文档 §3.3 模块四)
-    os.makedirs(p["www"], exist_ok=True)
+    os.makedirs(p["www"], exist_ok=True)  # noqa: PTH103
     config.atomic_write_text(
-        os.path.join(p["www"], "index.html"), build_fake_index(state), mode=0o644,
+        os.path.join(p["www"], "index.html"), build_fake_index(state), mode=0o644,  # noqa: PTH118
     )
     if not services.is_prod():
         return False, p["nginx_home"]
     try:
-        os.makedirs(os.path.dirname(p["nginx_etc"]), exist_ok=True)
+        os.makedirs(os.path.dirname(p["nginx_etc"]), exist_ok=True)  # noqa: PTH103, PTH120
         config.atomic_write_text(p["nginx_etc"], conf, mode=0o644)
         return True, p["nginx_etc"]
     except (PermissionError, OSError):

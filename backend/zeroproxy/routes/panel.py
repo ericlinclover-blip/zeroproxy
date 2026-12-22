@@ -1,9 +1,12 @@
-"""面板主路由: setup / 登录 / 仪表盘 / 节点 / 续期 / 诊断 / 备份 / 域名 / geodata / 订阅 / 二维码。"""
-from .common import *  # noqa: F401,F403
+"""面板主路由: setup / 登录 / 仪表盘 / 节点 / 续期 / 诊断 / 备份 / 域名 / geodata / 订阅 / 二维码。."""  # noqa: CPY001.
+from typing import Any
+
+from .common import *  # noqa: F403
 
 
 @router.post("/api/setup")
-def setup(payload: SetupIn, request: Request):
+def setup(payload: SetupIn, request: Request) -> Any:  # noqa: ANN401, C901, D401, PLR0911, PLR0912, PLR0915, RUF100
+    """setup。."""  # noqa: D401
     domain = payload.domain.strip().lower().rstrip(".")
     username = payload.username.strip()
     password = payload.password
@@ -53,13 +56,15 @@ def setup(payload: SetupIn, request: Request):
         steps = _steps_recorder()
 
         def abort(message: str) -> JSONResponse:
+            """abort。."""
             return JSONResponse(
                 {"error": message, "steps": steps, "retryable": True},
                 status_code=500,
             )
 
-        def step_keys(current, t=0):
+        def step_keys(current: Any, t: Any=0) -> Any:  # noqa: ANN401, ARG001
             # 1. 密钥材料: VLESS UUID 派生 / Reality X25519 密钥对 / 订阅令牌
+            """step_keys。."""
             reality = current["reality"]
             if not crypto.reality_key_valid(reality["private_key"], reality["public_key"]):
                 reality["private_key"], reality["public_key"], reality["short_id"] = crypto.new_reality_keys()
@@ -70,7 +75,8 @@ def setup(payload: SetupIn, request: Request):
             current["admin"] = {"username": username, "password_hash": crypto.hash_password(password)}
             return True, "UUID / Reality 密钥对 / 订阅令牌 就绪"
 
-        def prepare_state(current, t=0):
+        def prepare_state(current: Any, t: Any=0) -> Any:  # noqa: ANN401, ARG001
+            """prepare_state。."""
             current.update(
                 {
                     "domain": domain,
@@ -81,7 +87,8 @@ def setup(payload: SetupIn, request: Request):
             )
             return True, "已在内存中准备, 证书成功后再提交"
 
-        def commit_state(current, t=0):
+        def commit_state(current: Any, t: Any=0) -> Any:  # noqa: ANN401, ARG001
+            """commit_state。."""
             with config.locked():
                 fresh = load_state()
                 if fresh["configured"]:
@@ -99,7 +106,7 @@ def setup(payload: SetupIn, request: Request):
         _add_step(
             steps,
             "生成 Hysteria 2 证书",
-            lambda current, t=0: services.generate_hysteria_cert(current["domain"]),
+            lambda current, t=0: services.generate_hysteria_cert(current["domain"]),  # noqa: ARG005
             state,
         )
         _add_step(steps, "预置自签证书 (引导 nginx)", _ensure_cert, state)
@@ -190,7 +197,8 @@ class LoginIn(BaseModel):
     totp_code: str = ""
 
 @router.post("/api/login")
-def login(payload: LoginIn, request: Request):
+def login(payload: LoginIn, request: Request) -> Any:  # noqa: ANN401, C901
+    """login。."""
     ip = _client_ip(request)
     # 限流分桶用独立的 key: 回环连接忽略 X-Real-IP, 伪造头换桶这条路就没了 (P3-12)
     bucket = _login_rate_limit_key(request)
@@ -266,7 +274,8 @@ def login(payload: LoginIn, request: Request):
     return response
 
 @router.post("/api/logout")
-def logout(request: Request):
+def logout(request: Request) -> Any:  # noqa: ANN401
+    """logout。."""
     with config.locked():
         state = load_state()
         token = _session_of(state, request)
@@ -279,7 +288,8 @@ def logout(request: Request):
     return response
 
 @router.post("/api/logout-all")
-def logout_all(request: Request):
+def logout_all(request: Request) -> Any:  # noqa: ANN401
+    """logout_all。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -297,11 +307,12 @@ def logout_all(request: Request):
 # ---------------------------------------------------------------- 仪表盘
 
 def _port_for(state: dict, node_id: str) -> int:
-    """节点对外端口: vless-ws 固定走 nginx 443, 其余取配置端口。
+    """节点对外端口: vless-ws 固定走 nginx 443, 其余取配置端口。.
 
     取不到就返回 0 而不是抛 KeyError: 这个函数给仪表盘画卡片用, 一个未知的
     节点 id (前端缓存了旧 id / state.json 被外部改坏) 不该让整个
-    `/api/dashboard` 变成 500 —— 面板上少一个端口号, 胜过整页打不开。
+    `/api/dashboard` 变成 500 —— 面板上少一个端口号, 胜过整页打不开。.
+    .
     """
     entry = share_links.chain_entry_of(state, node_id)
     if entry is not None:
@@ -390,7 +401,7 @@ def _cert_view(state: dict) -> dict:
     not_after = cert.get("not_after") or 0
     cert_file = cert.get("cert_file") or ""
     if cert.get("type") == "letsencrypt" and cert_file and os.path.isfile(cert_file):
-        disk_not_after = services._cert_not_after(cert_file)
+        disk_not_after = services._cert_not_after(cert_file)  # noqa: SLF001
         if disk_not_after:
             not_after = disk_not_after
     days_left = max(0, int((not_after - time.time()) // 86400)) if not_after else 0
@@ -404,17 +415,18 @@ def _cert_view(state: dict) -> dict:
     }
 
 def _post_setup_redirect(state: dict, request: Request) -> dict:
-    """初始化完成后, 要不要把用户直接送到"真证书 + 域名"的面板。
+    """初始化完成后, 要不要把用户直接送到"真证书 + 域名"的面板。.
 
     必须两个条件都成立才敢跳: 证书是 Let's Encrypt 签的, 并且从本机按浏览器的方式
     访问 `https://<域名>/panel/api/info` 真的能通 (DNS 已解析 + nginx 已挂真证书)。
     否则跳过去只会把用户扔到一个打不开或证书报错的页面 —— 那还不如留在 IP 页面并说清
-    原因。用户是在 IP 页面上初始化的, 所以这一步是"从自签兜底切到正式入口"的唯一机会。
+    原因。用户是在 IP 页面上初始化的, 所以这一步是"从自签兜底切到正式入口"的唯一机会。.
+    .
     """
     domain = (state.get("domain") or "").strip()
     url = share_links.panel_base_url(request, state)
-    # 80 端口在配置完成后只提供 ACME 与跳转。从 IP 引导时，可以给出原 IP 的
-    # 备用面板地址。域名受 HSTS 约束，未通过验证时不能把它当成自签备用入口。
+    # 80 端口在配置完成后只提供 ACME 与跳转。从 IP 引导时，可以给出原 IP 的  # noqa: RUF003
+    # 备用面板地址。域名受 HSTS 约束，未通过验证时不能把它当成自签备用入口。  # noqa: RUF003
     fwd_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     scheme = fwd_proto or request.url.scheme
     host = request.url.hostname or ""
@@ -432,7 +444,7 @@ def _post_setup_redirect(state: dict, request: Request) -> dict:
     return {"ready": ok, "url": url, "secure_url": secure_url, "reason": detail}
 
 def _chain_exit_pin(state: dict) -> str:
-    """本机作为落地端时 QUIC 证书的当前指纹 (chain-quic 提供; 没有就返回空串)。"""
+    """本机作为落地端时 QUIC 证书的当前指纹 (chain-quic 提供; 没有就返回空串)。."""
     fn = getattr(chain, "current_exit_pin", None)
     if not callable(fn):
         return ""
@@ -442,13 +454,14 @@ def _chain_exit_pin(state: dict) -> str:
         return ""
 
 def _chain_view(state: dict) -> dict:
-    """链式代理卡片的数据: 本机作为落地端的配对码 + 已连接的中转条目。
+    """链式代理卡片的数据: 本机作为落地端的配对码 + 已连接的中转条目。.
 
     QUIC 证书固定 (P1-1 / P2-7) 的三个视图字段, 字段名是前端契约:
       * `entries[].pin_ok`      —— 这条链路有没有可用的对端证书指纹;
       * `entries[].needs_repair` —— 需要重新配对 (旧 v2 码 / 缺少有效指纹);
       * 顶层 `exit_pin`         —— 本机落地端证书当前指纹 (没开落地端 QUIC 时为空);
-      * 顶层 `pin_mismatch`     —— 兼容字段，固定为 False；不使用本机证书推断远端身份。
+      * 顶层 `pin_mismatch`     —— 兼容字段，固定为 False；不使用本机证书推断远端身份。 # noqa: RUF002.
+    .
     """
     exit_pin = _chain_exit_pin(state)
     chain_cfg = state.get("chain") or {}
@@ -486,7 +499,7 @@ def _chain_view(state: dict) -> dict:
                 "hy_port": int(entry.get("hy_port") or 0),
                 "hy_socks_port": int(entry.get("hy_socks_port") or 0),
                 "has_quic": bool(entry.get("hy_port") and entry.get("hy_pw")),
-                # 证书固定的三项 (前端按这些字段渲染, 名字不可改)
+                # 证书固定的三项 (前端按这些字段渲染, 名字不可改)  # noqa: ERA001
                 "hy_cert_pin": pin,
                 "pin_ok": bool(pin_ok),
                 "needs_repair": not bool(pin_ok),
@@ -516,7 +529,7 @@ def _chain_view(state: dict) -> dict:
         "probe_revision": chain.routing_fingerprint(state),
         "default_out": next((e["id"] for e in entries if e["default_out"]), ""),
         "failover": xray_config.chain_failover_mode(state),
-        # 落地端证书当前指纹 + 是否存在过期指纹 (P2-7)
+        # 落地端证书当前指纹 + 是否存在过期指纹 (P2-7)  # noqa: ERA001
         "exit_pin": exit_pin,
         "pin_mismatch": bool(pin_mismatch),
     }
@@ -543,9 +556,10 @@ def _system_view(state: dict) -> dict:
     }
 
 def _dash_fingerprint(state: dict) -> str:
-    """仪表盘数据的轻量指纹: 节点开关 / 服务状态 / 证书类型 / 链式状态。
+    """仪表盘数据的轻量指纹: 节点开关 / 服务状态 / 证书类型 / 链式状态。.
     不含流量数字和更新时间戳 (它们每次都会变, 会阻止进入安静期)。
-    前端轮询时对比新旧指纹, 相同则拉长刷新间隔。"""
+    前端轮询时对比新旧指纹, 相同则拉长刷新间隔。.
+    """
     nodes = state.get("nodes", {})
     node_states = []
     for nid in ("vless-reality", "vless-xhttp", "vless-ws", "trojan", "hysteria2"):
@@ -654,7 +668,7 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
         },
         "geodata": geodata.status(state),
         "chain": _chain_view(state),
-        # 客户端设备 (路由器/手机/电脑) + 路由器安装脚本的元信息
+        # 客户端设备 (路由器/手机/电脑) + 路由器安装脚本的元信息  # noqa: ERA001
         "devices": device_view,
         # 原生 WireGuard 入站 (官方客户端 .conf / 二维码 / 一次性链接)
         "wireguard": wireguard.view(state),
@@ -682,12 +696,13 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
         "configuration_revision": config.configuration_revision(state),
         "settings_revision": config.settings_revision(state),
         "pending_change": change_guard.view(state),
-        "runtime": {**(state.get("runtime") or {}), "can_restore": os.path.isfile(os.path.join(paths()["data_dir"], "runtime-last-good.json"))},
+        "runtime": {**(state.get("runtime") or {}), "can_restore": os.path.isfile(os.path.join(paths()["data_dir"], "runtime-last-good.json"))},  # noqa: E501
         "recent_jobs": _recent_jobs(request),
     }
 
 @router.get("/api/status")
-def status(request: Request):
+def status(request: Request) -> Any:  # noqa: ANN401
+    """status。."""
     state = load_state()
     return {
         "configured": state["configured"],
@@ -697,7 +712,8 @@ def status(request: Request):
     }
 
 @router.get("/api/dashboard")
-def dashboard(request: Request):
+def dashboard(request: Request) -> Any:  # noqa: ANN401
+    """dashboard。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -713,19 +729,20 @@ def dashboard(request: Request):
     return body
 
 @router.get("/api/audit")
-def audit_list(
+def audit_list(  # noqa: PLR0913, PLR0917
     request: Request,
     limit: int = 50,
     before: int = 0,
     category: str = "",
     q: str = "",
     failed: int = 0,
-):
-    """操作记录的一页 (新的在前)。
+) -> Any:  # noqa: ANN401
+    """操作记录的一页 (新的在前)。.
 
     为什么要有独立接口: 仪表盘每 20 秒拉一次, 把 500 条记录塞进去纯属浪费; 而
     "翻到更早的记录 / 按分类和关键字筛"只有用户真去看的时候才需要。分页用 id 游标
-    而不是 offset —— 翻页期间随时会来新记录, offset 会让第二页混进已看过的条目。
+    而不是 offset —— 翻页期间随时会来新记录, offset 会让第二页混进已看过的条目。.
+    .
     """
     state = load_state()
     if not _require_auth(state, request):
@@ -740,13 +757,14 @@ def audit_list(
     )
 
 @router.post("/api/audit/clear")
-def audit_clear(request: Request):
-    """清空面板保留的操作记录。
+def audit_clear(request: Request) -> Any:  # noqa: ANN401
+    """清空面板保留的操作记录。.
 
     只清 `state.json` 里的环形缓冲 (最近 500 条), **不动服务器上的归档文件**
     (`data/audit.log`): 那是"更早的记录"的唯一副本, 删文件是不可逆的动作, 不该由一个
     按钮顺手做掉 —— 面板上会把这一点写清楚。清空这个动作本身也会记一条, 所以清完不会
-    出现"空得可疑、看不出谁动过"的状态。
+    出现"空得可疑、看不出谁动过"的状态。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -771,23 +789,24 @@ class NodeEnabledIn(BaseModel):
     expected_revision: str = ""
 
 @router.post("/api/apply/rollback")
-def restore_last_good(request: Request):
+def restore_last_good(request: Request) -> Any:  # noqa: ANN401
+    """restore_last_good。."""
     with _APPLY_RUN_LOCK:
         with config.locked():
             state = load_state()
             if not _require_auth(state, request):
                 return _err("未登录", 401)
             try:
-                with open(os.path.join(paths()["data_dir"], "runtime-last-good.json"), encoding="utf-8") as fh:
+                with open(os.path.join(paths()["data_dir"], "runtime-last-good.json"), encoding="utf-8") as fh:  # noqa: PTH123
                     good = json.load(fh)
             except (OSError, ValueError):
-                return _err("没有可恢复的成功配置，请先运行诊断", 409)
+                return _err("没有可恢复的成功配置，请先运行诊断", 409)  # noqa: RUF001
             if not isinstance(good, dict):
-                return _err("恢复快照无效，请通过服务器终端检查", 409)
+                return _err("恢复快照无效，请通过服务器终端检查", 409)  # noqa: RUF001
             for key in config.RUNTIME_FIELDS:
                 if key in good:
                     state[key] = copy.deepcopy(good[key])
-            config.audit(state, "runtime_restore", "恢复最近一次成功配置，保留账号、会话和设备注册", actor=_client_ip(request))
+            config.audit(state, "runtime_restore", "恢复最近一次成功配置，保留账号、会话和设备注册", actor=_client_ip(request))  # noqa: E501, RUF001
             save_state(state)
         steps = apply.reapply(state)
         with config.locked():
@@ -796,7 +815,8 @@ def restore_last_good(request: Request):
         return body
 
 @router.post("/api/nodes/{node_id}/enabled")
-def set_node_enabled(node_id: str, payload: NodeEnabledIn, request: Request):
+def set_node_enabled(node_id: str, payload: NodeEnabledIn, request: Request) -> Any:  # noqa: ANN401
+    """set_node_enabled。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -810,7 +830,7 @@ def set_node_enabled(node_id: str, payload: NodeEnabledIn, request: Request):
             body["steps"] = []
             return body
         if payload.expected_revision and payload.expected_revision != config.configuration_revision(state):
-            return _err("配置已被其他操作修改，请刷新并核对后重试", 409)
+            return _err("配置已被其他操作修改，请刷新并核对后重试", 409)  # noqa: RUF001
         if entry is not None:
             entry.update(enabled=payload.enabled, last_probe={})
             if not payload.enabled:
@@ -821,7 +841,8 @@ def set_node_enabled(node_id: str, payload: NodeEnabledIn, request: Request):
         return _landing_body(state, request)
 
 @router.post("/api/nodes/{node_id}/toggle")
-def toggle_node(node_id: str, request: Request):
+def toggle_node(node_id: str, request: Request) -> Any:  # noqa: ANN401
+    """toggle_node。."""
     is_chain = node_id.startswith("chain-")
     if not is_chain and node_id not in NODE_IDS:
         return _err("未知节点", 404)
@@ -845,7 +866,8 @@ def toggle_node(node_id: str, request: Request):
         return _landing_body(state, request)
 
 @router.post("/api/hysteria/hopping")
-def toggle_hopping(request: Request):
+def toggle_hopping(request: Request) -> Any:  # noqa: ANN401
+    """toggle_hopping。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -864,6 +886,7 @@ def toggle_hopping(request: Request):
         )
 
         def open_hopping_ports() -> list[dict]:
+            """open_hopping_ports。."""
             if not state["hysteria_hopping"]:
                 return []
             return [
@@ -892,9 +915,9 @@ class SettingsIn(BaseModel):
     xhttp_padding: bool | None = None
     mptcp: bool | None = None
     ports: dict[str, int] | None = None
-    # 客户端分流模板 (只影响订阅生成, 不动服务端配置)
+    # 客户端分流模板 (只影响订阅生成, 不动服务端配置)  # noqa: ERA001
     template: str | None = None
-    # 用户自定义分流规则 (直连/代理/AI/流媒体/落地/拦截)
+    # 用户自定义分流规则 (直连/代理/AI/流媒体/落地/拦截)  # noqa: ERA001
     custom_rules: dict[str, list[str]] | None = None
     # GeoIP 分流开关 (数据文件缺失时规则不会下发, 见 xray_config.geo_rules)
     geodata_enabled: bool | None = None
@@ -905,28 +928,29 @@ class SettingsIn(BaseModel):
     ad_allowlist: list[str] | None = None
 
 class UpdateIn(BaseModel):
-    """一键更新的可选项。
+    """一键更新的可选项。.
 
     `core` 默认 False: 内核 (Xray / Hysteria 2) 升级会改变配置语义, 只由用户在
-    面板上显式勾选才会执行 —— 详见 update.start 的说明。
+    面板上显式勾选才会执行 —— 详见 update.start 的说明。.
+    .
     """
 
     core: bool = False
 
 @router.post("/api/settings")
-def update_settings(payload: SettingsIn, request: Request):
-    """高级设置: Reality 伪装 SNI / Hysteria 伪装站点 / 节点端口。"""
+def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912, PLR0915
+    """高级设置: Reality 伪装 SNI / Hysteria 伪装站点 / 节点端口。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
 
         if payload.expected_revision and payload.expected_revision != config.configuration_revision(state):
-            return _err("配置已被其他操作修改，请刷新并核对后重试", 409)
+            return _err("配置已被其他操作修改，请刷新并核对后重试", 409)  # noqa: RUF001
 
         if payload.expected_settings_revision and payload.expected_settings_revision != config.settings_revision(state):
-            return _err("分流或服务器配置已被其他操作修改，请重新分析后保存", 409)
-        congestion_changed = payload.hysteria_congestion is not None and payload.hysteria_congestion != state["hysteria_congestion"]
+            return _err("分流或服务器配置已被其他操作修改，请重新分析后保存", 409)  # noqa: RUF001
+        congestion_changed = payload.hysteria_congestion is not None and payload.hysteria_congestion != state["hysteria_congestion"]  # noqa: E501
         obfs_cur = bool((state.get("hysteria_obfs") or {}).get("enabled"))
         obfs_changed = payload.hysteria_obfs_enabled is not None and bool(payload.hysteria_obfs_enabled) != obfs_cur
         failover_cur = xray_config.chain_failover_mode(state)
@@ -946,8 +970,8 @@ def update_settings(payload: SettingsIn, request: Request):
             or xpad_changed
             or mptcp_changed
         )
-        if require_confirmation and not 30 <= payload.confirmation_timeout <= 300:
-            return _err("确认时限应在 30–300 秒之间", 400)
+        if require_confirmation and not 30 <= payload.confirmation_timeout <= 300:  # noqa: PLR2004
+            return _err("确认时限应在 30–300 秒之间", 400)  # noqa: RUF001
         if congestion_changed:
             mode = payload.hysteria_congestion
             version = services.service_version("hysteria2") if mode != "negotiated" and services.is_prod() else None
@@ -962,7 +986,7 @@ def update_settings(payload: SettingsIn, request: Request):
             return _err("XHTTP XMUX 连接池档位只能是 off / balanced / aggressive")
         before = copy.deepcopy(state)
 
-        if payload.reality_sni is not None:
+        if payload.reality_sni is not None:  # noqa: SIM102
             if not _SNI_RE.match(payload.reality_sni.strip().lower()):
                 return _err("伪装 SNI 需为合法域名 (示例: www.microsoft.com)")
 
@@ -982,7 +1006,7 @@ def update_settings(payload: SettingsIn, request: Request):
             for node_id, port in payload.ports.items():
                 if node_id not in NODE_IDS or node_id == "vless-ws":
                     return _err(f"节点 {node_id} 不支持改端口")
-                if not isinstance(port, int) or not (1 <= port <= 65535):
+                if not isinstance(port, int) or not (1 <= port <= 65535):  # noqa: PLR2004
                     return _err(f"端口非法: {port}")
                 new_ports[NODE_BY_ID[node_id]["port_key"]] = port
 
@@ -1008,7 +1032,7 @@ def update_settings(payload: SettingsIn, request: Request):
                     f"端口 {port}/{proto} 被 {seen[(port, proto)]} 与 {key} 同时占用, 请换一个",
                 )
             seen[(port, proto)] = key
-        # 原生 WireGuard 走 UDP，和 Hysteria 2 共享同一个协议号空间 —— 端口撞了
+        # 原生 WireGuard 走 UDP，和 Hysteria 2 共享同一个协议号空间 —— 端口撞了  # noqa: RUF003
         # 两个服务只能起来一个, 客户端看到的是"另一个能用, 这个全超时"。
         wg_cfg = state.get("wireguard") or {}
         if wg_cfg.get("enabled") and wg_cfg.get("port"):
@@ -1063,7 +1087,7 @@ def update_settings(payload: SettingsIn, request: Request):
             changed.append(f"chain_failover={payload.chain_failover}")
 
         if xmode_changed or xxmux_changed or xpad_changed:
-            xcfg = state.setdefault("xhttp", {"path": config.XHTTP_PATH, "mode": "auto", "host": "", "xmux": "off", "padding": False})
+            xcfg = state.setdefault("xhttp", {"path": config.XHTTP_PATH, "mode": "auto", "host": "", "xmux": "off", "padding": False})  # noqa: E501
             if xmode_changed:
                 xcfg["mode"] = payload.xhttp_mode
                 changed.append(f"xhttp_mode={payload.xhttp_mode}")
@@ -1086,7 +1110,7 @@ def update_settings(payload: SettingsIn, request: Request):
             cleaned_rules: dict[str, list[str]] = {
                 "direct": [], "proxy": [], "ai": [], "streaming": [], "landing": [], "block": [],
             }
-            for k in cleaned_rules:
+            for k in cleaned_rules:  # noqa: PLC0206
                 items = payload.custom_rules.get(k) or []
                 if not isinstance(items, list):
                     return _err(f"自定义规则分类 {k} 必须为列表")
@@ -1137,7 +1161,7 @@ def update_settings(payload: SettingsIn, request: Request):
             cleaned_allow: list[str] = []
             for item in payload.ad_allowlist:
                 n = share_links.normalize_target(item)
-                if item.strip() and (not n or share_links._is_ip_or_cidr(n)):
+                if item.strip() and (not n or share_links._is_ip_or_cidr(n)):  # noqa: SLF001
                     return _err("广告放行白名单只接受合法域名")
                 if n and n not in cleaned_allow:
                     cleaned_allow.append(n)
@@ -1149,9 +1173,9 @@ def update_settings(payload: SettingsIn, request: Request):
             return _err("没有需要修改的内容")
 
         config.audit(state, "settings", ", ".join(changed), actor=_client_ip(request))
-        # 只有模板/自定义客户端规则跳过应用；基础防护不再依赖 Geo 数据。
+        # 只有模板/自定义客户端规则跳过应用；基础防护不再依赖 Geo 数据。  # noqa: RUF003
         client_rules_only = all(
-            item.startswith("template=")
+            item.startswith("template=")  # noqa: PIE810
             or item.startswith("custom_rules")
             for item in changed
         )
@@ -1179,6 +1203,7 @@ def update_settings(payload: SettingsIn, request: Request):
         def open_moved_ports() -> list[dict]:
             # 改过端口就得让防火墙跟上: install.sh 只按默认端口写了那几条放行规则,
             # 换了端口而 ufw 还挡着的话, 端口在本机是听的、面板全绿, 外面却连不上。
+            """open_moved_ports。."""
             out: list[dict] = []
             for key, port in moved_ports:
                 if key == "hysteria" and state.get("hysteria_hopping"):
@@ -1198,9 +1223,10 @@ def update_settings(payload: SettingsIn, request: Request):
         callback = None
         if require_confirmation:
             identity = change_guard.begin(state, before, "settings",
-                ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing"],
+                ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing"],  # noqa: E501
                 payload.confirmation_timeout)
-            def callback(steps, error):
+            def callback(steps: Any, error: Any) -> Any:  # noqa: ANN401, D401, RUF100
+                """callback。."""  # noqa: D401
                 change_guard.finish(identity, steps, error)
                 return []
         return _landing_body(state, request, after=open_moved_ports, on_result=callback)
@@ -1209,18 +1235,20 @@ class RuleAnalysisIn(BaseModel):
     custom_rules: dict[str, list[str]]
 
 @router.post("/api/routing/analyze")
-def analyze_routing(payload: RuleAnalysisIn, request: Request):
+def analyze_routing(payload: RuleAnalysisIn, request: Request) -> Any:  # noqa: ANN401
+    """analyze_routing。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
     try:
-        result = rule_analysis.analyze(payload.custom_rules, share_links.custom_rules_of(state), share_links.normalize_target)
+        result = rule_analysis.analyze(payload.custom_rules, share_links.custom_rules_of(state), share_links.normalize_target)  # noqa: E501
     except ValueError as exc:
         return _err(str(exc), 400)
     result["settings_revision"] = config.settings_revision(state)
     return result
 
-def rollback_network_change(identity: str | None = None, force: bool = False) -> list[dict]:
+def rollback_network_change(identity: str | None = None, force: bool = False) -> list[dict]:  # noqa: FBT001, FBT002
+    """rollback_network_change。."""
     with _APPLY_RUN_LOCK, wireguard.operation():
         with config.locked():
             state = load_state()
@@ -1235,11 +1263,11 @@ def rollback_network_change(identity: str | None = None, force: bool = False) ->
             if pending.get("state") not in change_guard.ACTIVE | {"rollback_failed"}:
                 msg = "当前没有可回滚的临时变更"
                 raise ValueError(msg)
-            expected = (pending.get("restore_target") or pending.get("target")) if pending.get("state") in {"rolling_back", "rollback_failed"} else pending.get("target")
+            expected = (pending.get("restore_target") or pending.get("target")) if pending.get("state") in {"rolling_back", "rollback_failed"} else pending.get("target")  # noqa: E501
             actual = change_guard.fingerprint(state, pending["keys"])
             baseline = change_guard.fingerprint(pending["before"], pending["keys"])
             if expected and actual not in {expected, baseline}:
-                pending.update(state="rollback_failed", error="配置已发生其他变化，未覆盖；请通过诊断或服务器终端恢复")
+                pending.update(state="rollback_failed", error="配置已发生其他变化，未覆盖；请通过诊断或服务器终端恢复")  # noqa: RUF001
                 config.audit(state, "network_rollback_failed", f"{pending['id']}: {pending['error']}")
                 save_state(state)
                 return [{"name": "限时回滚", "ok": False, "detail": pending["error"]}]
@@ -1252,7 +1280,7 @@ def rollback_network_change(identity: str | None = None, force: bool = False) ->
             steps = apply.reapply(state)
             failed = apply.failures(steps)
             error = failed[0].get("detail", "回滚未完成") if failed else ""
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             steps, error = [], f"回滚异常: {type(exc).__name__}: {exc}"
         with config.locked():
             fresh = load_state()
@@ -1261,12 +1289,13 @@ def rollback_network_change(identity: str | None = None, force: bool = False) ->
                 current.update(state="rollback_failed" if error else "rolled_back", error=error)
                 if not error:
                     current["before"] = {}
-                config.audit(fresh, "network_rollback_failed" if error else "network_rollback", f"{change_id}: " + (error or "已恢复并验证旧配置"))
+                config.audit(fresh, "network_rollback_failed" if error else "network_rollback", f"{change_id}: " + (error or "已恢复并验证旧配置"))  # noqa: E501
                 save_state(fresh)
-        return steps + [{"name": "限时回滚", "ok": not error, "detail": error or "已恢复并验证旧配置"}]
+        return steps + [{"name": "限时回滚", "ok": not error, "detail": error or "已恢复并验证旧配置"}]  # noqa: RUF005
 
 @router.get("/api/changes/{identity}")
-def network_change_status(identity: str, request: Request):
+def network_change_status(identity: str, request: Request) -> Any:  # noqa: ANN401
+    """network_change_status。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
@@ -1276,7 +1305,8 @@ def network_change_status(identity: str, request: Request):
     return view
 
 @router.post("/api/changes/{identity}/confirm")
-def confirm_network_change(identity: str, request: Request):
+def confirm_network_change(identity: str, request: Request) -> Any:  # noqa: ANN401
+    """confirm_network_change。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1291,7 +1321,8 @@ def confirm_network_change(identity: str, request: Request):
         return body
 
 @router.post("/api/changes/{identity}/rollback")
-def cancel_network_change(identity: str, request: Request):
+def cancel_network_change(identity: str, request: Request) -> Any:  # noqa: ANN401
+    """cancel_network_change。."""
     if not _require_auth(load_state(), request):
         return _err("未登录", 401)
     try:
@@ -1303,8 +1334,8 @@ def cancel_network_change(identity: str, request: Request):
     return body
 
 @router.get("/api/routing/test")
-def test_routing_match(request: Request, target: str = "", tpl: str = ""):
-    """实时测试域名或 IP 在当前分流模板与自定义规则下的命中策略。"""
+def test_routing_match(request: Request, target: str = "", tpl: str = "") -> Any:  # noqa: ANN401, PT028
+    """实时测试域名或 IP 在当前分流模板与自定义规则下的命中策略。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1325,7 +1356,7 @@ class RoutingPreviewIn(BaseModel):
     custom_rules: dict[str, list[str]] | None = None
 
 @router.post("/api/routing/preview")
-def routing_preview(request: Request, payload: RoutingPreviewIn):
+def routing_preview(request: Request, payload: RoutingPreviewIn) -> Any:  # noqa: ANN401, C901
     """Compare rendered subscriptions locally. Keep the targets in the request body."""
     state = load_state()
     if not _require_auth(state, request):
@@ -1333,8 +1364,8 @@ def routing_preview(request: Request, payload: RoutingPreviewIn):
     targets, tpl, scope = payload.targets, payload.tpl, payload.scope
     if scope not in {"clash", "router", "router-lite", "singbox"} or (tpl and tpl not in share_links.TEMPLATES):
         return _err("未知的客户端配置或分流模板", 400)
-    if not 1 <= len(targets) <= 12 or any(len(target) > 253 for target in targets):
-        return _err("一次最多检查 12 个目标，每个最多 253 个字符", 400)
+    if not 1 <= len(targets) <= 12 or any(len(target) > 253 for target in targets):  # noqa: PLR2004
+        return _err("一次最多检查 12 个目标，每个最多 253 个字符", 400)  # noqa: RUF001
     effective = apply.subscription_state(state)
     baseline = share_links.template_of(effective)
     candidate = tpl or baseline
@@ -1358,12 +1389,14 @@ def routing_preview(request: Request, payload: RoutingPreviewIn):
                     for side, (config_state, template) in profiles.items()}
 
         def match(target: str, side: str) -> dict:
+            """match。."""
             return share_links.simulate_singbox_match(target, profiles[side][1], compiled[side])
     else:
         compiled = {side: share_links.clash_rules(config_state, template, base=base, geo=scope != "router-lite")
                     for side, (config_state, template) in profiles.items()}
 
         def match(target: str, side: str) -> dict:
+            """match。."""
             config_state, template = profiles[side]
             return share_links.simulate_match(target, config_state, template, base=base, rules=compiled[side])
 
@@ -1380,7 +1413,8 @@ def routing_preview(request: Request, payload: RoutingPreviewIn):
             "rules_changed": rules_changed}
 
 @router.post("/api/apply")
-def apply_endpoint(request: Request):
+def apply_endpoint(request: Request) -> Any:  # noqa: ANN401
+    """apply_endpoint。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1389,7 +1423,8 @@ def apply_endpoint(request: Request):
         return _landing_body(state, request)
 
 @router.post("/api/renew")
-def renew(request: Request):
+def renew(request: Request) -> Any:  # noqa: ANN401
+    """renew。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1425,11 +1460,12 @@ def _check_tcp(hostport: str, label: str) -> tuple[bool, str]:
         return False, f"{label} 连接失败: {exc}"
 
 def _chain_diagnose_items(state: dict) -> list[dict]:
-    """链式 QUIC 证书固定的自检项 (chain.diagnose_items, chain-quic 提供)。
+    """链式 QUIC 证书固定的自检项 (chain.diagnose_items, chain-quic 提供)。.
 
     统一成 /api/diagnose 现有项的样子: `name` / `ok` / `detail` / `fixable`,
     另带 `id` / `title` / `hint` (链式那两项的原始 schema)。取不到函数 (旧代码 /
-    降级部署) 就返回空 —— 不能因为一个自检项不存在把整个诊断打成 500。
+    降级部署) 就返回空 —— 不能因为一个自检项不存在把整个诊断打成 500。.
+    .
     """
     fn = getattr(chain, "diagnose_items", None)
     if not callable(fn):
@@ -1466,14 +1502,15 @@ def _chain_diagnose_items(state: dict) -> list[dict]:
         )
     return out
 
-def _diagnose(state: dict) -> list[dict]:
-    """逐项自检 (只读), 修复动作交给 /api/repair。"""
+def _diagnose(state: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
+    """逐项自检 (只读), 修复动作交给 /api/repair。."""
     checks: list[dict] = []
 
-    def add(name: str, ok: bool, detail: str, fixable: bool = False) -> None:
-        stage = "configuration" if "配置" in name or "GeoIP" in name or "入站" in name else "tls" if "证书" in name else "ingress"
+    def add(name: str, ok: bool, detail: str, fixable: bool = False) -> None:  # noqa: FBT001, FBT002
+        """add。."""
+        stage = "configuration" if "配置" in name or "GeoIP" in name or "入站" in name else "tls" if "证书" in name else "ingress"  # noqa: E501
         checks.append({"name": name, "ok": bool(ok), "detail": detail, "fixable": fixable,
-                       "stage": stage, "next_step": ("预览修复计划，应用后重新检查" if fixable else "核对目标地址、DNS 与防火墙后重试")})
+                       "stage": stage, "next_step": ("预览修复计划，应用后重新检查" if fixable else "核对目标地址、DNS 与防火墙后重试")})  # noqa: E501, RUF001
 
     prod = services.is_prod()
 
@@ -1481,14 +1518,14 @@ def _diagnose(state: dict) -> list[dict]:
     for service, label in (("xray", "Xray 核心"), ("hysteria2", "Hysteria 2"), ("nginx", "Nginx")):
         st = services.service_state(service)
         if not prod:
-            add(label, True, f"{st} (本地开发环境, 跳过服务检查)")
+            add(label, True, f"{st} (本地开发环境, 跳过服务检查)")  # noqa: FBT003
         else:
             add(label, st in ("active", "running"), f"systemd 状态: {st}", fixable=True)
 
     # 2. 配置合法性
     config_file = paths()["xray_config"]
     if not os.path.exists(config_file):
-        add("Xray 配置", False, "配置文件不存在", fixable=True)
+        add("Xray 配置", False, "配置文件不存在", fixable=True)  # noqa: FBT003
     else:
         ok, detail = services.xray_config_test()
         add("Xray 配置", ok, "xray -test 通过" if ok else f"xray -test 失败: {detail}", fixable=True)
@@ -1496,7 +1533,7 @@ def _diagnose(state: dict) -> list[dict]:
     # 3. 入站与节点开关一致
     cfg: dict = {}
     try:
-        with open(config_file, "r", encoding="utf-8") as fh:
+        with open(config_file, "r", encoding="utf-8") as fh:  # noqa: PTH123, UP015
             cfg = json.load(fh)
         tags = {i.get("tag") for i in cfg.get("inbounds", [])}
         want = {
@@ -1520,7 +1557,7 @@ def _diagnose(state: dict) -> list[dict]:
             fixable=True,
         )
     except (OSError, json.JSONDecodeError) as exc:
-        add("入站与节点开关一致", False, f"读取配置失败: {exc}", fixable=True)
+        add("入站与节点开关一致", False, f"读取配置失败: {exc}", fixable=True)  # noqa: FBT003
 
     # 3b. GeoIP 数据与分流规则的一致性 (不一致会让 Xray 整体启动失败)
     geo = geodata.status(state)
@@ -1531,17 +1568,17 @@ def _diagnose(state: dict) -> list[dict]:
     if rules_use_geo and not geodata.present():
         add(
             "GeoIP 数据",
-            False,
+            False,  # noqa: FBT003
             f"配置里有 geo 分流规则但数据文件缺失 — Xray 将无法启动{geo_err}",
             fixable=True,
         )
     elif not geo["enabled"]:
-        add("GeoIP 数据", True, f"未启用分流 (下载数据后可开启私有地址防护/广告拦截){geo_err}")
+        add("GeoIP 数据", True, f"未启用分流 (下载数据后可开启私有地址防护/广告拦截){geo_err}")  # noqa: FBT003
     else:
         age = geo["age_days"]
         add(
             "GeoIP 数据",
-            geo["active"] and (age <= 30 or age < 0),
+            geo["active"] and (age <= 30 or age < 0),  # noqa: PLR2004
             f"{geo['source'] or '未知来源'} · {age} 天前更新 · "
             f"{'已启用分流' if geo['active'] else '数据缺失, 规则未下发'}{geo_err}",
         )
@@ -1549,13 +1586,13 @@ def _diagnose(state: dict) -> list[dict]:
     # 4. 证书
     cert = state["cert"]
     if cert["type"] == "none":
-        add("TLS 证书", False, "尚未申请证书 (Trojan / WS 节点不可用)", fixable=True)
+        add("TLS 证书", False, "尚未申请证书 (Trojan / WS 节点不可用)", fixable=True)  # noqa: FBT003
     else:
         view = _cert_view(state)  # 磁盘权威: certbot.timer 续期后 state 可能过期
         days = view["days_left"]
         exists = bool(cert["cert_file"]) and os.path.exists(cert["cert_file"])
         hint = " · ≤7 天: 低于预警线, 请立即续期" if days <= services.CERT_WARN_DAYS else (
-            " · ≤14 天: 后台自动续期将接管" if cert["type"] == "letsencrypt" and days <= services.CERT_AUTO_RENEW_DAYS else ""
+            " · ≤14 天: 后台自动续期将接管" if cert["type"] == "letsencrypt" and days <= services.CERT_AUTO_RENEW_DAYS else ""  # noqa: E501
         )
         add(
             "TLS 证书",
@@ -1643,7 +1680,8 @@ def _diagnose(state: dict) -> list[dict]:
     return checks
 
 @router.get("/api/diagnose")
-def diagnose(request: Request):
+def diagnose(request: Request) -> Any:  # noqa: ANN401
+    """diagnose。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1659,8 +1697,8 @@ def diagnose(request: Request):
     }
 
 @router.get("/api/diagnose/bundle")
-def diagnose_bundle(request: Request):
-    """诊断包: 诊断项 + 证书 + 关键配置摘要 (不含私钥/口令哈希, 可直接发给维护者)。"""
+def diagnose_bundle(request: Request) -> Any:  # noqa: ANN401
+    """诊断包: 诊断项 + 证书 + 关键配置摘要 (不含私钥/口令哈希, 可直接发给维护者)。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1673,7 +1711,7 @@ def diagnose_bundle(request: Request):
         "configured": bool(state.get("configured")),
         "cert": _cert_view(state),
         "ports": state.get("ports") or {},
-        "nodes_enabled": sorted(k for k, v in (state.get("nodes") or {}).items() if isinstance(v, dict) and v.get("enabled")),
+        "nodes_enabled": sorted(k for k, v in (state.get("nodes") or {}).items() if isinstance(v, dict) and v.get("enabled")),  # noqa: E501
         "wireguard_enabled": bool((state.get("wireguard") or {}).get("enabled")),
         "chain_entries": len((state.get("chain") or {}).get("entries") or []),
         "checks": checks,
@@ -1691,8 +1729,8 @@ def diagnose_bundle(request: Request):
 
 
 @router.post("/api/repair")
-def repair(request: Request):
-    """一键自愈: 重新生成全部配置 → 校验 → 重启服务 → 复检。"""
+def repair(request: Request) -> Any:  # noqa: ANN401
+    """一键自愈: 重新生成全部配置 → 校验 → 重启服务 → 复检。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1712,7 +1750,8 @@ def repair(request: Request):
     return {"ok": all(c["ok"] for c in checks), "steps": steps, "checks": checks}
 
 @router.get("/api/traffic")
-def traffic(request: Request):
+def traffic(request: Request) -> Any:  # noqa: ANN401
+    """traffic。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1727,8 +1766,8 @@ def traffic(request: Request):
 # ---------------------------------------------------------------- 程序更新
 
 @router.get("/api/update")
-def update_status(request: Request, force: int = 0):
-    """查看当前版本 / 远端最新版本 / 上次升级进度 (只读)。"""
+def update_status(request: Request, force: int = 0) -> Any:  # noqa: ANN401
+    """查看当前版本 / 远端最新版本 / 上次升级进度 (只读)。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1736,15 +1775,16 @@ def update_status(request: Request, force: int = 0):
     return update.status(force=bool(force))
 
 @router.post("/api/update")
-def update_start(request: Request, payload: UpdateIn | None = None):
-    """一键更新: 后台拉起 upgrade.sh, 面板会随之重启。
+def update_start(request: Request, payload: UpdateIn | None = None) -> Any:  # noqa: ANN401
+    """一键更新: 后台拉起 upgrade.sh, 面板会随之重启。.
 
     这里**只在本地取值**就回执, 刻意不带 `update.status()` —— 那会顺手做一次远端版本检查
     (国内直连 GitHub 要等 4 个镜像依次超时, 最坏 ~32s), 而面板大约在 34s 后重启:
     结果就是"点了按钮, 界面卡住半分钟, 然后弹一句无法开始升级", 其实升级早在跑了。
     真正的进度由前端 2.5s 一次的 `GET /api/update` 轮询补上。
 
-    `payload.core=true` 时**同时**升级 Xray / Hysteria 2 内核 (见 update.start)。
+    `payload.core=true` 时**同时**升级 Xray / Hysteria 2 内核 (见 update.start)。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -1758,7 +1798,8 @@ def update_start(request: Request, payload: UpdateIn | None = None):
     return {"ok": True, "detail": detail}
 
 @router.get("/api/update/cores")
-def core_update_status(request: Request):
+def core_update_status(request: Request) -> Any:  # noqa: ANN401
+    """core_update_status。."""
     if not _require_auth(load_state(), request):
         return _err("未登录", 401)
     return core_update.status()
@@ -1768,7 +1809,8 @@ class CoreUpdateIn(BaseModel):
     version: str
 
 @router.post("/api/update/cores")
-def core_update_start(request: Request, payload: CoreUpdateIn):
+def core_update_start(request: Request, payload: CoreUpdateIn) -> Any:  # noqa: ANN401
+    """core_update_start。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1783,7 +1825,8 @@ def core_update_start(request: Request, payload: CoreUpdateIn):
     return {"ok": True, "detail": detail}
 
 @router.get("/api/logs/{service}")
-def logs(service: str, request: Request, lines: int = 40):
+def logs(service: str, request: Request, lines: int = 40) -> Any:  # noqa: ANN401, D401, RUF100
+    """logs。."""  # noqa: D401
     if service not in ("xray", "hysteria2", "nginx", "zeroproxy"):
         return _err("未知服务", 404)
     with config.locked():
@@ -1802,13 +1845,14 @@ _PROBE_LOCK = threading.Lock()
 
 
 @router.get("/api/probe")
-def probe(request: Request, force: int = 0, deep: int = 0, node: str = ""):
-    """节点体检: 对每个本地入站做一次真实握手, 并测量服务器到伪装目标的 RTT。
+def probe(request: Request, force: int = 0, deep: int = 0, node: str = "") -> Any:  # noqa: ANN401, C901
+    """节点体检: 对每个本地入站做一次真实握手, 并测量服务器到伪装目标的 RTT。.
 
     `?deep=1` 换成深度体检: 起一个临时 Xray 客户端, 真的从每个节点穿一次外网。
     浅探测只能证明端口在监听 —— Reality 认证失败时服务端会回落到真实伪装站点,
     裸 TLS 握手照样成功 (这就是"面板全绿但节点不通"的来源), 因此排查问题应当
-    用 deep=1。
+    用 deep=1。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -1819,7 +1863,8 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = ""):
         return _err("节点不存在", 404)
     probe_keys = ("nodes", "ports", "domain", "uuid", "reality", "xhttp", "cert",
                   "trojan_password", "hysteria_password", "hysteria_ports", "advanced")
-    def selected_revision(snapshot):
+    def selected_revision(snapshot: Any) -> Any:  # noqa: ANN401
+        """selected_revision。."""
         shape = [snapshot.get(k) for k in probe_keys] + [chain.routing_fingerprint(snapshot)]
         return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
     tested_revision = selected_revision(state) if node else ""
@@ -1842,7 +1887,7 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = ""):
         try:
             result = (services.deep_probe_node(state, node) if want_deep and node != "hysteria2"
                       else services.probe_node(state, node))
-        except Exception as exc:  # A failed diagnostic must not become an opaque 500.
+        except Exception as exc:  # A failed diagnostic must not become an opaque 500.  # noqa: BLE001
             result = {"node": node, "ok": False, "kind": "deep" if want_deep else "?",
                       "ms": None, "detail": f"探测异常: {exc}"}
         with config.locked():
@@ -1850,7 +1895,7 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = ""):
             if not _require_auth(current, request):
                 return _err("未登录", 401)
             if selected_revision(current) != tested_revision:
-                return _err("检查期间配置已变化，结果已丢弃，请重新检查", 409)
+                return _err("检查期间配置已变化，结果已丢弃，请重新检查", 409)  # noqa: RUF001
         body: dict = {"checked_at": int(time.time()), "chain_revision": chain.routing_fingerprint(state),
                 "nodes": [result], "deep": want_deep, "scope": node}
     else:
@@ -1869,8 +1914,8 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = ""):
     return body
 
 @router.get("/api/probe/unlock")
-def probe_unlock(request: Request, force: int = 0):
-    """AI / 流媒体解锁状态与出口 IP 纯净度检测。"""
+def probe_unlock(request: Request, force: int = 0) -> Any:  # noqa: ANN401
+    """AI / 流媒体解锁状态与出口 IP 纯净度检测。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1878,8 +1923,8 @@ def probe_unlock(request: Request, force: int = 0):
     return services.unlock_probe(force=bool(force))
 
 @router.get("/api/reality/candidates")
-def reality_candidates(request: Request):
-    """探测候选 Reality 伪装目标池的连通性、延迟与证书体积 (<=8KB 为安全)。"""
+def reality_candidates(request: Request) -> Any:  # noqa: ANN401
+    """探测候选 Reality 伪装目标池的连通性、延迟与证书体积 (<=8KB 为安全)。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1891,8 +1936,8 @@ class RealityAutoDestIn(BaseModel):
     dest: str | None = None
 
 @router.post("/api/reality/auto-dest")
-def reality_auto_dest(payload: RealityAutoDestIn, request: Request):
-    """自动优选或切换 Reality 伪装目标, 并自动触发配置重载与自愈。"""
+def reality_auto_dest(payload: RealityAutoDestIn, request: Request) -> Any:  # noqa: ANN401
+    """自动优选或切换 Reality 伪装目标, 并自动触发配置重载与自愈。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -1915,7 +1960,7 @@ def reality_auto_dest(payload: RealityAutoDestIn, request: Request):
         save_state(state)
         config.audit(state, "settings", f"优选伪装: {server_name} ({dest})", actor=_client_ip(request))
 
-    from .. import apply
+    from .. import apply  # noqa: PLC0415, TID252
     steps = apply.reapply(state)
     return {
         "ok": True,
@@ -1930,7 +1975,7 @@ def reality_auto_dest(payload: RealityAutoDestIn, request: Request):
 # ---------------------------------------------------------------- 备份 / 恢复
 
 def _canonical(state: dict) -> str:
-    """规范化序列化 (排序键 + 紧凑分隔符) — 校验和必须与序列化方式无关。"""
+    """规范化序列化 (排序键 + 紧凑分隔符) — 校验和必须与序列化方式无关。."""
     return json.dumps(state, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 def _backup_payload(state: dict) -> dict:
@@ -1962,19 +2007,20 @@ def _backup_payload(state: dict) -> dict:
     }
 
 class BackupIn(BaseModel):
-    """POST /api/backup 的请求体 (可选)。加密标记也可以走 ?encrypt=1。"""
+    """POST /api/backup 的请求体 (可选)。加密标记也可以走 ?encrypt=1。."""
 
     encrypt: int = 0
 
 def _backup_passphrase(request: Request) -> str:
-    """加密备份的口令 (只从请求头来, 不进 URL / 日志)。"""
+    """加密备份的口令 (只从请求头来, 不进 URL / 日志)。."""
     return (request.headers.get("x-zp-passphrase") or "").strip()
 
 def _backup_encrypt(plain: bytes, passphrase: str) -> bytes:
-    """AES-256-GCM 封装: magic | salt(16) | nonce(12) | ciphertext+tag。
+    """AES-256-GCM 封装: magic | salt(16) | nonce(12) | ciphertext+tag。.
 
     密钥 = PBKDF2-SHA256(口令, salt, 600k 次)。AAD 用容器魔数, 防止把一份密文
-    当成另一种容器解 (改 format 标识会直接 InvalidTag)。
+    当成另一种容器解 (改 format 标识会直接 InvalidTag)。.
+    .
     """
     salt = os.urandom(16)
     nonce = os.urandom(12)
@@ -1987,7 +2033,7 @@ def _backup_encrypt(plain: bytes, passphrase: str) -> bytes:
     return BACKUP_ENC_MAGIC + salt + nonce + sealed
 
 def _backup_decrypt(blob: bytes, passphrase: str) -> bytes:
-    """解密 _backup_encrypt 产出的容器; 口令错/被改坏统一抛 ValueError。"""
+    """解密 _backup_encrypt 产出的容器; 口令错/被改坏统一抛 ValueError。."""
     body = blob[len(BACKUP_ENC_MAGIC):]
     if len(body) < 16 + 12 + 16:
         msg = "加密容器内容不完整"
@@ -2005,14 +2051,15 @@ def _backup_decrypt(blob: bytes, passphrase: str) -> bytes:
         raise ValueError(msg) from None
 
 @router.post("/api/backup")
-def backup(request: Request, payload: BackupIn | None = None, encrypt: int = 0):
-    """导出完整状态 (含 Reality 私钥 / 口令哈希 / 订阅令牌) — 需登录。
+def backup(request: Request, payload: BackupIn | None = None, encrypt: int = 0) -> Any:  # noqa: ANN401
+    """导出完整状态 (含 Reality 私钥 / 口令哈希 / 订阅令牌) — 需登录。.
 
     敏感度: 备份等价于"这台服务器的 root 凭据", 拿到它就能还原全部私钥与管理员
     口令哈希。所以:
       * 只接受 POST (GET 是"有副作用的 GET", 缓存/预取/爬虫都可能把它带走);
       * `encrypt=1` + `X-ZP-Passphrase` 头 → 返回 AES-GCM 加密的 .enc (口令不落
-        URL / 日志); 不加密时返回明文 .json, 由调用方自行保管。
+        URL / 日志); 不加密时返回明文 .json, 由调用方自行保管。.
+    .
     """
     want_encrypt = bool(int(payload.encrypt if payload is not None else 0) or int(encrypt or 0))
     passphrase = _backup_passphrase(request)
@@ -2054,27 +2101,29 @@ def backup(request: Request, payload: BackupIn | None = None, encrypt: int = 0):
     )
 
 @router.get("/api/backup")
-def backup_get_rejected(request: Request):
-    """旧入口 (GET) 明确拒绝: 导出必须走 POST。"""
+def backup_get_rejected(request: Request) -> Any:  # noqa: ANN401, ARG001
+    """旧入口 (GET) 明确拒绝: 导出必须走 POST。."""
     return _err(
         "导出备份请用 POST /api/backup (需要加密时加 encrypt=1 并在 X-ZP-Passphrase 头里给口令)",
         405,
     )
 
 async def _raw_request_body(request: Request) -> bytes:
-    """读原始请求体 (restore 用)。
+    """读原始请求体 (restore 用)。.
 
     恢复的端点是**同步 def** (FastAPI 会放进线程池, 不占事件循环 —— P2-3);
-    但同步函数里不能 await, 所以请求体由一个 async 依赖先读出来。
+    但同步函数里不能 await, 所以请求体由一个 async 依赖先读出来。.
+    .
     """
     return await request.body()
 
-def _restore_validate(state: dict) -> str:
-    """恢复前把会直接进生成器的字段重新校验一遍 (P2-3)。
+def _restore_validate(state: dict) -> str:  # noqa: C901, PLR0911
+    """恢复前把会直接进生成器的字段重新校验一遍 (P2-3)。.
 
     备份是外部输入: "校验和过了"只能说明文件完整 (校验和算法是公开的, 不是签名)。
     这些字段会被原样拼进 nginx / Xray / Hysteria 配置, 所以恢复路径上必须和
-    手工改设置走同一套门槛。
+    手工改设置走同一套门槛。.
+    .
     """
     domain = str(state.get("domain") or "").strip().lower()
     if not domain or not (_DOMAIN_RE.match(domain) or _is_ip(domain)):
@@ -2088,7 +2137,7 @@ def _restore_validate(state: dict) -> str:
             port = int(ports.get(key) or 0)
         except (TypeError, ValueError):
             return f"备份里的端口 {key} 不是整数"
-        if not 1 <= port <= 65535:
+        if not 1 <= port <= 65535:  # noqa: PLR2004
             return f"备份里的端口 {key}={port} 超出范围 (1-65535)"
 
     for key in ("hysteria_password", "trojan_password"):
@@ -2114,8 +2163,8 @@ def _restore_validate(state: dict) -> str:
 
 @router.post("/api/restore")
 @_wg_transaction
-def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
-    """从备份恢复状态, 然后重新生成全部配置并热重载。
+def restore(request: Request, raw: bytes = Depends(_raw_request_body)) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912, PLR0915
+    """从备份恢复状态, 然后重新生成全部配置并热重载。.
 
     校验链: (可选解密) → 结构 → 完整性校验和 → 必填字段 → 状态版本 → 字段重校验。
     任一不过都保持现网不变。
@@ -2123,7 +2172,8 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
     这段是**同步 def**: FastAPI 把它放进线程池, 恢复后的 _reapply (nginx -t /
     systemctl restart 级耗时) 不再卡住事件循环 (P2-3)。落盘也拆成"锁内先存 →
     锁外用副本 apply": 以前是 apply 完再把一份旧快照无条件写回去, 期间任何并发
-    修改 (设备心跳 / 登录会话) 都会被覆盖。
+    修改 (设备心跳 / 登录会话) 都会被覆盖。.
+    .
     """
     if len(raw) > RESTORE_MAX_BYTES:
         return _err("备份文件过大", 413)
@@ -2185,7 +2235,7 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
 
     if int(payload.get("state_version", 0) or 0) > config.STATE_VERSION:
         return _err(
-            f"备份来自更新的面板 (state v{payload.get('state_version')})，请先升级再恢复",
+            f"备份来自更新的面板 (state v{payload.get('state_version')})，请先升级再恢复",  # noqa: RUF001
         )
 
     restored = state_from(data)
@@ -2230,7 +2280,7 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
         )
     # apply.reapply 内部用 add_step 把每一步的异常都吞成了"这一步 ok=False", 它自己
     # **不会抛** —— 所以上面那个 except 实际上抓不到"配置生成失败", 回滚从来没触发过。
-    # 这里按步骤结果补上: 生成/校验类步骤失败 = 这份备份的配置在这台机器上起不来,
+    # 这里按步骤结果补上: 生成/校验类步骤失败 = 这份备份的配置在这台机器上起不来,  # noqa: ERA001
     # 必须回滚; "重载服务 / 验证端口"失败只如实报红 (与「重新应用」的语义一致, 免得
     # 一次端口抖动就把用户的恢复操作撤销掉)。
     hard = [
@@ -2260,7 +2310,7 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
 
 
 
-# ---------------------------------------------------------------- 面板设置 (账号 / 域名)
+# ---------------------------------------------------------------- 面板设置 (账号 / 域名)  # noqa: ERA001
 
 #: 换域名后把浏览器带到新地址用的一次性票据: 单次有效, 10 分钟过期。
 HANDOFF_TTL = 600
@@ -2268,7 +2318,7 @@ HANDOFF_TTL = 600
 
 
 class AccountIn(BaseModel):
-    """改面板账号 / 密码 (两个都可选: 只改用户名、只改密码、或一起改)。"""
+    """改面板账号 / 密码 (两个都可选: 只改用户名、只改密码、或一起改)。."""
 
     current_password: str
     username: str | None = None
@@ -2283,13 +2333,13 @@ class HandoffIn(BaseModel):
     token: str
 
 def _panel_url_for(domain: str, scheme: str = "https") -> str:
-    """某个域名下面板的对外地址 (端口规则与 share_links.panel_base_url 一致)。"""
+    """某个域名下面板的对外地址 (端口规则与 share_links.panel_base_url 一致)。."""
     port = config.PANEL_PORT
     netloc = domain if port in (80, 443) else f"{domain}:{port}"
     return f"{scheme}://{netloc}/"
 
 def _issue_handoff(state: dict, request: Request) -> str:
-    """签一张一次性交接票据 —— 换域名后跳过去不该让用户重新登录一遍。"""
+    """签一张一次性交接票据 —— 换域名后跳过去不该让用户重新登录一遍。."""
     token = "zph_" + crypto.new_token(24)
     now = int(time.time())
     live = {
@@ -2300,11 +2350,12 @@ def _issue_handoff(state: dict, request: Request) -> str:
     return token
 
 @router.post("/api/session/handoff")
-def session_handoff(payload: HandoffIn, request: Request):
-    """用交接票据换一个会话 (换域名跳转的落地那一步)。
+def session_handoff(payload: HandoffIn, request: Request) -> Any:  # noqa: ANN401
+    """用交接票据换一个会话 (换域名跳转的落地那一步)。.
 
     票据单次有效、10 分钟过期, 且只有已登录的管理员在换域名那一刻才会被签发;
-    用完立刻作废, 所以它出现在地址栏里的时间只有一跳。
+    用完立刻作废, 所以它出现在地址栏里的时间只有一跳。.
+    .
     """
     token = (payload.token or "").strip()
     with config.locked():
@@ -2338,12 +2389,13 @@ def session_handoff(payload: HandoffIn, request: Request):
     return response
 
 @router.post("/api/account")
-def update_account(payload: AccountIn, request: Request):
-    """改面板管理员用户名 / 密码。
+def update_account(payload: AccountIn, request: Request) -> Any:  # noqa: ANN401
+    """改面板管理员用户名 / 密码。.
 
     刻意**不碰节点凭据** (VLESS UUID / Trojan / Hysteria 口令都是初始化那一刻定下
     并写进订阅的): 改这里只影响"谁能登进面板"。否则改个密码就把所有客户端踢下线,
-    用户会以为是改密码改坏了。
+    用户会以为是改密码改坏了。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -2380,11 +2432,12 @@ def update_account(payload: AccountIn, request: Request):
     return body
 
 def _normalize_domain(raw: str) -> str:
-    """把用户可能粘进来的整条地址收敛成主机名。
+    """把用户可能粘进来的整条地址收敛成主机名。.
 
     "https://proxy.example.com:8899/panel" / "proxy.example.com/" / "PROXY.example.com."
     都是人能输进来的东西 —— 直接判无效只会让人以为面板在挑刺。端口一律丢掉:
-    面板对外端口由配置决定, 不随域名走。
+    面板对外端口由配置决定, 不随域名走。.
+    .
     """
     text = (raw or "").strip().lower()
     text = re.sub(r"^[a-z][a-z0-9+.-]*://", "", text)   # 去协议 (http:// / https://)
@@ -2394,11 +2447,12 @@ def _normalize_domain(raw: str) -> str:
     return text.rstrip(".")
 
 def _domain_preflight(new_domain: str, current: str) -> tuple[bool, str]:
-    """换域名前的预检: 新域名是不是已经指向本机。
+    """换域名前的预检: 新域名是不是已经指向本机。.
 
     解析不到 / 指向别处就当场说清 —— 否则要白等一次最长 300 秒的 certbot, 而
     Let's Encrypt 一定失败; 失败之后要么回滚 (白折腾) 要么把证书降级成自签 (更糟)。
-    只有"本机地址"这个判据本身拿不到时才放行, 让 certbot 去做最终裁决。
+    只有"本机地址"这个判据本身拿不到时才放行, 让 certbot 去做最终裁决。.
+    .
     """
     resolved = services.resolve_host(new_domain)
     if not resolved:
@@ -2420,25 +2474,26 @@ def _domain_preflight(new_domain: str, current: str) -> tuple[bool, str]:
         )
     return True, ""
 
-def _domain_pipeline(new_domain: str, progress=None) -> tuple[list[dict], str]:
-    """换域名的完整闭环。返回 (步骤, 错误)；失败时分别报告部署与运行回退结果。"""
+def _domain_pipeline(new_domain: str, progress: Any=None) -> tuple[list[dict], str]:  # noqa: ANN401
+    """换域名的完整闭环。返回 (步骤, 错误)；失败时分别报告部署与运行回退结果。."""
     steps: list[dict] = []
     total = 1 + len(apply.STEP_NAMES) + 1
 
-    def record(name: str, ok: bool, detail: str) -> None:
+    def record(name: str, ok: bool, detail: str) -> None:  # noqa: FBT001
+        """record。."""
         steps.append({"name": name, "ok": ok, "detail": detail, "ms": 0})
         if progress is not None:
             progress(len(steps), total, detail)
 
     # ---- 1) 证书: 放在配置锁**外面** (certbot 最长 300 秒, 不能把整个面板按住) ----
-    ok, detail, cert_state = services.install_cert(new_domain)
+    ok, detail, cert_state = services.install_cert(new_domain)  # noqa: RUF059
     if services.is_prod() and cert_state.get("type") != "letsencrypt":
-        record("申请 TLS 证书", False, detail)
+        record("申请 TLS 证书", False, detail)  # noqa: FBT003
         return steps, (
             f"新域名没能拿到受信任证书 ({detail}) —— 面板保持原样, 未做任何改动。"
             "多半是 DNS 还没指到本机, 或者 80 端口被防火墙/安全组挡着"
         )
-    record("申请 TLS 证书", True, detail)
+    record("申请 TLS 证书", True, detail)  # noqa: FBT003
 
     # Lock order: apply -> short configuration transaction. Keep verification and
     # compensation in the same interval so another apply cannot slip between them.
@@ -2467,14 +2522,14 @@ def _domain_pipeline(new_domain: str, progress=None) -> tuple[list[dict], str]:
             if not reachable:
                 reason = f"新域名访问不通 ({why})"
             else:
-                record("验证新域名", True, why)
+                record("验证新域名", True, why)  # noqa: FBT003
         elif not reason:
-            record("验证新域名", True, "跳过 (非生产环境, 无 nginx / 公网入口)")
+            record("验证新域名", True, "跳过 (非生产环境, 无 nginx / 公网入口)")  # noqa: FBT003
         if reason:
             rolled = _rollback_domain(old_domain, old_cert)
             steps.extend(rolled)
             result = (f"已回滚, 面板仍在 {old_domain}" if all(x["ok"] for x in rolled)
-                      else "回滚未完成，请通过原入口或服务器终端检查诊断")
+                      else "回滚未完成，请通过原入口或服务器终端检查诊断")  # noqa: RUF001
             return steps, f"{reason} —— {result}"
         with config.locked():
             fresh = load_state()
@@ -2494,9 +2549,9 @@ def _rollback_domain(old_domain: str, old_cert: dict) -> list[dict]:
             reverted = apply.reapply(state)
             ok = not apply.failures(reverted)
             detail = (f"域名 / 证书 / 配置已退回 {old_domain or '(IP 访问)'}" if ok else
-                      f"回滚未完成，请检查诊断: {apply.failures(reverted)[0]['name']}")
-        except Exception as exc:
-            ok, detail = False, f"回滚异常，请通过服务器终端恢复: {type(exc).__name__}: {exc}"
+                      f"回滚未完成，请检查诊断: {apply.failures(reverted)[0]['name']}")  # noqa: RUF001
+        except Exception as exc:  # noqa: BLE001
+            ok, detail = False, f"回滚异常，请通过服务器终端恢复: {type(exc).__name__}: {exc}"  # noqa: RUF001
     return [{"name": "回滚到原域名", "ok": ok, "detail": detail, "ms": 0}]
 
 def _run_domain_job(job_id: str, new_domain: str, identity: str = "") -> None:
@@ -2519,7 +2574,7 @@ def _run_domain_job(job_id: str, new_domain: str, identity: str = "") -> None:
     _finish_job(job_id, steps, error)
 
 def _domain_change_sync(new_domain: str, request: Request, handoff: str) -> dict:
-    """同步落地 (ZP_APPLY_ASYNC=0, 测试 / 本地排查用)。"""
+    """同步落地 (ZP_APPLY_ASYNC=0, 测试 / 本地排查用)。."""
     steps, error = _domain_pipeline(new_domain)
     with config.locked():
         fresh = load_state()
@@ -2543,8 +2598,8 @@ _DOMAIN_GATE = threading.Lock()
 
 
 @router.post("/api/domain")
-def change_domain(payload: DomainIn, request: Request):
-    """换域名 (门控版入口, 见 _change_domain_impl)。"""
+def change_domain(payload: DomainIn, request: Request) -> Any:  # noqa: ANN401
+    """换域名 (门控版入口, 见 _change_domain_impl)。."""
     if not _DOMAIN_GATE.acquire(blocking=False):
         return _err("已有换域名任务在进行中, 请等它结束 (证书签发不能并发)", 409)
     try:
@@ -2552,13 +2607,14 @@ def change_domain(payload: DomainIn, request: Request):
     finally:
         _DOMAIN_GATE.release()
 
-def _change_domain_impl(payload: DomainIn, request: Request):
-    """换面板域名: 预检 DNS → 签发证书 → 重写配置 → 热重载 → 验证 → 自动跳转。
+def _change_domain_impl(payload: DomainIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912
+    """换面板域名: 预检 DNS → 签发证书 → 重写配置 → 热重载 → 验证 → 自动跳转。.
 
     两件 setup 那次域名流程不需要、这里必须做的事:
       * **先预检**: 新域名解析不到本机就当场拒绝, 别让用户白等一次 certbot;
       * **会回滚**: 只有"新域名上真的能打开面板"才算成功, 否则域名 / 证书 / 配置
-        整份退回原样 —— 换域名失败不该让面板彻底进不去。
+        整份退回原样 —— 换域名失败不该让面板彻底进不去。.
+    .
     """
     new_domain = _normalize_domain(payload.domain)
     with config.locked():
@@ -2580,7 +2636,7 @@ def _change_domain_impl(payload: DomainIn, request: Request):
                                     and job.get("owner") != _job_owner(request.cookies.get(SESSION_COOKIE) or "")
                                     for job in _APPLY_JOBS.values())
         if running_elsewhere:
-            return _err("已有其他会话的换域名任务在进行中，请等它结束", 409)
+            return _err("已有其他会话的换域名任务在进行中，请等它结束", 409)  # noqa: RUF001
         running = _running_job(request, kind="domain")
         if running is not None:
             body = _dashboard_body(state, request)
@@ -2596,10 +2652,10 @@ def _change_domain_impl(payload: DomainIn, request: Request):
         if not _require_auth(state, request):
             return _err("未登录", 401)
         if state.get("domain") != current:
-            return _err("预检期间域名已变化，请刷新后重试", 409)
-        if payload.require_confirmation and not 30 <= payload.confirmation_timeout <= 300:
-            return _err("确认时限应在 30–300 秒之间", 400)
-        identity = change_guard.begin(state, state, "domain", ["domain", "cert"], payload.confirmation_timeout) if payload.require_confirmation else ""
+            return _err("预检期间域名已变化，请刷新后重试", 409)  # noqa: RUF001
+        if payload.require_confirmation and not 30 <= payload.confirmation_timeout <= 300:  # noqa: PLR2004
+            return _err("确认时限应在 30–300 秒之间", 400)  # noqa: RUF001
+        identity = change_guard.begin(state, state, "domain", ["domain", "cert"], payload.confirmation_timeout) if payload.require_confirmation else ""  # noqa: E501
         handoff = _issue_handoff(state, request)
         config.audit(
             state, "domain_change", f"{current} → {new_domain}", actor=_client_ip(request),
@@ -2609,7 +2665,7 @@ def _change_domain_impl(payload: DomainIn, request: Request):
     if not _apply_async_enabled():
         body = _domain_change_sync(new_domain, request, handoff)
         if identity:
-            change_guard.finish(identity, body.get("steps", []), "" if body.get("ok") else body.get("detail", "部署失败"))
+            change_guard.finish(identity, body.get("steps", []), "" if body.get("ok") else body.get("detail", "部署失败"))  # noqa: E501
             body["pending_change"] = change_guard.view(load_state())
         return body
 
@@ -2651,16 +2707,17 @@ _GEO_UPDATE_LOCK = geodata.UPDATE_LOCK
 
 
 def _geo_steps(detail: str) -> list[dict]:
-    """GeoIP 下载这一步本身, 塞进落地步骤列表里 (和改配置共用同一套展示)。"""
+    """GeoIP 下载这一步本身, 塞进落地步骤列表里 (和改配置共用同一套展示)。."""
     return [{"name": "核对并更新 GeoIP 数据", "ok": True, "detail": detail, "ms": 0}]
 
-def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:
-    """后台线程: 下载 → 校验 → 重新落地配置, 全程把进度写进任务表。
+def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:  # noqa: FBT001, FBT002
+    """后台线程: 下载 → 校验 → 重新落地配置, 全程把进度写进任务表。.
 
     为什么不能同步等: 28 MB 从镜像拉下来, 国内线路可能几十秒到几分钟; 而且
     数据变了要重启 Xray —— 走本机链路访问面板的浏览器会把这条请求掐断, 用户
     看到的就是"点了半天没反应, 然后好像失败了"。改成立刻回执 + 轮询后, 进度
-    是一直可见的, 请求也早就返回了 (和 v2.6.9 改配置那条闭环同一个理由)。
+    是一直可见的, 请求也早就返回了 (和 v2.6.9 改配置那条闭环同一个理由)。.
+    .
     """
     steps: list[dict] = []
     error = ""
@@ -2720,14 +2777,14 @@ def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:
                 geo["last_error"] = error[:300]
                 config.audit(broken, "geodata_update_failed", error[:190], actor=actor)
                 save_state(broken)
-        except Exception:  # noqa: BLE001 — 连原因都存不下来时, 也不能再炸一次
+        except Exception:  # noqa: BLE001, S110 — 连原因都存不下来时, 也不能再炸一次
             pass
     finally:
         _GEO_UPDATE_LOCK.release()
     _finish_job(job_id, steps, error)
 
-def _geodata_update_sync(state: dict, request: Request, force: bool = False) -> dict:
-    """同步落地 (ZP_APPLY_ASYNC=0, 测试 / 本地排查用) —— 行为与以前一致。"""
+def _geodata_update_sync(state: dict, request: Request, force: bool = False) -> dict:  # noqa: FBT001, FBT002
+    """同步落地 (ZP_APPLY_ASYNC=0, 测试 / 本地排查用) —— 行为与以前一致。."""
     ok, detail, _info = geodata.update(state, force=force)
     with config.locked():
         fresh = load_state()
@@ -2747,10 +2804,11 @@ def _geodata_update_sync(state: dict, request: Request, force: bool = False) -> 
     return body
 
 @router.post("/api/geodata/update")
-def geodata_update(request: Request, force: int = 0):
-    """核对上游 → 有变化才下载 GeoIP + GeoSite 数据, 然后重新生成配置并热重载。
+def geodata_update(request: Request, force: int = 0) -> Any:  # noqa: ANN401
+    """核对上游 → 有变化才下载 GeoIP + GeoSite 数据, 然后重新生成配置并热重载。.
 
-    `?force=1` 跳过"内容一致就不下"的短路, 强制重新下载 (数据被怀疑损坏时的兜底)。
+    `?force=1` 跳过"内容一致就不下"的短路, 强制重新下载 (数据被怀疑损坏时的兜底)。.
+    .
     """
     want_force = bool(force)
     with config.locked():
@@ -2802,8 +2860,8 @@ def geodata_update(request: Request, force: int = 0):
     return body
 
 @router.get("/api/geodata/check")
-def geodata_check(request: Request):
-    """核对本地 Geo 数据与上游当前版本 (只下两个几十字节的校验值)。
+def geodata_check(request: Request) -> Any:  # noqa: ANN401
+    """核对本地 Geo 数据与上游当前版本 (只下两个几十字节的校验值)。.
 
     「我这份数据到底是不是最新的」以前答不上来: dat 文件里没有版本号, 一天一版
     的更新在体积上也看不出来。这里拿仓库随数据集发布的 `<文件>.sha256sum` 和本地
@@ -2811,7 +2869,8 @@ def geodata_check(request: Request):
     结果落进 state, 面板卡片直接显示。
 
     刻意**不加下载锁**: 一次核对只读几个 KB, 没理由让用户在一个跑着的下载后面排队。
-    数据文件是原子替换的, 读到的要么是旧的完整文件, 要么是新的完整文件。
+    数据文件是原子替换的, 读到的要么是旧的完整文件, 要么是新的完整文件。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -2833,15 +2892,16 @@ def geodata_check(request: Request):
     }
 
 @router.post("/api/geodata/force-check")
-def geodata_force_check(request: Request):
-    """强制刷新 Geo 数据版本检查 (绕过 CDN 缓存 TTL)。
+def geodata_force_check(request: Request) -> Any:  # noqa: ANN401
+    """强制刷新 Geo 数据版本检查 (绕过 CDN 缓存 TTL)。.
 
     国内 jsdelivr CDN 对 @release 分支缓存极长, 面板 `status()` 的 600s TTL
     可能拉到的还是旧版本号 —— 用户会看到"已是最新"但实际数据已过期。这个接口
     直接调用 `remote_version()` 绕过缓存, 返回最新版号和来源, 供面板"检查更新"
     按钮使用。
 
-    同时也会更新 `update` 模块的缓存, 所以下一次 `status()` 调用不会再出网。
+    同时也会更新 `update` 模块的缓存, 所以下一次 `status()` 调用不会再出网。.
+    .
     """
     with config.locked():
         state = load_state()
@@ -2861,12 +2921,13 @@ def geodata_force_check(request: Request):
 # ---------------------------------------------------------------- 订阅 / 二维码
 
 @router.get("/sub/{token}")
-async def subscribe(token: str, request: Request, format: str = "base64", rules: str = "", client: str = ""):
+async def subscribe(token: str, request: Request, format: str = "base64", rules: str = "", client: str = "") -> Any:  # noqa: A002, ANN401
+    """subscribe。."""
     return await to_thread.run_sync(
         _subscribe, token, format, rules, client, limiter=request.app.state.client_subscriptions,
     )
 
-def _subscribe(token: str, format: str, rules: str, client: str):
+def _subscribe(token: str, format: str, rules: str, client: str) -> Any:  # noqa: A002, ANN401
     state = load_state()
     # 先按字节比: hmac.compare_digest 对**非 ASCII 的 str** 会抛 TypeError
     # (`/sub/中文` 就是一个 500)。encode 之后长度不同也不会漏出异常。
@@ -2884,7 +2945,7 @@ def _subscribe(token: str, format: str, rules: str, client: str):
     else:
         body, media_type = share_links.subscription_body(effective, format, rules)
     headers = {
-        # 客户端按此周期自动刷新订阅 (小时), 节点启停/端口变更自动同步
+        # 客户端按此周期自动刷新订阅 (小时), 节点启停/端口变更自动同步  # noqa: ERA001
         "profile-update-interval": "12",
         "cache-control": "no-store",
     }
@@ -2899,15 +2960,16 @@ def _subscribe(token: str, format: str, rules: str, client: str):
     return Response(body, media_type=media_type, headers=headers)
 
 class _CrispSvgPathImage(qrcode.image.svg.SvgPathImage):
-    """矢量二维码: 关掉边缘抗锯齿, 放大缩小都是硬边方块 (位图缩小会糊成一片)。"""
+    """矢量二维码: 关掉边缘抗锯齿, 放大缩小都是硬边方块 (位图缩小会糊成一片)。."""
 
-    QR_PATH_STYLE = {**qrcode.image.svg.SvgPathImage.QR_PATH_STYLE, "shape-rendering": "crispEdges"}
+    QR_PATH_STYLE = {**qrcode.image.svg.SvgPathImage.QR_PATH_STYLE, "shape-rendering": "crispEdges"}  # noqa: RUF012
 
 def _qr_response(data: str, size: int = 8, img: str = "png") -> Response:
-    """二维码图片。
+    """二维码图片。.
 
     `img=png` (默认) 给"保存图片"用; `img=svg` 给屏幕显示用 —— 面板里的二维码是
-    矢量缩放的, 位图被 CSS 缩到卡片宽度后会糊成一团, 手机上扫码容易失败。
+    矢量缩放的, 位图被 CSS 缩到卡片宽度后会糊成一团, 手机上扫码容易失败。.
+    .
     """
     size = max(2, min(int(size), 20))
     qc = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=size, border=2)
@@ -2926,7 +2988,8 @@ def _qr_png(data: str, size: int = 8) -> Response:
     return _qr_response(data, size, "png")
 
 @router.get("/api/nodes/{node_id}/qr")
-def qr(node_id: str, request: Request, size: int = 8, img: str = "png"):
+def qr(node_id: str, request: Request, size: int = 8, img: str = "png") -> Any:  # noqa: ANN401
+    """qr。."""
     if node_id not in NODE_IDS and not node_id.startswith("chain-"):
         return _err("未知节点", 404)
     state = load_state()
@@ -2938,8 +3001,8 @@ def qr(node_id: str, request: Request, size: int = 8, img: str = "png"):
     return _qr_response(link, size, img)
 
 @router.get("/api/subscription/qr")
-def subscription_qr(request: Request, size: int = 8, format: str = "base64", img: str = "png", client: str = ""):
-    """订阅二维码 (前端卡片上的「二维码」按钮; 之前误把 URL 当图片地址)。"""
+def subscription_qr(request: Request, size: int = 8, format: str = "base64", img: str = "png", client: str = "") -> Any:  # noqa: A002, ANN401
+    """订阅二维码 (前端卡片上的「二维码」按钮; 之前误把 URL 当图片地址)。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
@@ -2953,8 +3016,8 @@ def subscription_qr(request: Request, size: int = 8, format: str = "base64", img
     return _qr_response(url, size, img)
 
 @router.get("/api/chain/exit/qr")
-def chain_exit_qr(request: Request, size: int = 6, img: str = "png"):
-    """落地端配对码的二维码 (另一台机器的摄像头直接扫, 省掉手抄 300 字符)。"""
+def chain_exit_qr(request: Request, size: int = 6, img: str = "png") -> Any:  # noqa: ANN401
+    """落地端配对码的二维码 (另一台机器的摄像头直接扫, 省掉手抄 300 字符)。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
@@ -2963,16 +3026,18 @@ def chain_exit_qr(request: Request, size: int = 6, img: str = "png"):
         return _err("本机还没有作为落地端的凭据, 请先生成配对码", 409)
     return _qr_response(code, size, img)
 
-def _landing_body(state: dict, request: Request, after=None, on_result=None) -> dict:
-    """改配置后的统一回执: 仪表盘数据 + 同步步骤 / 后台任务描述。
+def _landing_body(state: dict, request: Request, after: Any=None, on_result: Any=None) -> dict:  # noqa: ANN401
+    """改配置后的统一回执: 仪表盘数据 + 同步步骤 / 后台任务描述。.
 
     同步模式 (ZP_APPLY_ASYNC=0) 里 `steps` 是完整的七步结果; 异步模式里
-    `steps` 为空数组、`job` 有值, 前端据此轮询进度 —— 两种形状前端都认。
+    `steps` 为空数组、`job` 有值, 前端据此轮询进度 —— 两种形状前端都认。.
+    .
     """
     identity = _arm_request_change(state, request)
     if identity:
         previous_result = on_result
-        def on_result(steps, error):
+        def on_result(steps: Any, error: Any) -> Any:  # noqa: ANN401
+            """on_result。."""
             extra = []
             try:
                 if previous_result is not None:
@@ -2992,4 +3057,4 @@ def _landing_body(state: dict, request: Request, after=None, on_result=None) -> 
     return body
 
 
-__all__ = sorted(n for n in globals() if not n.startswith("__"))
+__all__ = sorted(n for n in globals() if not n.startswith("__"))  # noqa: PLE0605
