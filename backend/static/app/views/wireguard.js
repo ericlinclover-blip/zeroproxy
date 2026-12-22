@@ -39,8 +39,6 @@ export function renderWireguard(dash) {
   const box = $("#wg-body");
   if (!box || !dash) return;
   const wg = dash.wireguard || {};
-  const nav = $("#nav-wg");
-  if (nav) nav.textContent = wg.enabled ? `${wg.online_count}/${wg.peer_count}` : "—";
   const count = $("#wg-count");
   if (count) {
     count.textContent = wg.enabled

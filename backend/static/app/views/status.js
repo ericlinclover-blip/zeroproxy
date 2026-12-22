@@ -332,8 +332,6 @@ export function renderSidebar() {
   const nodes = S.dash.nodes || [];
   const on = nodes.filter((n) => n.enabled).length;
   set("#nav-nodes", nodes.length ? `${on}/${nodes.length}` : "—");
-  const entries = ((S.dash.chain || {}).entries) || [];
-  set("#nav-chain", entries.length ? String(entries.length) : "");
   const up = S.updateInfo || {};
   set("#nav-update", up.update_available ? "新" : up.running ? "…" : "");
 
@@ -342,18 +340,6 @@ export function renderSidebar() {
     const r = S.diagRes;
     diag.textContent = !r ? "" : r.ok ? "✓" : `${(r.checks || []).filter((c) => !c.ok).length}`;
     diag.style.color = !r ? "" : r.ok ? "var(--ok)" : "var(--err)";
-  }
-
-  // 操作记录: 有失败就标红并只显示失败数, 否则显示保留的条数
-  const au = S.dash.audit_stats || {};
-  const navAudit = $("#nav-audit");
-  if (navAudit) {
-    const bad = au.failed || 0;
-    navAudit.textContent = bad ? String(bad) : (au.retained ? String(au.retained) : "");
-    navAudit.style.color = bad ? "var(--err)" : "";
-    navAudit.title = bad
-      ? `${bad} 条失败 / 共保留 ${au.retained || 0} 条`
-      : `共保留 ${au.retained || 0} 条操作记录`;
   }
 }
 

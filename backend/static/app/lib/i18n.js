@@ -192,14 +192,49 @@ const reduceMotion = () =>
 let pulseTimer = 0;
 let fadeTimer = 0;
 let swapTimer = 0;
+let activeTargets = [];
 // 换文延迟期间记录待切换的目标语言: 连点时第二次点击基于「即将生效的
 // 语言」翻转, 而不是基于还没换过去的旧语言 (否则连点等于只切一次)。
 let pendingLang = "";
 
 /**
- * v5.2.2: user-initiated switch transition. Pulses the button, dips the
- * workspace to a dim state, swaps the language at the bottom of the dip and
- * fades back up (~290ms total). Reduced-motion users get the swap instantly.
+ * Collect every currently visible content surface (dashboard main, floating nav,
+ * auth views, footer, open dialogs) so language switching transitions cohesively
+ * instead of dipping only #workspace-main while nav/auth snap abruptly.
+ */
+function transitionTargets() {
+  if (typeof document === "undefined") return [];
+  const list = [];
+  const add = (el) => {
+    if (el && !el.classList?.contains("hidden") && !list.includes(el)) list.push(el);
+  };
+  const dash = document.getElementById("view-dash");
+  if (dash && !dash.classList?.contains("hidden")) {
+    add(document.getElementById("workspace-main"));
+    add(document.getElementById("dash-nav"));
+  } else {
+    add(document.getElementById("view-login"));
+    add(document.getElementById("view-setup"));
+  }
+  if (typeof document.querySelector === "function") {
+    add(document.querySelector(".footer"));
+  }
+  if (typeof document.querySelectorAll === "function") {
+    document.querySelectorAll("dialog[open]").forEach(add);
+  }
+  return list;
+}
+
+function clearDipping() {
+  for (const el of activeTargets) el.classList?.remove("zp-dipping");
+  activeTargets = [];
+}
+
+/**
+ * User-initiated switch transition: elastic glass press on the button plus a
+ * cohesive soft-focus breath across all visible surfaces (440ms keyframes).
+ * Text swaps during the calm 32%–46% valley (~155ms) so width/wrap changes and
+ * glass-lens resizes settle invisibly before refocusing.
  */
 function animateSwitch(btn, swap) {
   if (typeof window === "undefined" || typeof document === "undefined") {
@@ -215,25 +250,26 @@ function animateSwitch(btn, swap) {
     void btn.offsetWidth; // restart the keyframes on rapid re-clicks
     btn.classList.add("zp-pulse");
     window.clearTimeout(pulseTimer);
-    pulseTimer = window.setTimeout(() => btn.classList.remove("zp-pulse"), 700);
+    pulseTimer = window.setTimeout(() => btn.classList.remove("zp-pulse"), 520);
   }
-  const main = document.getElementById("workspace-main");
-  if (main) {
-    main.classList.remove("zp-dipping");
-    void main.offsetWidth; // restart the keyframes on rapid re-clicks
-    main.classList.add("zp-dipping");
-    // 关键帧动画自行跑满全程 (420ms): class 在 animationend 时移除,
-    // 900ms 兜底。主线程拥塞让定时器迟到也不会掐断动画 —— 这正是
-    // v5.2.4 从 transition 换成 keyframes 的原因 (线上面板轮询繁忙,
-    // 90ms transition 会被样式重算合并而整体跳过)。
-    main.addEventListener("animationend", () => main.classList.remove("zp-dipping"), { once: true });
+  clearDipping();
+  const targets = transitionTargets();
+  if (targets.length) {
+    activeTargets = targets;
+    for (const el of targets) {
+      el.classList.remove("zp-dipping");
+      void el.offsetWidth; // restart the keyframes on rapid re-clicks
+      el.classList.add("zp-dipping");
+    }
+    const lead = targets[0];
+    lead.addEventListener("animationend", clearDipping, { once: true });
     window.clearTimeout(fadeTimer);
-    fadeTimer = window.setTimeout(() => main.classList.remove("zp-dipping"), 900);
+    fadeTimer = window.setTimeout(clearDipping, 720);
   }
   window.clearTimeout(swapTimer);
-  // 420ms 关键帧的 30% 最暗点 (~126ms) + 一帧余量: 换文发生在
-  // opacity ~0.12 的最暗处, 新语言在亮起中显现。
-  swapTimer = window.setTimeout(swap, 140);
+  // 440ms keyframes hold a calm soft-focus valley from 32% (~141ms) to 46% (~202ms);
+  // swapping at 155ms hides text reflow and nav pill width adjustment completely.
+  swapTimer = window.setTimeout(swap, 155);
 }
 
 const mo =

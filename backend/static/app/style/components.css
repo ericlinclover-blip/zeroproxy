@@ -29,30 +29,45 @@
 }
 .lang-btn:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); transform: translateY(-1px); }
 
-/* ---------- v5.2.2 / v5.2.4: 语言切换过渡 ----------
-   用户点击切换时: 按钮做一次短促的按压脉冲, 工作区内容暗下
-   (文字在最暗点完成替换), 再亮起 —— 整页换文不再像闪断。
-   品牌栏与按钮本身保持清晰, 点击目标不闪。
-   v5.2.4: 暗场从 transition+提前移除 class 改为关键帧动画 —— 线上
-   面板主线程繁忙 (轮询/图表) 时, 90ms transition 会被样式重算合并
-   而整体跳过; 关键帧动画一旦触发就跑满全程, 不受 class 移除时机
-   影响。暗场加深到 12% 并加 3px 位移, 时长 420ms, 明确可感知。
-   prefers-reduced-motion 时 JS 直接跳过动画 (见 lib/i18n.js)。 */
-.lang-btn.zp-pulse { animation: zp-lang-pulse 0.26s var(--ease); }
+/* ---------- 语言切换过渡 (柔焦光学呼吸 + 按钮微弹晕环) ----------
+   点击切换时: 按钮轻压并泛出短暂光环; 所有可见内容舞台 (主工作区 / 悬浮导航 /
+   登录初始化页 / 页脚 / 已打开弹窗) 同步柔焦微隐, 在 32%–46% 的平静谷底窗口完成
+   换文与导航胶囊宽度对齐, 随后清晰聚焦上浮, 彻底消除局部硬闪与字宽跳动。
+   prefers-reduced-motion 时 JS 与 CSS 双重跳过动画。 */
+.lang-btn.zp-pulse { animation: zp-lang-pulse 0.38s var(--spring, var(--ease)); }
 @keyframes zp-lang-pulse {
-  0% { transform: scale(1); }
-  40% { transform: scale(0.78); }
-  100% { transform: scale(1); }
+  0% {
+    transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0) scale(1);
+    box-shadow: var(--shadow-sm);
+  }
+  34% {
+    transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0) scale(0.88);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 28%, transparent), var(--shadow-sm);
+  }
+  70% {
+    transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0) scale(1.04);
+    box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent), var(--shadow-sm);
+  }
+  100% {
+    transform: translate3d(var(--mag-x, 0px), var(--mag-y, 0px), 0) scale(1);
+    box-shadow: var(--shadow-sm);
+  }
 }
-#workspace-main.zp-dipping { animation: zp-lang-dip 0.42s var(--ease); }
+.zp-dipping,
+#workspace-main.zp-dipping {
+  will-change: opacity, filter, transform;
+  animation: zp-lang-dip 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 @keyframes zp-lang-dip {
-  0% { opacity: 1; transform: none; }
-  30% { opacity: 0.12; transform: translateY(3px); }
-  100% { opacity: 1; transform: none; }
+  0% { opacity: 1; filter: blur(0px); transform: translate3d(0, 0, 0) scale(1); }
+  32% { opacity: 0.24; filter: blur(4px); transform: translate3d(0, 2.5px, 0) scale(0.996); }
+  46% { opacity: 0.24; filter: blur(4px); transform: translate3d(0, 2.5px, 0) scale(0.996); }
+  100% { opacity: 1; filter: blur(0px); transform: translate3d(0, 0, 0) scale(1); }
 }
 @media (prefers-reduced-motion: reduce) {
   .lang-btn.zp-pulse { animation: none; }
-  #workspace-main.zp-dipping { animation: none; }
+  .zp-dipping,
+  #workspace-main.zp-dipping { animation: none; filter: none; will-change: auto; }
 }
 
 /* ---------- 卡片 ---------- */

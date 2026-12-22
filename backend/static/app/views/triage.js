@@ -45,7 +45,8 @@ function buildTriageItems() {
     });
   }
 
-  if (d.totp_enabled === false) {
+  const totpEnabled = d.security?.totp?.enabled ?? d.totp_enabled;
+  if (totpEnabled === false) {
     items.push({
       level: "warn",
       title: "尚未开启两步验证 (2FA)",
@@ -65,7 +66,8 @@ function buildTriageItems() {
     });
   }
 
-  if (S.updateInfo && S.updateInfo.has_update && S.updateInfo.latest) {
+  const hasUpdate = S.updateInfo?.update_available ?? S.updateInfo?.has_update;
+  if (hasUpdate && S.updateInfo.latest) {
     items.push({
       level: "warn",
       title: `发现新版本 v${S.updateInfo.latest}`,

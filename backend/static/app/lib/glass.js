@@ -63,6 +63,7 @@ function mountLens(containerSelector, itemSelector) {
     container.querySelectorAll(itemSelector).forEach((el) => ro.observe(el));
   }
   window.addEventListener("resize", () => requestAnimationFrame(() => sync(false)), { passive: true });
+  window.addEventListener("zp:lang", () => requestAnimationFrame(() => sync(false)));
   document.addEventListener("zp:workspace-changed", () => requestAnimationFrame(() => sync(true)));
 
   requestAnimationFrame(() => sync(false));
@@ -76,7 +77,7 @@ function initSpecularAndTilt() {
   let activeMagnet = null;
 
   const SURFACE_SEL = ".kpi .k, .preset-card, .triage-row";
-  const MAGNET_SEL = ".theme-btn, .field-search, .btn.primary";
+  const MAGNET_SEL = ".theme-btn, .lang-btn, .field-search, .btn.primary";
 
   const clearSurface = (el) => {
     if (!el) return;

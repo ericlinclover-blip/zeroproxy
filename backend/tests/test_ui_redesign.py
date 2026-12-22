@@ -67,6 +67,9 @@ def test_floating_glass_dock_gliding_lens_and_bento_symmetry() -> Any:  # noqa: 
     assert "sweepPage" in theme_js  # noqa: S101
     assert "sweepFrom" in theme_js  # noqa: S101
     assert "warmSweep" in theme_js  # noqa: S101
+    assert "WAVE_TUNE" in theme_js  # noqa: S101
+    assert "PALETTE_TO_DARK" in theme_js  # noqa: S101
+    assert "PALETTE_TO_LIGHT" in theme_js  # noqa: S101
     assert "#version 300 es" in wave_renderer_js  # noqa: S101
     assert "this.canvas = canvas" in wave_renderer_js  # noqa: S101
     assert "document.createElement('style')" not in sweep_js  # noqa: S101
@@ -122,7 +125,8 @@ def test_smart_triage_module_and_html_mount() -> Any:  # noqa: ANN401
     assert 'import { renderTriage } from "./triage.js";' in dash_js  # noqa: S101
     assert "renderTriage();" in dash_js  # noqa: S101
     assert '"#smart-triage"' in workspace_js  # noqa: S101
-    assert "totp_enabled === false" in triage_js  # noqa: S101
+    assert "security?.totp?.enabled" in triage_js  # noqa: S101
+    assert "update_available" in triage_js  # noqa: S101
     assert "leastPing" in triage_js  # noqa: S101
 
 
