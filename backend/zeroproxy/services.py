@@ -81,7 +81,15 @@ def bin_path(name: str) -> str | None:
 
 
 def is_prod() -> bool:
-    """是否在具备 systemd 的 Linux 生产环境。."""
+    """是否在具备 systemd 的 Linux 生产环境。.
+
+    ZP_FORCE_DEV=1 时恒为 False: CI 的 Linux runner 同样有 systemd, 不强制的话
+    测试会去写 /etc/nginx 并调 systemctl (非 root 必然失败); 强制后走非生产路径
+    (nginx 配置落 $ZP_HOME), 与 macOS 开发机的既有一致行为对齐。.
+    .
+    """
+    if os.environ.get("ZP_FORCE_DEV") == "1":
+        return False
     return sys.platform.startswith("linux") and shutil.which("systemctl") is not None
 
 
