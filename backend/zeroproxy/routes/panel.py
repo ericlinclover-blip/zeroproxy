@@ -331,9 +331,19 @@ def _port_for(state: dict, node_id: str) -> int:
     except (TypeError, ValueError):
         return 0
 
+def _served_state(state: dict) -> dict | None:
+    """Configuration that is actually running, or None if that cannot be confirmed."""
+    try:
+        return apply.subscription_state(state)
+    except apply.SubscriptionUnavailableError:
+        return None
+
+
 def _node_view(state: dict, traffic: dict | None, states: dict | None = None) -> list[dict]:
-    nodes = state.get("nodes", {})
-    links = share_links.share_links(state)
+    served = _served_state(state)
+    view = served if served is not None else state
+    nodes = view.get("nodes", {})
+    links = share_links.share_links(view) if served is not None else {}
     if states is None:
         states = {name: services.service_state(name) for name in ("xray", "hysteria2", "nginx")}
     by_node = (traffic or {}).get("by_node", {})
@@ -342,14 +352,14 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
         nid = meta["id"]
         enabled = bool(nodes.get(nid, True))
         note = None
-        if nid == "trojan" and enabled and not xray_config.cert_usable(state):
+        if nid == "trojan" and enabled and not xray_config.cert_usable(view):
             note = "待证书: 证书未就绪, 入站未生效"
         out.append(
             {
                 **meta,
                 "enabled": enabled,
-                "host": state["domain"],
-                "port": _port_for(state, nid),
+                "host": view["domain"],
+                "port": _port_for(view, nid),
                 "editable_port": nid != "vless-ws",
                 "service_state": states.get(meta["service"], "unknown"),
                 "share_link": links.get(nid) if enabled else None,
@@ -359,7 +369,7 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
             },
         )
     # 链式中转节点 (客户端连本机, 出网走落地端) —— 对面板就是"多了一张普通节点卡"
-    for entry in (state.get("chain") or {}).get("entries") or []:
+    for entry in (view.get("chain") or {}).get("entries") or []:
         nid = f"chain-{entry['id']}"
         enabled = bool(entry.get("enabled", True))
         probe = entry.get("last_probe") or {}
@@ -373,7 +383,7 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
                 "security": f"经落地 {entry.get('host')}:{entry.get('port')}",
                 "service": "xray",
                 "desc": (
-                    f"客户端连本机 {state['domain']}:{entry.get('local_port')}, "
+                    f"客户端连本机 {view['domain']}:{entry.get('local_port')}, "
                     f"出口 IP 是落地服务器 {entry.get('host')}"
                     + (" · 已设为默认出口 (本机四类 Xray 节点改走它)" if entry.get("default_out") else "")
                 ),
@@ -382,7 +392,7 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
                 "default_out": bool(entry.get("default_out")),
                 "last_probe": probe,
                 "enabled": enabled,
-                "host": state["domain"],
+                "host": view["domain"],
                 "port": int(entry.get("local_port") or 0),
                 "editable_port": False,
                 "service_state": states.get("xray", "unknown"),
@@ -1366,7 +1376,10 @@ def routing_preview(request: Request, payload: RoutingPreviewIn) -> Any:  # noqa
         return _err("未知的客户端配置或分流模板", 400)
     if not 1 <= len(targets) <= 12 or any(len(target) > 253 for target in targets):  # noqa: PLR2004
         return _err("一次最多检查 12 个目标，每个最多 253 个字符", 400)  # noqa: RUF001
-    effective = apply.subscription_state(state)
+    try:
+        effective = apply.subscription_state(state)
+    except apply.SubscriptionUnavailableError as exc:
+        return _err(str(exc), 503)
     baseline = share_links.template_of(effective)
     candidate = tpl or baseline
     base = share_links.panel_base_url(request, effective) if scope.startswith("router") else ""
@@ -1432,16 +1445,21 @@ def renew(request: Request) -> Any:  # noqa: ANN401
         before = (state.get("cert") or {}).get("cert_file", "")
     # certbot 最长 300s: 锁内跑会把登录/心跳/订阅全堵住 (与诊断同理, 见 diagnose)。
     ok, detail = services.renew_cert(state)
+    renewed_cert = copy.deepcopy(state.get("cert") or {})
     with config.locked():
-        config.audit(state, "renew_cert", detail, actor=_client_ip(request))
+        # certbot 在锁外跑。结束时必须基于最新状态写回，只合并这次续期改过的证书字段。  # noqa: RUF003
+        fresh = load_state()
+        if (fresh.get("cert") or {}).get("cert_file", "") == before:
+            fresh["cert"] = renewed_cert
+        config.audit(fresh, "renew_cert", detail, actor=_client_ip(request))
         steps: list[dict] = []
         job: dict | None = None
-        if ok and (state.get("cert") or {}).get("cert_file", "") != before:
+        if ok and (fresh.get("cert") or {}).get("cert_file", "") != before:
             # 首次拿到 Let's Encrypt 证书: nginx / xray 里写的还是自签证书路径,
             # 必须重新生成配置并热重载, 否则浏览器 / 客户端仍看到自签证书。
-            steps, job = _reapply_job(state, request)
+            steps, job = _reapply_job(fresh, request)
         else:
-            save_state(state)
+            save_state(fresh)
     body = {"ok": ok, "detail": detail, "steps": steps}
     if job is not None:
         body["job"] = job
@@ -2939,7 +2957,10 @@ def _subscribe(token: str, format: str, rules: str, client: str) -> Any:  # noqa
     # rules 参数可对单个客户端覆盖分流模板 (?rules=smart|global|direct)
     if client not in ("", "android") or (client == "android" and not share_links.is_singbox_format(format)):
         return _err("不支持的客户端配置组合", 400)
-    effective = apply.subscription_state(state)
+    try:
+        effective = apply.subscription_state(state)
+    except apply.SubscriptionUnavailableError as exc:
+        return _err(str(exc), 503)
     if client == "android":
         body, media_type = share_links.singbox_android_profile(effective, rules), "application/json; charset=utf-8"
     else:
@@ -2995,7 +3016,10 @@ def qr(node_id: str, request: Request, size: int = 8, img: str = "png") -> Any: 
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
-    link = share_links.share_links(state).get(node_id, "")
+    served = _served_state(state)
+    if served is None:
+        return _err("回滚未完成，当前没有可确认的运行配置", 503)  # noqa: RUF001
+    link = share_links.share_links(served).get(node_id, "")
     if not link:
         return _err("节点不可用", 409)
     return _qr_response(link, size, img)

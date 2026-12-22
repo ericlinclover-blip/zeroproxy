@@ -290,6 +290,33 @@ def test_restart_failure_restores_previous_files_but_keeps_failed_desired(client
     assert after["ports"]["reality"] == 12347  # noqa: PLR2004, S101
     assert after["runtime"]["rollback_state"] == "restored"  # noqa: S101
     assert apply.subscription_state(after)["ports"]["reality"] == initial["ports"]["reality"]  # noqa: S101
+    token = after["subscription_token"]
+    dash = client.get("/api/dashboard").json()
+    reality = next(node for node in dash["nodes"] if node["id"] == "vless-reality")
+    assert reality["port"] == initial["ports"]["reality"]  # noqa: S101
+    assert f":{initial['ports']['reality']}" in (reality.get("share_link") or "")  # noqa: S101
+    sub = client.get(f"/sub/{token}?format=clash")
+    assert sub.status_code == 200  # noqa: PLR2004, S101
+    assert "12347" not in sub.text  # noqa: S101
+
+
+def test_failed_rollback_does_not_publish_unconfirmed_desired_subscription(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+    """回滚失败时，订阅不能改发尚未确认在跑的期望端口。."""
+    state = config.load_state()
+    good_port = state["ports"]["reality"]
+    token = state["subscription_token"]
+    state["ports"]["reality"] = 12345
+    state["runtime"] = {"status": "failed", "rollback_state": "failed"}
+    config.save_state(state)
+    served = apply.subscription_state(config.load_state())
+    assert served["ports"]["reality"] == good_port  # noqa: S101
+    sub = client.get(f"/sub/{token}?format=clash")
+    assert sub.status_code == 200  # noqa: PLR2004, S101
+    assert "12345" not in sub.text  # noqa: S101
+    dash = client.get("/api/dashboard").json()
+    reality = next(node for node in dash["nodes"] if node["id"] == "vless-reality")
+    assert reality["port"] == good_port  # noqa: S101
+    assert "12345" not in (reality.get("share_link") or "")  # noqa: S101
 
 
 def test_device_credentials_api_waits_for_successful_application_and_retries(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001

@@ -350,8 +350,12 @@ def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "
         # (P3-16)。这里走 share_links 的白名单 (template_of), 未知值回退面板默认。
         template = share_links.template_of(state, (device.get("template") or tpl or "").strip().lower())
         try:
+            served = apply.subscription_state(state)
+        except apply.SubscriptionUnavailableError as exc:
+            return _err(str(exc), 503)
+        try:
             body, skipped = dae_config.render(
-                device_credentials.subscription_state(apply.subscription_state(state), device),
+                device_credentials.subscription_state(served, device),
                 share_links.panel_base_url(request, state),
                 lan_interface=ifaces or "br-lan",
                 template=template,
@@ -861,7 +865,7 @@ async def client_subscription(  # noqa: PLR0913, PLR0917
         limiter=request.app.state.router_subscriptions,
     )
 
-def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expected_rev: str) -> Any:  # noqa: ANN401
+def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expected_rev: str) -> Any:  # noqa: ANN401, PLR0911
     if not state["configured"]:
         return _err("面板尚未初始化", 409)
     device = devices.find(state, device_id) or {}
@@ -869,7 +873,10 @@ def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expe
         return _err("设备凭据无效", 403)
     if expected_rev and expected_rev != devices.config_rev(state):
         return _err("配置版本已变化，请等待下一轮同步", 409)  # noqa: RUF001
-    effective = apply.subscription_state(state)
+    try:
+        effective = apply.subscription_state(state)
+    except apply.SubscriptionUnavailableError as exc:
+        return _err(str(exc), 503)
     served_revision = devices.config_rev(effective)
     if expected_rev and expected_rev != served_revision:
         return _err("服务器仍在使用上次成功配置，请等待修复完成", 503)  # noqa: RUF001

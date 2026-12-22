@@ -4119,6 +4119,34 @@ def test_renew_runs_certbot_outside_the_config_lock(client: Any, configured: Any
     assert held == [False]  # noqa: S101
 
 
+def test_renew_keeps_changes_made_while_certbot_runs(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """续期在锁外执行期间改掉的节点开关，不能被续期前的旧状态盖回去。."""
+    from zeroproxy import services  # noqa: PLC0415
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_renew(state: Any) -> Any:  # noqa: ANN401, ARG001
+        """slow_renew。."""
+        started.set()
+        release.wait(5)
+        return True, "证书已续期"
+
+    monkeypatch.setattr(services, "renew_cert", slow_renew)
+    client.post("/api/login", json={"username": USERNAME, "password": PASSWORD})
+    before = config.load_state()["nodes"].get("trojan")
+    worker = threading.Thread(target=lambda: client.post("/api/renew"))
+    worker.start()
+    assert started.wait(3)  # noqa: S101
+    toggled = client.post("/api/nodes/trojan/toggle")
+    assert toggled.status_code == 200  # noqa: PLR2004, S101
+    during = config.load_state()["nodes"].get("trojan")
+    assert during != before  # noqa: S101
+    release.set()
+    worker.join(5)
+    assert config.load_state()["nodes"].get("trojan") == during  # noqa: S101
+
+
 def test_renew_letsencrypt_refreshes_not_after_and_forces_renewal(configured: Any, home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
     """LE 续期后 state.not_after 必须回读磁盘, 且 certbot 必须 --force-renewal。."""
     import time  # noqa: PLC0415
