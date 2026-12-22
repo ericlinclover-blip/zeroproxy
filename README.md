@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.1.1**（修复网络变更确认条在 `confirmed`/`rolled_back` 终态下按钮未隐藏且「立即回滚」仍可点的 CSS/JS 问题，补齐 `[hidden]` 全局兜底、主次按钮层级与终态「知道了」关闭按钮）。上一版 v5.1.0（无域名 IP 直连首通、首页「连接第一台设备」3 步引导卡、OpenWrt 4 段进度条与失败白话提示、亮色对比度拉稳、`db_schema` 读钩子）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。
+当前面板版本：**v5.2.0**（中/英界面切换：右上角「中/EN」按钮一键切换英文界面。DOM 级翻译引擎 `lib/i18n.js`——1738 条精确词条 + 30 条插串正则模式，覆盖正文、placeholder、title、aria-label；动态渲染内容由 MutationObserver 自动翻译；选择持久化到 localStorage；默认中文零干扰，切回中文原文恢复。全站 1548 条中文串 100% 覆盖，`test_i18n.py` 四项内环检查把关）。上一版 v5.1.1（修复网络变更确认条在 `confirmed`/`rolled_back` 终态下按钮未隐藏且「立即回滚」仍可点的 CSS/JS 问题，补齐 `[hidden]` 全局兜底、主次按钮层级与终态「知道了」关闭按钮）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

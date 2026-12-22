@@ -1,0 +1,201 @@
+"""中/英切换 (i18n) 的确定性内环检查.
+
+覆盖四层:
+1. 接线: i18n 模块、词典、切换按钮、main.js 副作用导入、命令面板入口都在。
+2. 数据: DICT / PATTERNS 可解析、正则可编译、关键词条抽查。
+3. 覆盖率: index.html 里每一个中文文本节点与中文属性值都必须能被
+   DICT 或 PATTERNS 解析 —— 词典漂移会在这里直接红, 而不是在浏览器里红。
+4. 行为: 用 node 跑真实模块 —— 默认中文零干预、英文模式精确翻译、
+   插串模式翻译、切回中文恢复原文。
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+
+BACKEND = Path(__file__).resolve().parents[1]
+STATIC = BACKEND / "static"
+APP = STATIC / "app"
+INDEX = STATIC / "index.html"
+
+CJK = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+ATTRS = ("placeholder", "title", "aria-label", "alt")
+
+MIN_DICT_ENTRIES = 1500
+MIN_PATTERN_ENTRIES = 100
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _load_dict_parts() -> tuple[dict, list]:
+    """Parse the generated i18n-dict.js (both literals are JSON-compatible)."""
+    src = (APP / "lib" / "i18n-dict.js").read_text(encoding="utf-8")
+    # DICT blob already starts with "{" (Object.freeze({ ...) and ends before "\n});"
+    dict_blob = src.split("export const DICT = Object.freeze(", 1)[1].split("\n});", 1)[0]
+    pat_blob = src.split("export const PATTERNS = Object.freeze([", 1)[1].split("\n]);", 1)[0]
+    return (
+        json.loads(dict_blob.strip().rstrip(",") + "}"),
+        json.loads("[" + pat_blob.strip().rstrip(",") + "]"),
+    )
+
+
+class _CoverageParser(HTMLParser):
+    """Collect user-visible CJK text nodes and attribute values from index.html."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.texts: set[str] = set()
+        self.attrs: set[str] = set()
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:  # noqa: ANN401
+        if tag in ("script", "style", "code", "pre"):
+            self._skip += 1
+        for key, value in attrs:
+            if value and CJK.search(value) and key in ATTRS:
+                self.attrs.add(_norm(value))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style", "code", "pre") and self._skip:
+            self._skip -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip == 0 and CJK.search(data):
+            self.texts.add(_norm(data))
+
+
+def test_i18n_wiring_is_complete() -> None:  # noqa: D103
+    assert (APP / "lib" / "i18n.js").is_file()  # noqa: S101
+    assert (APP / "lib" / "i18n-dict.js").is_file()  # noqa: S101
+    html = INDEX.read_text(encoding="utf-8")
+    assert 'id="langBtn"' in html  # noqa: S101
+    assert 'class="lang-btn"' in html  # noqa: S101
+    main_js = (APP / "main.js").read_text(encoding="utf-8")
+    assert 'import "./lib/i18n.js";' in main_js  # noqa: S101
+    ws = (APP / "views" / "workspace.js").read_text(encoding="utf-8")
+    assert 'id: "lang"' in ws  # noqa: S101
+    engine = (APP / "lib" / "i18n.js").read_text(encoding="utf-8")
+    assert '"zp-lang"' in engine  # noqa: S101  # 选择必须持久化
+    assert "export function setLang" in engine  # noqa: S101
+    assert "export function t" in engine  # noqa: S101
+    css = (APP / "style" / "components.css").read_text(encoding="utf-8")
+    assert ".lang-btn" in css  # noqa: S101
+
+
+def test_i18n_dict_and_patterns_are_sane() -> None:  # noqa: D103
+    dct, pats = _load_dict_parts()
+    assert len(dct) >= MIN_DICT_ENTRIES  # noqa: S101
+    assert len(pats) >= MIN_PATTERN_ENTRIES  # noqa: S101
+    for entry in pats:
+        assert entry["src"]  # noqa: S101
+        assert entry["en"]  # noqa: S101
+        re.compile(entry["src"])  # 正则在 Python 侧可编译 (与 JS 侧同源转义)
+    samples = {
+        "保存并应用": "Save & apply",
+        "一键诊断": "Run diagnostics",
+        "节点": "Node",
+        "设备": "Devices",
+        "分流": "Routing",
+        "订阅": "Subscription",
+        "已保留网络变更。": "Network changes kept.",
+        "连接并测试": "Connect & test",
+        "生成配对码": "Generate pairing code",
+        "入口": "Entry",
+        "落地": "Exit",
+        "保留变更": "Keep changes",
+        "保存规则": "Save rules",
+        "退出所有设备": "Sign out all devices",
+        "系统与维护": "System & maintenance",
+    }
+    for zh, en in samples.items():
+        assert dct.get(zh) == en, f"词条缺失或翻译漂移: {zh!r} -> {dct.get(zh)!r}"  # noqa: S101
+
+
+def test_index_html_fully_covered_by_dictionary() -> None:  # noqa: D103
+    dct, pats = _load_dict_parts()
+    compiled = [re.compile(p["src"]) for p in pats]
+    parser = _CoverageParser()
+    parser.feed(INDEX.read_text(encoding="utf-8"))
+    missing = []
+    for value in sorted(parser.texts | parser.attrs):
+        if value in dct:
+            continue
+        if any(rx.match(value) for rx in compiled):
+            continue
+        missing.append(value)
+    assert not missing, f"index.html 有 {len(missing)} 条中文未被词典覆盖: {missing[:10]}"  # noqa: S101
+
+
+def _node_bin() -> str | None:
+    return shutil.which("node")
+
+
+def test_i18n_runtime_behavior_under_node(tmp_path: Any) -> None:  # noqa: ANN401
+    """真实模块行为: 默认中文零干预 / 英文翻译 / 插串模式 / 切回恢复."""
+    node_bin = _node_bin()
+    if not node_bin:
+        return  # 本机没有 node 时只跑静态断言, 与 test_frontend_behavior 同策略
+    script = tmp_path / "i18n_behavior.mjs"
+    script.write_text(
+        """
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+globalThis.window = { addEventListener() {}, dispatchEvent: () => true };
+globalThis.CustomEvent = class CustomEvent {
+  constructor(type, options) { this.type = type; this.detail = options && options.detail; }
+};
+globalThis.localStorage = { getItem: () => null, setItem: () => {} };
+globalThis.MutationObserver = class { observe() {} };
+globalThis.NodeFilter = { SHOW_TEXT: 4, SHOW_ELEMENT: 1, FILTER_REJECT: 2, FILTER_ACCEPT: 1 };
+const emptyWalker = { nextNode: () => null };
+globalThis.document = {
+  readyState: 'complete',
+  documentElement: { lang: '' },
+  getElementById: () => null,
+  createTreeWalker: () => emptyWalker,
+  querySelector: () => null,
+};
+
+const i18n = await import(pathToFileURL(process.argv[2]).href);
+
+// 默认中文: t() 必须是恒等映射 (零干预 = 现有行为与测试完全不变)
+assert.equal(i18n.currentLang(), 'zh');
+assert.equal(i18n.t('保存并应用'), '保存并应用');
+assert.equal(i18n.t('已停用 3 个'), '已停用 3 个');
+
+// 英文: 精确词条
+i18n.setLang('en', false);
+assert.equal(i18n.currentLang(), 'en');
+assert.equal(i18n.t('保存并应用'), 'Save & apply');
+assert.equal(i18n.t('节点'), 'Node');
+
+// 英文: 插串动态串走 PATTERNS, 捕获组保留并递归翻译
+const rolled = i18n.t('已停用 3 个');
+assert.match(rolled, /3/);
+assert.match(rolled, /disabled/);
+assert.equal(i18n.t('ZeroProxy · 网络'), 'ZeroProxy · Network');
+
+// 切回中文: 恢复恒等
+i18n.setLang('zh', false);
+assert.equal(i18n.t('保存并应用'), '保存并应用');
+assert.equal(i18n.t('已停用 3 个'), '已停用 3 个');
+
+console.log('i18n behavior OK');
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(  # noqa: S603
+        [node_bin, str(script), str(APP / "lib" / "i18n.js")],
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")[:800]  # noqa: S101
+    assert "i18n behavior OK" in proc.stdout.decode("utf-8", "replace")  # noqa: S101

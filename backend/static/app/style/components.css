@@ -20,6 +20,14 @@
   box-shadow: var(--shadow-sm); transition: transform 0.25s var(--ease), color 0.2s, border-color 0.2s;
 }
 .theme-btn:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); transform: rotate(-12deg); }
+.brand-actions { display: flex; align-items: center; gap: 8px; }
+.lang-btn {
+  border: 1px solid var(--border); background: var(--card); color: var(--text);
+  height: 34px; min-width: 34px; padding: 0 9px; border-radius: 999px; cursor: pointer;
+  font-family: inherit; font-size: 12.5px; font-weight: 800; letter-spacing: 0.02em;
+  box-shadow: var(--shadow-sm); transition: color 0.2s, border-color 0.2s, transform 0.25s var(--ease);
+}
+.lang-btn:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); transform: translateY(-1px); }
 
 /* ---------- 卡片 ---------- */
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 16px 18px; }

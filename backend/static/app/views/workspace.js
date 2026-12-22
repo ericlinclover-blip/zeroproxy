@@ -94,6 +94,7 @@ const QUICK_COMMANDS = [
     },
   },
   { id: "theme", name: "切换深色 / 浅色外观", hint: "即时切换主题", keywords: "深色 浅色 主题 theme dark light mode", run: () => $("#themeBtn")?.click() },
+  { id: "lang", name: "切换中 / 英文界面", hint: "即时切换面板语言", keywords: "语言 language 英文 中文 english chinese 切换", run: () => $("#langBtn")?.click() },
   { id: "apply", name: "重新应用服务器配置", hint: "生成并热重载内核", keywords: "应用 apply reload config 重载", run: () => $("#btn-apply")?.click() },
   { id: "update", name: "检查程序更新", hint: "检查最新 Release", keywords: "更新 update version upgrade 升级", run: () => $("#btn-update")?.click() },
   {
