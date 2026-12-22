@@ -4119,9 +4119,16 @@ def test_renew_runs_certbot_outside_the_config_lock(client: Any, configured: Any
     assert held == [False]  # noqa: S101
 
 
-def test_renew_keeps_changes_made_while_certbot_runs(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+def test_renew_keeps_changes_made_while_certbot_runs(client: Any, monkeypatch: Any) -> Any:  # noqa: ANN401
     """续期在锁外执行期间改掉的节点开关，不能被续期前的旧状态盖回去。."""
     from zeroproxy import services  # noqa: PLC0415
+
+    # CI has no root, so /api/setup cannot write nginx. Renew only needs a logged-in panel.
+    state = config.load_state()
+    state["configured"] = True
+    state["domain"] = DOMAIN
+    state["admin"] = {"username": USERNAME, "password_hash": crypto.hash_password(PASSWORD)}
+    config.save_state(state)
 
     started = threading.Event()
     release = threading.Event()

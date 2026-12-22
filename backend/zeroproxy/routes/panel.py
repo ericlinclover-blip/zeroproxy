@@ -332,7 +332,7 @@ def _port_for(state: dict, node_id: str) -> int:
         return 0
 
 def _served_state(state: dict) -> dict | None:
-    """Configuration that is actually running, or None if that cannot be confirmed."""
+    """Return the running configuration, or None if that cannot be confirmed."""
     try:
         return apply.subscription_state(state)
     except apply.SubscriptionUnavailableError:

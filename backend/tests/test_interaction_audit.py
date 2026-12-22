@@ -8,8 +8,27 @@ from pathlib import Path
 import pytest
 from starlette.requests import Request
 
-from zeroproxy import apply, config, devices, routes, services
+from zeroproxy import apply, config, crypto, devices, routes, services
 from typing import Any
+
+
+def _seed_configured_panel() -> dict:
+    """Write a logged-in panel state without the nginx setup step CI cannot run."""
+    state = config.load_state()
+    state["configured"] = True
+    state["domain"] = "proxy.example.com"
+    state["uuid"] = state["uuid"] or crypto.new_vless_uuid()
+    if not state["reality"]["private_key"]:
+        private_key, public_key, short_id = crypto.new_reality_keys()
+        state["reality"]["private_key"] = private_key
+        state["reality"]["public_key"] = public_key
+        state["reality"]["short_id"] = short_id
+    state["subscription_token"] = state["subscription_token"] or "subscription-token-for-tests"
+    state["trojan_password"] = state["trojan_password"] or "trojan-password"
+    state["hysteria_password"] = state["hysteria_password"] or "hysteria-password"
+    state["admin"] = {"username": "admin", "password_hash": crypto.hash_password("s3cretpass")}
+    config.save_state(state)
+    return config.load_state()
 
 
 def test_domain_failure_and_concurrent_apply_finish_without_lock_inversion(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
@@ -300,14 +319,16 @@ def test_restart_failure_restores_previous_files_but_keeps_failed_desired(client
     assert "12347" not in sub.text  # noqa: S101
 
 
-def test_failed_rollback_does_not_publish_unconfirmed_desired_subscription(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+def test_failed_rollback_does_not_publish_unconfirmed_desired_subscription(client: Any) -> Any:  # noqa: ANN401
     """回滚失败时，订阅不能改发尚未确认在跑的期望端口。."""
-    state = config.load_state()
+    state = _seed_configured_panel()
     good_port = state["ports"]["reality"]
     token = state["subscription_token"]
+    config.atomic_write_json(str(Path(config.paths()["data_dir"]) / "runtime-last-good.json"), state)
     state["ports"]["reality"] = 12345
     state["runtime"] = {"status": "failed", "rollback_state": "failed"}
     config.save_state(state)
+    client.post("/api/login", json={"username": "admin", "password": "s3cretpass"})
     served = apply.subscription_state(config.load_state())
     assert served["ports"]["reality"] == good_port  # noqa: S101
     sub = client.get(f"/sub/{token}?format=clash")

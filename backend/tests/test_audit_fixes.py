@@ -190,11 +190,13 @@ def test_expiry_failure_retries_and_does_not_hold_global_lock(client: Any, confi
     assert len(calls) == 2  # noqa: PLR2004, S101
 
 
-def test_expiry_sync_keeps_peers_added_during_sync(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+def test_expiry_sync_keeps_peers_added_during_sync(home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
     """到期回收的 sync 期间新增的 peer 和字段，不能被回收开始时的旧快照删掉。."""
     from zeroproxy.main import _wireguard_once  # noqa: PLC0415
 
     state = config.load_state()
+    # CI has no root, so /api/setup cannot write nginx. Expiry only needs configured state.
+    state["configured"] = True
     state["wireguard"]["enabled"] = True
     expired = wireguard.add_peer(state, "expired")
     expired["expires_at"] = 1
