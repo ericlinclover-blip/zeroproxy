@@ -69,7 +69,8 @@ def reality_public_from_private(private_key: str) -> str:
     """由私钥推导 X25519 公钥 (base64url 无填充)。密钥不合法时抛 ValueError。"""
     raw = _b64url_decode(private_key)
     if len(raw) != 32:
-        raise ValueError(f"Reality 私钥应为 32 字节, 实际 {len(raw)}")
+        msg = f"Reality 私钥应为 32 字节, 实际 {len(raw)}"
+        raise ValueError(msg)
     return _b64url(X25519PrivateKey.from_private_bytes(raw).public_key().public_bytes_raw())
 
 

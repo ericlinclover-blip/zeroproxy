@@ -29,7 +29,7 @@ line-length = 120
 src = ["backend"]
 
 [tool.ruff.lint]
-select = ["F", "I", "E", "COM812", "PERF401", "SIM105", "SIM108", "UP037", "PLW1510", "SIM115"]
+select = ["F", "I", "E", "COM812", "PERF401", "SIM105", "SIM108", "UP037", "PLW1510", "SIM115", "EM101", "TRY003"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]

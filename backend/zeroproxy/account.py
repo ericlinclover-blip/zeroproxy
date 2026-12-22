@@ -23,13 +23,15 @@ PASSWORD_MAX = 128
 def validate_username(name: str) -> str:
     name = (name or "").strip()
     if not USER_RE.match(name):
-        raise ValueError("用户名需为 2-32 位字母/数字/_-.")
+        msg = "用户名需为 2-32 位字母/数字/_-."
+        raise ValueError(msg)
     return name
 
 
 def validate_password(password: str) -> str:
     if len(password) < PASSWORD_MIN or len(password) > PASSWORD_MAX:
-        raise ValueError(f"密码长度需 {PASSWORD_MIN}-{PASSWORD_MAX} 位")
+        msg = f"密码长度需 {PASSWORD_MIN}-{PASSWORD_MAX} 位"
+        raise ValueError(msg)
     return password
 
 
@@ -61,7 +63,8 @@ def apply_credentials(
     if new_password:
         validate_password(new_password)
         if crypto.verify_password(new_password, admin.get("password_hash") or ""):
-            raise ValueError("新密码不能和当前密码相同")
+            msg = "新密码不能和当前密码相同"
+            raise ValueError(msg)
         admin["password_hash"] = crypto.hash_password(new_password)
         changed.append("密码已更新")
         # 改密码就把别的设备踢下线; `keep_session` 是"当前这台" (面板路径会传)
@@ -71,5 +74,6 @@ def apply_credentials(
                 kicked += 1
 
     if not changed:
-        raise ValueError("没有需要修改的内容")
+        msg = "没有需要修改的内容"
+        raise ValueError(msg)
     return changed, kicked

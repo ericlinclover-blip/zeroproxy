@@ -260,7 +260,9 @@ def test_async_task_start_failure_arms_immediate_recovery(client, configured, mo
     identity=change_guard.begin(state, copy.deepcopy(state), 'settings', ['ports'])
     class CannotStart:
         def __init__(self, **kwargs): pass
-        def start(self): raise RuntimeError('thread unavailable')
+        def start(self):
+            msg = 'thread unavailable'
+            raise RuntimeError(msg)
     monkeypatch.setattr(routes.threading, 'Thread', CannotStart)
     with pytest.raises(RuntimeError):
         routes._reapply_job(state, on_result=lambda steps,error: change_guard.finish(identity,steps,error) or [])

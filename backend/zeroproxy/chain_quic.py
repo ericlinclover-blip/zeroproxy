@@ -678,16 +678,19 @@ def pick_socks_port(state: dict, preferred: int | None = None, reserved: set[int
     if preferred is not None:
         port = int(preferred)
         if not 1 <= port <= 65535:
-            raise ValueError("端口需在 1-65535 之间")
+            msg = "端口需在 1-65535 之间"
+            raise ValueError(msg)
         if port in used or not services.port_available(port, "tcp"):
-            raise ValueError(f"端口 {port} 已被占用, 换一个")
+            msg = f"端口 {port} 已被占用, 换一个"
+            raise ValueError(msg)
         return port
     for port in range(SOCKS_PORT_BASE, 65535):
         if port in used:
             continue
         if services.port_available(port, "tcp"):
             return port
-    raise ValueError("找不到空闲端口")
+    msg = "找不到空闲端口"
+    raise ValueError(msg)
 
 
 def temp_client_config(entry: dict, socks_port: int, state: dict | None = None) -> str:

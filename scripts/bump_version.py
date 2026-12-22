@@ -31,7 +31,8 @@ def main() -> int:
     text = INIT.read_text(encoding="utf-8")
     m = re.search(r'^__version__ = "(\d+)\.(\d+)\.(\d+)"$', text, re.M)
     if not m:
-        raise SystemExit(f"{INIT} 里找不到 __version__")
+        msg = f"{INIT} 里找不到 __version__"
+        raise SystemExit(msg)
     major, minor, patch = (int(g) for g in m.groups())
     if arg == "patch":
         patch += 1
@@ -42,7 +43,8 @@ def main() -> int:
     elif re.fullmatch(r"\d+\.\d+\.\d+", arg):
         major, minor, patch = (int(g) for g in arg.split("."))
     else:
-        raise SystemExit(f"未知参数: {arg} (patch | minor | major | x.y.z)")
+        msg = f"未知参数: {arg} (patch | minor | major | x.y.z)"
+        raise SystemExit(msg)
     new = f"{major}.{minor}.{patch}"
     INIT.write_text(text[: m.start()] + f'__version__ = "{new}"' + text[m.end():], encoding="utf-8")
     subprocess.run(["bash", str(ROOT / "scripts" / "gen_sha256sums.sh")], check=True)

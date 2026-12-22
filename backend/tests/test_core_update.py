@@ -96,7 +96,8 @@ def test_upgrade_replaces_selected_binary_and_restores_old_service_on_failure(ho
         assert expected == {("udp", 30001)}
         restarted.append(target.read_bytes())
         if restarted[-1] == b"new" and fail_new:
-            raise RuntimeError("new binary missing 30001/udp")
+            msg = "new binary missing 30001/udp"
+            raise RuntimeError(msg)
         return "已核对目标进程和 1 个配置监听"
 
     monkeypatch.setattr(core_update, "_restart_and_verify", restart)

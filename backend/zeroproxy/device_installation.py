@@ -27,7 +27,8 @@ def accept(device: dict, payload: dict, now: int | None = None) -> bool:
     if (not re.fullmatch('[0-9a-f]{32}', identity) or stage not in STAGES or status not in STATES
             or type(sequence) is not int or not 1 <= sequence <= 10000
             or (status == 'completed' and stage != 'ready')):
-        raise ValueError('安装进度格式无效')
+        msg = '安装进度格式无效'
+        raise ValueError(msg)
     previous = device.get('installation') or {}
     retired = list(device.get('installation_history') or [])
     if identity != previous.get('id'):

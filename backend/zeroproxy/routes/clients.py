@@ -112,7 +112,8 @@ def _client_error_script(reason: str, hint: str) -> str:
     """
     for text in (reason, hint):
         if any(ch in text for ch in "'`$\n\\"):
-            raise ValueError("说明文案里不能出现引号 / 反引号 / 美元 / 换行")
+            msg = "说明文案里不能出现引号 / 反引号 / 美元 / 换行"
+            raise ValueError(msg)
     return (
         "#!/bin/sh\n"
         "# ZeroProxy: 面板没有给出安装脚本, 这里是一份能读懂的说明 (由面板下发)\n"

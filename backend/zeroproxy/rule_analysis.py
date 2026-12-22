@@ -10,18 +10,21 @@ MAX_DETAILS = 200
 
 def parse_draft(raw: dict, normalize) -> tuple[dict, list]:
     if set(raw) - set(ORDER):
-        raise ValueError("存在未知的规则分组")
+        msg = "存在未知的规则分组"
+        raise ValueError(msg)
     rows = []
     cleaned: dict[str, list] = {key: [] for key in ORDER}
     for group in ORDER:
         values = raw.get(group, [])
         if not isinstance(values, list):
-            raise ValueError(f'{group} 应为规则列表')
+            msg = f'{group} 应为规则列表'
+            raise ValueError(msg)
         for index, source in enumerate(values):
             target = normalize(str(source))
             if not target:
                 if str(source).strip():
-                    raise ValueError(f'{group} 第 {index + 1} 条目标无效')
+                    msg = f'{group} 第 {index + 1} 条目标无效'
+                    raise ValueError(msg)
                 continue
             try:
                 network = ipaddress.ip_network(target, strict=False)
@@ -32,7 +35,8 @@ def parse_draft(raw: dict, normalize) -> tuple[dict, list]:
             if target not in cleaned[group]:
                 cleaned[group].append(target)
             if len(rows) > MAX_RULES:
-                raise ValueError(f'单次分析最多 {MAX_RULES} 条规则，请分批整理')
+                msg = f'单次分析最多 {MAX_RULES} 条规则，请分批整理'
+                raise ValueError(msg)
     return cleaned, rows
 
 

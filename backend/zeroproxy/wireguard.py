@@ -66,7 +66,8 @@ def operation():
     flock 覆盖面板外的 apply 进程；同线程嵌套复用外层描述符。
     """
     if not _OPERATION_LOCK.acquire(blocking=False):
-        raise OperationBusy("WireGuard 配置正在应用，请稍后重试")
+        msg = "WireGuard 配置正在应用，请稍后重试"
+        raise OperationBusy(msg)
     fd = None
     depth = getattr(_OPERATION_DEPTH, "value", 0)
     try:
@@ -78,7 +79,8 @@ def operation():
                 try:
                     config.fcntl.flock(fd, config.fcntl.LOCK_EX | config.fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise OperationBusy("WireGuard 配置正在应用，请稍后重试") from None
+                    msg = "WireGuard 配置正在应用，请稍后重试"
+                    raise OperationBusy(msg) from None
         _OPERATION_DEPTH.value = depth + 1
         yield
     finally:
@@ -98,16 +100,20 @@ def _b64(raw: bytes) -> str:
 
 def _raw_key(value: str, length: int = 32) -> bytes:
     if not isinstance(value, str):
-        raise ValueError("密钥不是字符串")
+        msg = "密钥不是字符串"
+        raise ValueError(msg)
     text = value.strip()
     if not text:
-        raise ValueError("密钥为空")
+        msg = "密钥为空"
+        raise ValueError(msg)
     try:
         raw = base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
     except (ValueError, TypeError) as exc:
-        raise ValueError("密钥不是合法 base64") from exc
+        msg = "密钥不是合法 base64"
+        raise ValueError(msg) from exc
     if len(raw) != length:
-        raise ValueError(f"密钥长度应为 {length} 字节")
+        msg = f"密钥长度应为 {length} 字节"
+        raise ValueError(msg)
     return raw
 
 
@@ -202,7 +208,8 @@ def enabled(state: dict) -> bool:
 def validate_port(value: int) -> int:
     port = int(value)
     if not 1 <= port <= 65535:
-        raise ValueError("端口必须在 1-65535 之间")
+        msg = "端口必须在 1-65535 之间"
+        raise ValueError(msg)
     return port
 
 
@@ -210,11 +217,14 @@ def validate_subnet(value: str) -> ipaddress.IPv4Network:
     try:
         net = ipaddress.ip_network(str(value).strip(), strict=False)
     except ValueError as exc:
-        raise ValueError("网段格式无效 (示例: 10.66.66.0/24)") from exc
+        msg = "网段格式无效 (示例: 10.66.66.0/24)"
+        raise ValueError(msg) from exc
     if net.version != 4:
-        raise ValueError("WireGuard 隧道网段目前只支持 IPv4")
+        msg = "WireGuard 隧道网段目前只支持 IPv4"
+        raise ValueError(msg)
     if not 16 <= net.prefixlen <= 29:
-        raise ValueError("网段前缀需在 /16 - /29 之间")
+        msg = "网段前缀需在 /16 - /29 之间"
+        raise ValueError(msg)
     return net
 
 
@@ -222,32 +232,38 @@ def validate_ipv6_subnet(value: str) -> ipaddress.IPv6Network:
     try:
         net = ipaddress.ip_network(str(value).strip(), strict=False)
     except ValueError as exc:
-        raise ValueError("IPv6 网段格式无效 (示例: fd66:66:66::/64)") from exc
+        msg = "IPv6 网段格式无效 (示例: fd66:66:66::/64)"
+        raise ValueError(msg) from exc
     if net.version != 6:
-        raise ValueError("这里需要 IPv6 网段")
+        msg = "这里需要 IPv6 网段"
+        raise ValueError(msg)
     if not 64 <= net.prefixlen <= 120:
-        raise ValueError("IPv6 网段前缀需在 /64 - /120 之间")
+        msg = "IPv6 网段前缀需在 /64 - /120 之间"
+        raise ValueError(msg)
     return net
 
 
 def validate_mtu(value: int) -> int:
     mtu = int(value)
     if not 1280 <= mtu <= 1500:
-        raise ValueError("MTU 需在 1280-1500 之间 (WireGuard 默认 1420)")
+        msg = "MTU 需在 1280-1500 之间 (WireGuard 默认 1420)"
+        raise ValueError(msg)
     return mtu
 
 
 def validate_keepalive(value: int) -> int:
     keepalive = int(value)
     if not 0 <= keepalive <= 65535:
-        raise ValueError("Keepalive 需在 0-65535 秒之间")
+        msg = "Keepalive 需在 0-65535 秒之间"
+        raise ValueError(msg)
     return keepalive
 
 
 def validate_mode(value: str) -> str:
     mode = str(value or "auto").strip().lower()
     if mode not in ("auto", "kernel", "userspace"):
-        raise ValueError("运行方式只能是 auto / kernel / userspace")
+        msg = "运行方式只能是 auto / kernel / userspace"
+        raise ValueError(msg)
     return mode
 
 
@@ -255,9 +271,11 @@ def validate_awg_int(value: Any, name: str, min_val: int, max_val: int) -> int:
     try:
         val = int(value)
     except (TypeError, ValueError):
-        raise ValueError(f"{name} 必须是整数") from None
+        msg = f"{name} 必须是整数"
+        raise ValueError(msg) from None
     if not (min_val <= val <= max_val):
-        raise ValueError(f"{name} 取值必须在 {min_val} ~ {max_val} 之间")
+        msg = f"{name} 取值必须在 {min_val} ~ {max_val} 之间"
+        raise ValueError(msg)
     return val
 
 
@@ -315,7 +333,8 @@ def normalize_dns(value: str) -> str:
         try:
             out.append(str(ipaddress.ip_address(item)))
         except ValueError as exc:
-            raise ValueError(f"DNS 不是合法 IP: {item}") from exc
+            msg = f"DNS 不是合法 IP: {item}"
+            raise ValueError(msg) from exc
     return ", ".join(dict.fromkeys(out))
 
 
@@ -331,9 +350,11 @@ def normalize_allowed_ips(value: str, ipv6: bool = False) -> str:
         try:
             out.append(str(ipaddress.ip_network(item, strict=False)))
         except ValueError as exc:
-            raise ValueError(f"AllowedIPs 不是合法网段: {item}") from exc
+            msg = f"AllowedIPs 不是合法网段: {item}"
+            raise ValueError(msg) from exc
     if not out:
-        raise ValueError("AllowedIPs 不能为空")
+        msg = "AllowedIPs 不能为空"
+        raise ValueError(msg)
     return ", ".join(dict.fromkeys(out))
 
 
@@ -388,7 +409,8 @@ def allocate_address(state: dict, net: ipaddress.IPv4Network | None = None) -> s
     for ip in _host_iter(net):
         if str(ip) not in used:
             return str(ip)
-    raise ValueError("隧道地址池已满，请换一个更大的网段")
+    msg = "隧道地址池已满，请换一个更大的网段"
+    raise ValueError(msg)
 
 
 def allocate_address6(state: dict, net: ipaddress.IPv6Network | None = None) -> str:
@@ -397,7 +419,8 @@ def allocate_address6(state: dict, net: ipaddress.IPv6Network | None = None) -> 
     for ip in _host_iter6(net):
         if str(ip) not in used:
             return str(ip)
-    raise ValueError("IPv6 隧道地址池已满")
+    msg = "IPv6 隧道地址池已满"
+    raise ValueError(msg)
 
 
 def ensure_peer_addresses(state: dict) -> None:
@@ -433,7 +456,8 @@ def add_peer(
 ) -> dict:
     wg = bucket(state)
     if len(peers(state)) >= MAX_PEERS:
-        raise ValueError(f"客户端数量已达上限 ({MAX_PEERS})")
+        msg = f"客户端数量已达上限 ({MAX_PEERS})"
+        raise ValueError(msg)
     private, public = new_keypair()
     net = validate_subnet(wg.get("subnet") or DEFAULT_SUBNET)
     now = _now()
@@ -586,7 +610,8 @@ def client_mode(state: dict, peer: dict, awg: bool | None = None) -> bool:
     """单接口协议由服务端决定，去掉导出字段不能把 AWG 变成标准 WG。"""
     server_awg = bool(bucket(state).get("awg_enabled"))
     if (awg is not None and bool(awg) != server_awg) or (server_awg and peer.get("compat")):
-        raise ValueError("客户端协议与服务端不一致：AWG 混淆开启时请使用 AWG 配置；标准 WireGuard/GL.iNet 兼容模式需先关闭服务端混淆")
+        msg = "客户端协议与服务端不一致：AWG 混淆开启时请使用 AWG 配置；标准 WireGuard/GL.iNet 兼容模式需先关闭服务端混淆"
+        raise ValueError(msg)
     return server_awg
 
 
@@ -596,11 +621,14 @@ def validate_settings(state: dict) -> None:
         return
     headers = [int(wg.get(f"awg_h{i}") or 0) for i in range(1, 5)]
     if len(set(headers)) != 4 or any(h <= 0 for h in headers):
-        raise ValueError("AWG 的 H1~H4 必须是互不相同的正整数")
+        msg = "AWG 的 H1~H4 必须是互不相同的正整数"
+        raise ValueError(msg)
     if int(wg.get("awg_jmin", 40)) > int(wg.get("awg_jmax", 70)):
-        raise ValueError("Jmin 不能大于 Jmax")
+        msg = "Jmin 不能大于 Jmax"
+        raise ValueError(msg)
     if any(p.get("compat") and p.get("enabled", True) and not peer_expired(p) for p in peers(state)):
-        raise ValueError("已有启用的标准 WireGuard 兼容设备，请先停用兼容设备或关闭 AWG 混淆")
+        msg = "已有启用的标准 WireGuard 兼容设备，请先停用兼容设备或关闭 AWG 混淆"
+        raise ValueError(msg)
 
 
 def _server_interface(state: dict, runtime: bool = False) -> list[str]:

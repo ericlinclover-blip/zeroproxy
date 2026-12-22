@@ -1100,7 +1100,8 @@ def test_geo_cache_avoids_second_download(client, configured, home, monkeypatch)
         fh.write(b"x" * 32)
 
     def boom(*args, **kwargs):  # pragma: no cover - 走到这里就是失败
-        raise AssertionError("本地已有数据时不该联网")
+        msg = "本地已有数据时不该联网"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(router_client.urllib.request, "urlopen", boom)
     ok, detail, path = router_client.fetch_geo("geoip.metadb")

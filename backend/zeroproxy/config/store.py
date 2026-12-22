@@ -162,22 +162,21 @@ def load_state() -> dict:
                 with open(path, "r", encoding="utf-8") as fh:
                     data = json.load(fh)
             except (json.JSONDecodeError, OSError, UnicodeDecodeError, RecursionError) as exc:
+                msg = f"状态文件 {path} 无法读取 ({type(exc).__name__}: {exc})。"                     "面板已进入维护态: 请先备份/修复该文件再重启面板, 不要删掉它重新初始化 "                     "(那会丢掉全部节点凭据与设备注册)。"
                 raise StateError(
-                    f"状态文件 {path} 无法读取 ({type(exc).__name__}: {exc})。"
-                    "面板已进入维护态: 请先备份/修复该文件再重启面板, 不要删掉它重新初始化 "
-                    "(那会丢掉全部节点凭据与设备注册)。",
+                    msg,
                 ) from exc
             if not isinstance(data, dict):
+                msg = f"状态文件 {path} 的内容不是对象 ({type(data).__name__}), 已被外部改坏。"                     "请恢复上一份可用备份后重启面板。"
                 raise StateError(
-                    f"状态文件 {path} 的内容不是对象 ({type(data).__name__}), 已被外部改坏。"
-                    "请恢复上一份可用备份后重启面板。",
+                    msg,
                 )
         else:
             data = _state_db_read(db_path)
             if data is None and os.path.exists(db_path):
+                msg = f"状态库 {db_path} 无法读取, 已被外部改坏。"                     "请恢复上一份可用备份后重启面板。"
                 raise StateError(
-                    f"状态库 {db_path} 无法读取, 已被外部改坏。"
-                    "请恢复上一份可用备份后重启面板。",
+                    msg,
                 )
         if data is not None:
             _merge(state, data)

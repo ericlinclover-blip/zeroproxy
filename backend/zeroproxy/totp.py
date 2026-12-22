@@ -72,7 +72,8 @@ def new_secret(nbytes: int = 20) -> str:
 def _decode_secret(secret: str) -> bytes:
     cleaned = re.sub(r"[\s-]+", "", str(secret or "")).upper().rstrip("=")
     if not _BASE32_RE.fullmatch(cleaned):
-        raise ValueError("无效的 TOTP 密钥")
+        msg = "无效的 TOTP 密钥"
+        raise ValueError(msg)
     padded = cleaned + "=" * (-len(cleaned) % 8)
     return base64.b32decode(padded, casefold=False)
 
@@ -214,10 +215,12 @@ def confirm_enable(state: dict, code: str, *, at: float | None = None) -> list[s
     bucket = _bucket(state)
     pending = str(bucket.get("pending_secret") or "")
     if not pending:
-        raise ValueError("尚未开始两步验证绑定，请先点击「开始配置」")
+        msg = "尚未开始两步验证绑定，请先点击「开始配置」"
+        raise ValueError(msg)
     step = verify_totp(pending, code, at=at, last_step=-1)
     if step is None:
-        raise ValueError("验证码不正确或已过期，请核对认证器时间后重试")
+        msg = "验证码不正确或已过期，请核对认证器时间后重试"
+        raise ValueError(msg)
     codes, hashes = generate_recovery_codes()
     bucket["enabled"] = True
     bucket["secret"] = pending
@@ -253,7 +256,8 @@ def verify_login(state: dict, code: str, *, at: float | None = None) -> tuple[bo
 def regenerate_recovery(state: dict, code: str, *, at: float | None = None) -> list[str]:
     """使用当前 TOTP 验证码重新生成 8 组恢复码 (旧恢复码全部作废)。"""
     if not enabled(state):
-        raise ValueError("两步验证尚未启用")
+        msg = "两步验证尚未启用"
+        raise ValueError(msg)
     bucket = _bucket(state)
     step = verify_totp(
         str(bucket.get("secret") or ""),
@@ -262,7 +266,8 @@ def regenerate_recovery(state: dict, code: str, *, at: float | None = None) -> l
         last_step=int(bucket.get("last_step", -1)),
     )
     if step is None:
-        raise ValueError("两步验证码无效，请输入认证器当前 6 位验证码")
+        msg = "两步验证码无效，请输入认证器当前 6 位验证码"
+        raise ValueError(msg)
     bucket["last_step"] = step
     codes, hashes = generate_recovery_codes()
     bucket["recovery_hashes"] = hashes

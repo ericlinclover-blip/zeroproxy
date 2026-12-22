@@ -56,9 +56,11 @@ def _release(core: str, version: str = "") -> dict:
     tag = release.get("tag_name", "")
     latest = tag.removeprefix(prefix)
     if release.get("draft") or release.get("prerelease") or tag != prefix + latest or not _STABLE.fullmatch(latest):
-        raise ValueError("上游未返回稳定发行版")
+        msg = "上游未返回稳定发行版"
+        raise ValueError(msg)
     if version and latest != version:
-        raise ValueError("发行版本与确认的版本不一致")
+        msg = "发行版本与确认的版本不一致"
+        raise ValueError(msg)
     assets = {entry.get("name"): entry for entry in release.get("assets", [])}
     for name in _asset_names(core):
         asset = assets.get(name) or {}
@@ -67,7 +69,8 @@ def _release(core: str, version: str = "") -> dict:
         if re.fullmatch(r"sha256:[a-f0-9]{64}", digest) and isinstance(size, int) and 0 < size <= MAX_ASSET:
             return {"version": latest, "digest": digest[7:], "size": size,
                     "url": f"https://github.com/{repo}/releases/download/{tag}/{name}"}
-    raise ValueError("上游未提供与本机架构匹配且带 SHA-256 的发行包")
+    msg = "上游未提供与本机架构匹配且带 SHA-256 的发行包"
+    raise ValueError(msg)
 
 
 def _binary(core: str) -> Path:
@@ -139,11 +142,13 @@ def _download(release: dict, target: Path) -> None:
         while chunk := response.read(256 * 1024):
             size += len(chunk)
             if size > release["size"] or time.monotonic() > deadline:
-                raise ValueError("下载超出发行包大小或时间限制")
+                msg = "下载超出发行包大小或时间限制"
+                raise ValueError(msg)
             digest.update(chunk)
             out.write(chunk)
     if size != release["size"] or digest.hexdigest() != release["digest"]:
-        raise ValueError("发行包大小或 SHA-256 校验失败")
+        msg = "发行包大小或 SHA-256 校验失败"
+        raise ValueError(msg)
 
 
 def _running_binary(core: str, binary: Path) -> bool:
@@ -166,7 +171,8 @@ def _required_listeners(core: str) -> set[tuple[str, int]]:
         listen = yaml.safe_load(data)["listen"]
         return {("udp", int(listen.rsplit(":", 1)[1].split(",", 1)[0]))}
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, yaml.YAMLError):
-        raise RuntimeError(f"无法读取 {core} 当前配置的监听端口") from None
+        msg = f"无法读取 {core} 当前配置的监听端口"
+        raise RuntimeError(msg) from None
 
 
 def _missing_listeners(core: str, expected: set[tuple[str, int]]) -> set[tuple[str, int]]:
@@ -204,8 +210,10 @@ def _restart_and_verify(core: str, binary: Path, expected: set[tuple[str, int]])
             return f"已核对目标进程和 {len(expected)} 个配置监听"
     if running and missing:
         ports = "、".join(f"{port}/{proto}" for proto, port in sorted(missing))
-        raise RuntimeError(f"未确认目标进程监听 {ports}，请查看服务日志")
-    raise RuntimeError("未确认目标进程稳定运行，请查看服务日志")
+        msg = f"未确认目标进程监听 {ports}，请查看服务日志"
+        raise RuntimeError(msg)
+    msg = "未确认目标进程稳定运行，请查看服务日志"
+    raise RuntimeError(msg)
 
 
 def run(core: str, version: str, job_id: str) -> bool:
@@ -235,15 +243,18 @@ def run(core: str, version: str, job_id: str) -> bool:
             with wireguard.operation():
                 step(1)
                 if not _managed(core) or not _running_binary(core, binary):
-                    raise RuntimeError("未确认当前核心由本机标准服务运行，请先检查运行状态")
+                    msg = "未确认当前核心由本机标准服务运行，请先检查运行状态"
+                    raise RuntimeError(msg)
                 current_ok, current = services.run([str(binary), "version"], timeout=12)
                 if not current_ok or version_number(services.version_from_output(current)) != job["from"]:
-                    raise RuntimeError("已装版本发生变化，请重新检查后再试")
+                    msg = "已装版本发生变化，请重新检查后再试"
+                    raise RuntimeError(msg)
                 if core == "xray":
                     with zipfile.ZipFile(asset) as package:
                         member = package.getinfo("xray")
                         if member.file_size > MAX_ASSET:
-                            raise ValueError("候选核心超过大小限制")
+                            msg = "候选核心超过大小限制"
+                            raise ValueError(msg)
                         with package.open(member) as archive, candidate.open("wb") as out:
                             shutil.copyfileobj(archive, out)
                 else:
@@ -251,7 +262,8 @@ def run(core: str, version: str, job_id: str) -> bool:
                 candidate.chmod(0o755)
                 ok, output = services.run([str(candidate), "version"], timeout=12)
                 if not ok or version_number(services.version_from_output(output)) != version:
-                    raise ValueError("候选二进制的版本与所选版本不一致")
+                    msg = "候选二进制的版本与所选版本不一致"
+                    raise ValueError(msg)
                 if core == "xray":
                     ok, output = services.run([str(candidate), "-test", "-c", config.paths()["xray_config"]],
                                               timeout=45, env=services.xray_env())
@@ -260,7 +272,8 @@ def run(core: str, version: str, job_id: str) -> bool:
                 done(f"候选版本 v{version}" + ("，配置检查通过" if core == "xray" else ""))
                 expected = _required_listeners(core)
                 if expected and not shutil.which("ss"):
-                    raise RuntimeError("无法验证监听端口，请先安装 iproute2")
+                    msg = "无法验证监听端口，请先安装 iproute2"
+                    raise RuntimeError(msg)
                 step(2)
                 backup = binary.with_name(f".{binary.name}.zp-previous-{job_id}")
                 os.link(binary, backup)

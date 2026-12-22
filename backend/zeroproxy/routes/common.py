@@ -269,14 +269,17 @@ def _require_auth(state: dict, request: Request) -> bool:
         }:
             task = update._read_status()
             if task.get("core_name") and task.get("state") in {"queued", "running"} and update.is_running():
-                raise change_guard.ChangeBusy("核心升级进行中，请在任务结束后修改配置")
+                msg = "核心升级进行中，请在任务结束后修改配置"
+                raise change_guard.ChangeBusy(msg)
         spec = change_guard.request_keys(request.url.path, request.method)
         if spec and request.headers.get("x-zp-confirm"):
             if request.headers["x-zp-confirm"] != "90":
-                raise change_guard.ChangeBusy("不支持的确认时限，请刷新页面后重试")
+                msg = "不支持的确认时限，请刷新页面后重试"
+                raise change_guard.ChangeBusy(msg)
             revision = request.headers.get("x-zp-revision")
             if revision and revision != config.configuration_revision(state):
-                raise change_guard.ChangeBusy("配置已被其他操作修改，请刷新并核对后重试")
+                msg = "配置已被其他操作修改，请刷新并核对后重试"
+                raise change_guard.ChangeBusy(msg)
             if not getattr(request.state, "network_change_id", ""):
                 request.state.network_before = {key: copy.deepcopy(state.get(key)) for key in spec[1]}
                 request.state.network_kind = spec[0]
@@ -697,7 +700,8 @@ def _install_command(base: str, code: str, insecure: bool = False) -> str:
     url = f"{base}/c/{code}" if code else f"{base}/c/install.sh"
     # 与 render_script 同一条规矩: 命令会被粘进 shell, 出现这些字符就直接拒绝渲染。
     if any(ch in url for ch in '"`$\n\\'):
-        raise ValueError("安装命令里不能出现引号 / 反引号 / 美元 / 换行")
+        msg = "安装命令里不能出现引号 / 反引号 / 美元 / 换行"
+        raise ValueError(msg)
     return (
         _INSTALL_CMD
         .replace("__ZP_URL__", f'"{url}"')

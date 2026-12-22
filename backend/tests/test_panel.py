@@ -2004,7 +2004,8 @@ def test_restore_rolls_back_when_reapply_explodes(client, configured, monkeypatc
     before = config.load_state()["domain"]
 
     def boom(*_args, **_kwargs):
-        raise OSError("systemctl exploded")
+        msg = "systemctl exploded"
+        raise OSError(msg)
 
     monkeypatch.setattr(routes, "_reapply", boom)
     res = client.post("/api/restore", json=payload)
@@ -2648,14 +2649,16 @@ def test_remote_version_takes_newest_across_mirrors(home, monkeypatch):
             return _Resp(b'__version__ = "2.6.23"\n')      # 已经拿到新版
         if "raw.githubusercontent" in url:
             return _Resp(b'__version__ = "2.6.22"\n')      # CDN 还没刷新
-        raise OSError("blocked")
+        msg = "blocked"
+        raise OSError(msg)
 
     monkeypatch.setattr(update.urllib.request, "urlopen", _mirrors)
     ok, latest, source = update.remote_version()
     assert ok and latest == "2.6.23" and "gh-proxy" in source
 
     def _down(*_a, **_k):
-        raise OSError("network down")
+        msg = "network down"
+        raise OSError(msg)
 
     monkeypatch.setattr(update.urllib.request, "urlopen", _down)
     ok, latest, source = update.remote_version()
@@ -2703,7 +2706,8 @@ def test_public_ip_reads_echo_and_retries_after_failure(home, monkeypatch):
     assert services.public_ip()["ip"] == "203.0.113.55"
 
     def _down(*_a, **_k):
-        raise OSError("network down")
+        msg = "network down"
+        raise OSError(msg)
 
     monkeypatch.setattr(services.urllib.request, "urlopen", _down)
     assert services.refresh_public_ip()["ip"] == ""
@@ -2816,7 +2820,8 @@ def _fake_geodat(size: int, kind: str) -> bytes:
         filler = f_bytes(1, f_bytes(1, b"P" * pad))
         if len(out) + len(filler) == size:
             return out + filler
-    raise AssertionError("补不齐体积")
+    msg = "补不齐体积"
+    raise AssertionError(msg)
 
 
 def _wait_job(client, job_id: str, timeout: float = 30.0) -> dict:
@@ -3333,7 +3338,8 @@ def test_update_start_reply_is_local_only(client, configured, home, monkeypatch)
     monkeypatch.setattr(update.subprocess, "run", lambda cmd, **kw: _Proc())
 
     def boom(timeout=8):
-        raise AssertionError("触发升级不该出网查远端版本")
+        msg = "触发升级不该出网查远端版本"
+        raise AssertionError(msg)
 
     monkeypatch.setattr(update, "remote_version", boom)
     body = client.post("/api/update").json()
@@ -4932,7 +4938,8 @@ def test_diagnose_survives_a_broken_chain_diagnoser(client, configured, monkeypa
     from zeroproxy import chain
 
     def boom(state):
-        raise RuntimeError("diagnoser exploded")
+        msg = "diagnoser exploded"
+        raise RuntimeError(msg)
 
     monkeypatch.setattr(chain, "diagnose_items", boom, raising=False)
     body = client.get("/api/diagnose")

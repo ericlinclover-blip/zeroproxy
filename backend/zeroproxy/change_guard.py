@@ -29,7 +29,8 @@ def authorize_write(state: dict, path: str, method: str) -> None:
     allowed = {'/api/login', '/api/logout', '/api/logout-all', '/api/session/handoff', '/api/routing/analyze', '/api/routing/preview', '/api/backup'}
     if path in allowed or path.startswith('/api/changes/') or path.endswith('/diagnose'):
         return
-    raise ChangeBusy('有网络变更等待确认或回滚，请先保留或撤销该变更')
+    msg = '有网络变更等待确认或回滚，请先保留或撤销该变更'
+    raise ChangeBusy(msg)
 
 
 def request_keys(path: str, method: str) -> tuple[str, list[str]] | None:
@@ -54,9 +55,11 @@ def fingerprint(state: dict, keys: list[str]) -> str:
 
 def begin(state: dict, before: dict, kind: str, keys: list[str], timeout: int = DEFAULT_TIMEOUT) -> str:
     if active(state):
-        raise ChangeBusy('已有网络变更在处理，请先完成确认或回滚')
+        msg = '已有网络变更在处理，请先完成确认或回滚'
+        raise ChangeBusy(msg)
     if not 30 <= timeout <= 300:
-        raise ValueError('确认时限应在 30–300 秒之间')
+        msg = '确认时限应在 30–300 秒之间'
+        raise ValueError(msg)
     identity = uuid.uuid4().hex
     state['pending_change'] = {'id': identity, 'kind': kind, 'state': 'applying', 'instance': INSTANCE,
                                'created_at': time.time(), 'timeout': timeout, 'deadline': 0,
@@ -107,13 +110,16 @@ def due(state: dict, now: float | None = None) -> bool:
 def confirm(state: dict, identity: str, now: float | None = None) -> None:
     pending = state.get('pending_change') or {}
     if pending.get('id') != identity:
-        raise ValueError('变更不存在或已被替换')
+        msg = '变更不存在或已被替换'
+        raise ValueError(msg)
     if pending['state'] == 'confirmed':
         return
     now = time.time() if now is None else now
     if pending['state'] != 'awaiting_confirmation' or now >= pending.get('deadline', 0):
-        raise ValueError('变更已超时或不再等待确认，请核对回滚结果')
+        msg = '变更已超时或不再等待确认，请核对回滚结果'
+        raise ValueError(msg)
     if fingerprint(state, pending['keys']) != pending.get('target'):
-        raise ValueError('待确认配置发生变化，不能确认旧版本')
+        msg = '待确认配置发生变化，不能确认旧版本'
+        raise ValueError(msg)
     pending.update(state='confirmed', before={}, error='')
     config.audit(state, 'network_confirm', f'{identity}: 已保留临时配置')

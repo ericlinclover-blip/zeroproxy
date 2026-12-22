@@ -25,7 +25,8 @@ def view(device: dict, now: float | None = None) -> dict | None:
 def start(device: dict, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     if str((device.get('report') or {}).get('diagnostics')) != '1':
-        raise ValueError('请先升级路由器客户端至支持分阶段诊断的版本')
+        msg = '请先升级路由器客户端至支持分阶段诊断的版本'
+        raise ValueError(msg)
     current = view(device, now)
     if current and current['state'] == 'queued':
         return current

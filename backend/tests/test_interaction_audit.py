@@ -131,7 +131,8 @@ def test_explicit_node_state_is_repeat_safe_and_rejects_stale_changes(client, co
                                           (429, 'rate_limited', None), (503, 'error', None)])
 def test_endpoint_http_response_never_claims_service_unlock(monkeypatch, code, status, ok):
     def reject(*args, **kwargs):
-        raise urllib.error.HTTPError('https://example.com', code, 'response', {}, None)
+        msg = 'https://example.com'
+        raise urllib.error.HTTPError(msg, code, 'response', {}, None)
     monkeypatch.setattr(services.urllib.request, 'urlopen', reject)
     result = services._endpoint_evidence('Test', 'ai', 'https://example.com', 1)
     assert result['http_status'] == code

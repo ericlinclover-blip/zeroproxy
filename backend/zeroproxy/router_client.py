@@ -309,7 +309,8 @@ ROUTER_SOURCE = os.environ.get("ZP_ROUTER_SOURCE", "panel").strip().lower()
 def asset_name(arch: str) -> str:
     suffix = ARCHES.get(arch)
     if not suffix:
-        raise ValueError(f"不支持的架构: {arch}")
+        msg = f"不支持的架构: {arch}"
+        raise ValueError(msg)
     return f"mihomo-linux-{suffix}-{CORE_VERSION}.gz"
 
 
@@ -783,7 +784,8 @@ def fetch_core(
                         # 关键的一行: urllib 的 timeout 管不住"一直有数据但极慢"的
                         # 连接, 只有墙钟管得住。
                         if time.time() > deadline:
-                            raise TimeoutError(f"总时间超限 ({CORE_DEADLINE}s)")
+                            msg = f"总时间超限 ({CORE_DEADLINE}s)"
+                            raise TimeoutError(msg)
                         chunk = resp.read(1 << 18)
                         if not chunk:
                             break
@@ -802,8 +804,9 @@ def fetch_core(
                                 left_now = deadline - time.time()
                                 needed = (total - size) / left_now if total > size and left_now > 0 else rate
                                 if rate < needed or rate < CORE_MIN_RATE_KB * 1024:
+                                    msg = f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)"
                                     raise TimeoutError(
-                                        f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)",
+                                        msg,
                                     )
             if size < MIN_BYTES:
                 errors.append(f"{source} 体积异常 ({size} 字节)")
@@ -1091,7 +1094,8 @@ def fetch_geo(
                     with open(tmp, "wb") as fh:
                         while True:
                             if time.time() > deadline:
-                                raise TimeoutError(f"总时间超限 ({GEO_DEADLINE}s)")
+                                msg = f"总时间超限 ({GEO_DEADLINE}s)"
+                                raise TimeoutError(msg)
                             chunk = resp.read(1 << 18)
                             if not chunk:
                                 break
@@ -1107,8 +1111,9 @@ def fetch_geo(
                                 left_now = deadline - time.time()
                                 needed = rate if left_now <= 0 else (minimum - size) / left_now
                                 if rate < needed:
+                                    msg = f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)"
                                     raise TimeoutError(
-                                        f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)",
+                                        msg,
                                     )
                 if size < minimum:
                     errors.append(f"{source} 体积异常 ({size} 字节)")
@@ -1690,7 +1695,8 @@ def _btf_download(picks: list[dict], deadline: float) -> tuple[bool, str, str]:
                         while True:
                             # 与内核那条一样: 只有墙钟管得住"一直有数据但极慢"的连接
                             if time.time() > deadline:
-                                raise TimeoutError(f"总时间超限 ({BTF_DEADLINE}s)")
+                                msg = f"总时间超限 ({BTF_DEADLINE}s)"
+                                raise TimeoutError(msg)
                             chunk = resp.read(1 << 17)
                             if not chunk:
                                 break
@@ -1827,7 +1833,8 @@ def perf_cached_file(arch: str) -> str:
 def perf_asset_url(arch: str) -> str:
     name = PERF_ASSET.get(arch)
     if not name:
-        raise ValueError(f"不支持的架构: {arch}")
+        msg = f"不支持的架构: {arch}"
+        raise ValueError(msg)
     return f"https://github.com/daeuniverse/dae/releases/download/{PERF_VERSION}/{name}"
 
 
@@ -1928,7 +1935,8 @@ def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, 
                     with open(tmp, "wb") as fh:
                         while True:
                             if time.time() > deadline:
-                                raise TimeoutError(f"总时间超限 ({PERF_DEADLINE}s)")
+                                msg = f"总时间超限 ({PERF_DEADLINE}s)"
+                                raise TimeoutError(msg)
                             chunk = resp.read(1 << 18)
                             if not chunk:
                                 break
@@ -2197,7 +2205,8 @@ def render_script(base: str, code: str) -> str:
     """
     for value in (base, code):
         if any(ch in value for ch in '"`$\n\\'):
-            raise ValueError("安装脚本参数包含非法字符")
+            msg = "安装脚本参数包含非法字符"
+            raise ValueError(msg)
     with open(script_path(), "r", encoding="utf-8") as fh:
         text = fh.read()
     return (

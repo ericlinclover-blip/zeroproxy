@@ -366,7 +366,8 @@ def simulate_match(target: str, state: dict, override_template: str | None = Non
     """按实际 Clash 规则顺序预估；不伪造 Geo 数据库或 DNS 的匹配结果。"""
     norm = normalize_target(target)
     if not norm:
-        raise ValueError("请输入合法域名或 IP 地址")
+        msg = "请输入合法域名或 IP 地址"
+        raise ValueError(msg)
     tpl = template_of(state, override_template)
     try:
         addr = ipaddress.ip_address(norm)
@@ -425,7 +426,8 @@ def simulate_match(target: str, state: dict, override_template: str | None = Non
                 "reason": reason, "backend": "clash", "certainty": "estimated" if unknown else "rule",
                 "unresolved_rules": unknown,
                 "note": "仅预估规则策略组，不代表实际出口；客户端模式与手动选组会影响结果"}
-    raise ValueError("无可用分流规则")
+    msg = "无可用分流规则"
+    raise ValueError(msg)
 
 
 def simulate_singbox_match(target: str, template: str, route: dict) -> dict:

@@ -85,7 +85,8 @@ def setup(payload: SetupIn, request: Request):
             with config.locked():
                 fresh = load_state()
                 if fresh["configured"]:
-                    raise RuntimeError("初始化状态已被另一进程提交")
+                    msg = "初始化状态已被另一进程提交"
+                    raise RuntimeError(msg)
                 current["configured"] = True
                 save_state(current)
             return True, "已持久化"
@@ -1225,13 +1226,15 @@ def rollback_network_change(identity: str | None = None, force: bool = False) ->
             state = load_state()
             pending = state.get("pending_change") or {}
             if identity and identity != pending.get("id"):
-                raise ValueError("变更不存在或已被替换")
+                msg = "变更不存在或已被替换"
+                raise ValueError(msg)
             if not force and not change_guard.due(state):
                 return []
             if pending.get("state") in {"confirmed", "rolled_back"}:
                 return []
             if pending.get("state") not in change_guard.ACTIVE | {"rollback_failed"}:
-                raise ValueError("当前没有可回滚的临时变更")
+                msg = "当前没有可回滚的临时变更"
+                raise ValueError(msg)
             expected = (pending.get("restore_target") or pending.get("target")) if pending.get("state") in {"rolling_back", "rollback_failed"} else pending.get("target")
             actual = change_guard.fingerprint(state, pending["keys"])
             baseline = change_guard.fingerprint(pending["before"], pending["keys"])
@@ -1987,7 +1990,8 @@ def _backup_decrypt(blob: bytes, passphrase: str) -> bytes:
     """解密 _backup_encrypt 产出的容器; 口令错/被改坏统一抛 ValueError。"""
     body = blob[len(BACKUP_ENC_MAGIC):]
     if len(body) < 16 + 12 + 16:
-        raise ValueError("加密容器内容不完整")
+        msg = "加密容器内容不完整"
+        raise ValueError(msg)
     salt, nonce, sealed = body[:16], body[16:28], body[28:]
     kdf = PBKDF2HMAC(
         algorithm=hashes.SHA256(), length=32, salt=salt, iterations=BACKUP_KDF_ITERATIONS,
@@ -1997,7 +2001,8 @@ def _backup_decrypt(blob: bytes, passphrase: str) -> bytes:
             nonce, sealed, BACKUP_ENC_MAGIC,
         )
     except InvalidTag:
-        raise ValueError("口令错误, 或文件已被改动/损坏") from None
+        msg = "口令错误, 或文件已被改动/损坏"
+        raise ValueError(msg) from None
 
 @router.post("/api/backup")
 def backup(request: Request, payload: BackupIn | None = None, encrypt: int = 0):

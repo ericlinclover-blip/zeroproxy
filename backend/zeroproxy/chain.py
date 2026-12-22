@@ -202,38 +202,47 @@ def parse_code(text: str) -> dict:
     """
     code = re.sub(r"\s+", "", (text or "").strip())
     if not code:
-        raise CodeError("配对码为空: 请到落地服务器面板「链式代理 → 作为落地端」复制配对码")
+        msg = "配对码为空: 请到落地服务器面板「链式代理 → 作为落地端」复制配对码"
+        raise CodeError(msg)
     parts = code.split(CODE_SEP)
     if len(parts) != 3 or parts[0] != CODE_PREFIX:
-        raise CodeError("配对码格式不对 (应以 ZPC1~ 开头); 请整段复制, 别只复制一部分")
+        msg = "配对码格式不对 (应以 ZPC1~ 开头); 请整段复制, 别只复制一部分"
+        raise CodeError(msg)
     payload_b64, checksum = parts[1], parts[2].lower()
     try:
         raw = _b64d(payload_b64)
     except (ValueError, binascii.Error) as exc:
-        raise CodeError("配对码内容损坏 (base64 解不开), 请重新复制一次") from exc
+        msg = "配对码内容损坏 (base64 解不开), 请重新复制一次"
+        raise CodeError(msg) from exc
     if _checksum(raw) != checksum:
-        raise CodeError("配对码校验和不匹配 (复制时被截断或改动了), 请重新复制")
+        msg = "配对码校验和不匹配 (复制时被截断或改动了), 请重新复制"
+        raise CodeError(msg)
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CodeError("配对码内容损坏 (不是合法 JSON), 请重新复制") from exc
+        msg = "配对码内容损坏 (不是合法 JSON), 请重新复制"
+        raise CodeError(msg) from exc
     if not isinstance(payload, dict):
-        raise CodeError("配对码内容损坏 (不是一份参数), 请重新复制")
+        msg = "配对码内容损坏 (不是一份参数), 请重新复制"
+        raise CodeError(msg)
     # 恶意/损坏的配对码可以把 `v` 做成 dict/list —— `int()` 会抛 TypeError 直接
     # 冒到路由层变成 500。这里统一收成 CodeError, 面板才有"配对码不合法"的中文提示。
     try:
         version = int(payload.get("v") or 0)
     except (TypeError, ValueError):
-        raise CodeError("配对码版本字段不合法 (可能来自更新版本的面板), 请升级本机程序后重试") from None
+        msg = "配对码版本字段不合法 (可能来自更新版本的面板), 请升级本机程序后重试"
+        raise CodeError(msg) from None
     if version not in (1, 2, 3):
-        raise CodeError("配对码版本不认识 (可能来自更新版本的面板), 请升级本机程序后重试")
+        msg = "配对码版本不认识 (可能来自更新版本的面板), 请升级本机程序后重试"
+        raise CodeError(msg)
 
     host = str(payload.get("h") or "").strip()
     sni = str(payload.get("n") or "").strip().lower()
     # v1: Reality 参数平铺在顶层; v2/v3: 挪进 `r`, QUIC 参数在 `y`
     reality = payload.get("r") if version in (2, 3) else payload
     if not isinstance(reality, dict):
-        raise CodeError("配对码内容损坏 (缺少落地参数), 请重新复制")
+        msg = "配对码内容损坏 (缺少落地参数), 请重新复制"
+        raise CodeError(msg)
     uid = str(reality.get("u") or "").strip().lower()
     pbk = str(reality.get("k") or "").strip()
     sid = str(reality.get("s") or "").strip().lower()
@@ -241,28 +250,37 @@ def parse_code(text: str) -> dict:
     try:
         port = int(reality.get("p") or 0)
     except (TypeError, ValueError):
-        raise CodeError("配对码里的端口不合法") from None
+        msg = "配对码里的端口不合法"
+        raise CodeError(msg) from None
 
     if not is_host(host):
-        raise CodeError(f"配对码里的落地地址不合法: {host or '(空)'}")
+        msg = f"配对码里的落地地址不合法: {host or '(空)'}"
+        raise CodeError(msg)
     if not 1 <= port <= 65535:
-        raise CodeError(f"配对码里的端口不合法: {port}")
+        msg = f"配对码里的端口不合法: {port}"
+        raise CodeError(msg)
     if not _UUID_RE.match(uid):
-        raise CodeError("配对码里的 UUID 不合法 (需要标准 UUID 格式)")
+        msg = "配对码里的 UUID 不合法 (需要标准 UUID 格式)"
+        raise CodeError(msg)
     # shortId 是十六进制串, 且长度必须是偶数 —— Xray 会 hex 解码, 奇数长度会让
     # **整份配置**构建失败 (不是这一个入站连不上), 所以必须在粘贴时就挡住。
     if not _HEX_RE.match(sid) or len(sid) % 2:
-        raise CodeError("配对码里的 shortId 不合法 (应为不超过 16 位、长度为偶数的十六进制)")
+        msg = "配对码里的 shortId 不合法 (应为不超过 16 位、长度为偶数的十六进制)"
+        raise CodeError(msg)
     if not _DOMAIN_RE.match(sni):
-        raise CodeError(f"配对码里的伪装 SNI 不合法: {sni or '(空)'}")
+        msg = f"配对码里的伪装 SNI 不合法: {sni or '(空)'}"
+        raise CodeError(msg)
     if flow not in FLOWS:
-        raise CodeError(f"配对码里的 flow 不支持: {flow or '(空)'}")
+        msg = f"配对码里的 flow 不支持: {flow or '(空)'}"
+        raise CodeError(msg)
     try:
         key = _b64d(pbk)
     except (ValueError, binascii.Error) as exc:
-        raise CodeError("配对码里的 Reality 公钥不合法 (base64url 解不开)") from exc
+        msg = "配对码里的 Reality 公钥不合法 (base64url 解不开)"
+        raise CodeError(msg) from exc
     if len(key) != 32:
-        raise CodeError("配对码里的 Reality 公钥长度不对 (应为 32 字节 X25519 公钥)")
+        msg = "配对码里的 Reality 公钥长度不对 (应为 32 字节 X25519 公钥)"
+        raise CodeError(msg)
 
     target = {
         "host": host,
@@ -287,16 +305,21 @@ def parse_code(text: str) -> dict:
         try:
             hy_port = int(hy.get("p") or 0)
         except (TypeError, ValueError):
-            raise CodeError("配对码里的 QUIC 端口不合法") from None
+            msg = "配对码里的 QUIC 端口不合法"
+            raise CodeError(msg) from None
         if not 1 <= hy_port <= 65535:
-            raise CodeError(f"配对码里的 QUIC 端口不合法: {hy_port}")
+            msg = f"配对码里的 QUIC 端口不合法: {hy_port}"
+            raise CodeError(msg)
         if not hy_pw:
-            raise CodeError("配对码里的 QUIC 密码为空, 请重新复制")
+            msg = "配对码里的 QUIC 密码为空, 请重新复制"
+            raise CodeError(msg)
         # SNI 会原样写进客户端的 TLS 配置, 这里挡一下明显不合法的值
         if not _SNI_RE.match(hy_sni):
-            raise CodeError(f"配对码里的 QUIC SNI 不合法: {hy_sni or '(空)'}")
+            msg = f"配对码里的 QUIC SNI 不合法: {hy_sni or '(空)'}"
+            raise CodeError(msg)
         if version == 3 and not re.fullmatch(r"[0-9a-f]{64}", hy_cert_sha256):
-            raise CodeError("配对码里的 QUIC 证书指纹不合法 (需要 64 位十六进制 SHA-256)")
+            msg = "配对码里的 QUIC 证书指纹不合法 (需要 64 位十六进制 SHA-256)"
+            raise CodeError(msg)
         target.update(
             {
                 "hy_port": hy_port,
@@ -511,18 +534,22 @@ def pick_port(state: dict, preferred: int | None = None) -> int:
     if preferred is not None:
         port = int(preferred)
         if not 1 <= port <= 65535:
-            raise ValueError("端口需在 1-65535 之间")
+            msg = "端口需在 1-65535 之间"
+            raise ValueError(msg)
         if port in used:
-            raise ValueError(f"端口 {port} 已被本机其它节点/链式条目占用, 换一个")
+            msg = f"端口 {port} 已被本机其它节点/链式条目占用, 换一个"
+            raise ValueError(msg)
         if not services.port_available(port, "tcp"):
-            raise ValueError(f"端口 {port}/tcp 已被系统里其它进程占用, 换一个")
+            msg = f"端口 {port}/tcp 已被系统里其它进程占用, 换一个"
+            raise ValueError(msg)
         return port
     for port in range(ENTRY_PORT_BASE, 65535):
         if port in used:
             continue
         if services.port_available(port, "tcp"):
             return port
-    raise ValueError("找不到空闲端口, 请手动指定")
+    msg = "找不到空闲端口, 请手动指定"
+    raise ValueError(msg)
 
 
 # ---------------------------------------------------------------- 真实握手探测

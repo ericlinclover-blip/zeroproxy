@@ -178,7 +178,8 @@ def test_failed_pair_apply_restores_old_credentials(client, configured, monkeypa
     def fail_new(state, *args, **kwargs):
         if state["chain"]["entries"][-1]["host"] == "new.example.com":
             if raises:
-                raise RuntimeError("simulated restart failure")
+                msg = "simulated restart failure"
+                raise RuntimeError(msg)
             return [{"name": "重启", "ok": False, "detail": "simulated failure", "ms": 0}]
         return real_apply(state, *args, **kwargs)
     monkeypatch.setattr(apply, "reapply", fail_new)
