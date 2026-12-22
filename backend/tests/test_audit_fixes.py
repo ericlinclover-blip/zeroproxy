@@ -190,6 +190,43 @@ def test_expiry_failure_retries_and_does_not_hold_global_lock(client: Any, confi
     assert len(calls) == 2  # noqa: PLR2004, S101
 
 
+def test_expiry_sync_keeps_peers_added_during_sync(home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """到期回收的 sync 期间新增的 peer 和字段，不能被回收开始时的旧快照删掉。."""
+    from zeroproxy.main import _wireguard_once  # noqa: PLC0415
+
+    state = config.load_state()
+    # CI has no root, so /api/setup cannot write nginx. Expiry only needs configured state.
+    state["configured"] = True
+    state["wireguard"]["enabled"] = True
+    expired = wireguard.add_peer(state, "expired")
+    expired["expires_at"] = 1
+    config.save_state(state)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_sync(snapshot: Any, timeout: Any=90) -> Any:  # noqa: ANN401, ARG001
+        """slow_sync。."""
+        started.set()
+        release.wait(5)
+        return True, "synced"
+
+    monkeypatch.setattr(wireguard, "sync", slow_sync)
+    worker = threading.Thread(target=_wireguard_once)
+    worker.start()
+    assert started.wait(3)  # noqa: S101
+    with config.locked():
+        fresh = config.load_state()
+        added = wireguard.add_peer(fresh, "during-sync")
+        fresh["wireguard"]["note_from_user"] = "keep-me"
+        config.save_state(fresh)
+    release.set()
+    worker.join(5)
+    saved = config.load_state()
+    assert wireguard.find_peer(saved, expired["id"])["enabled"] is False  # noqa: S101
+    assert wireguard.find_peer(saved, added["id"]) is not None  # noqa: S101
+    assert saved["wireguard"].get("note_from_user") == "keep-me"  # noqa: S101
+
+
 def test_validation_failure_restores_all_generated_files(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
     """test_validation_failure_restores_all_generated_files。."""
     from pathlib import Path  # noqa: PLC0415

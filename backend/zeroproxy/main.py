@@ -12,7 +12,6 @@ from typing import Any
 
 import base64
 import contextlib
-import copy
 import hashlib
 import os
 import re
@@ -127,14 +126,15 @@ def _wireguard_once() -> None:
             state = config.load_state()
             if not state.get("configured") or change_guard.active(state) or not wireguard.enabled(state):
                 return
-            before = copy.deepcopy(state["wireguard"])
             if not wireguard.reap_expired(state):
                 return
         ok, detail = wireguard.sync(state)
         with config.locked():
             fresh = config.load_state()
             # 失败保留到期 peer 的启用标记，让下一轮继续尝试从内核移除。  # noqa: RUF003
-            fresh["wireguard"] = state["wireguard"] if ok else before
+            # 成功时只在最新状态上重做期回收，不能把 sync 期间新增的 peer 和字段盖掉。  # noqa: RUF003
+            if ok:
+                wireguard.reap_expired(fresh)
             config.audit(fresh, "wireguard_expire",
                          ("自动停用到期客户端 · " if ok else "到期客户端停用失败，将重试 · ")  # noqa: RUF001
                          + detail[:160], actor="scheduler")

@@ -934,16 +934,31 @@ def record_runtime(state: dict, steps: list[dict], rollback_state: str = "not-ne
     runtime["verification"] = "server" if services.is_prod() else "dry-run"
     state["runtime"] = runtime
 
+class SubscriptionUnavailableError(RuntimeError):
+    """应用失败后，当前没有可确认的运行配置。."""
+
+
 def subscription_state(state: dict) -> dict:
-    """subscription_state。."""
+    """订阅和面板连接信息应使用的配置。.
+
+    应用失败时 state 里仍保留用户的期望草稿。订阅必须跟随上次真正落地成功的配置，
+    回滚失败时也一样。把未确认的期望配置发出去，客户端会连到服务器可能没在听的端口。.
+    .
+    """
     runtime = state.get("runtime") or {}
-    if runtime.get("status") != "failed" or runtime.get("rollback_state") not in {"restored", "unchanged"}:
+    if runtime.get("status") != "failed":
+        return state
+    rollback = runtime.get("rollback_state")
+    if rollback not in {"restored", "unchanged", "failed", "unavailable"}:
         return state
     try:
         with open(os.path.join(paths()["data_dir"], "runtime-last-good.json"), encoding="utf-8") as fh:  # noqa: PTH118, PTH123
             good = json.load(fh)
         return config.state_from({**state, **good})
     except (OSError, ValueError):
+        if rollback in {"failed", "unavailable"}:
+            msg = "回滚未完成，当前没有可确认的运行配置"  # noqa: RUF001
+            raise SubscriptionUnavailableError(msg) from None
         return state
 
 
