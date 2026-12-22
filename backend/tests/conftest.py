@@ -29,6 +29,10 @@ os.environ.setdefault("ZP_GEODATA_AUTO", "0")
 # 同理关掉"本机公网 IP"的回显请求 (顶部出口 IP 卡片用): 测试环境不该出网
 os.environ.setdefault("ZP_PUBLIC_IP", "0")
 
+# Linux CI runner 也有 systemd, is_prod() 会误判成生产 (写 /etc/nginx + systemctl,
+# 非 root 必败); 强制非生产路径, 与本文件头声明的"全程 dry-run"及 macOS 行为一致。
+os.environ.setdefault("ZP_FORCE_DEV", "1")
+
 # 内核镜像换成一个永远连不上的本地地址 —— 两个作用, 都是"测试必须离线可跑":
 #   1. 测试里不会真的去下那 20 MB 内核 (开发机上到镜像站几秒就能下完);
 #   2. 面板的"预取内核"后台线程 (由 /c/pair 触发) 会**活过用例**: 它的下载地址在
