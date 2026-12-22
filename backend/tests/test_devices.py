@@ -2205,15 +2205,21 @@ def test_revert_compares_against_the_install_baseline(tmp_path: Any) -> Any:  # 
     root = tmp_path / "zp"
     base = root / "baseline"
     base.mkdir(parents=True)
-    (base / "taken_at").write_text("1", encoding="utf-8")
-    names = ("nft", "iptables", "ip6tables", "ip-rule", "ip6-rule")
-    for name in names:
-        (base / f"{name}.txt").write_text("", encoding="utf-8")
+
+    # 基线用脚本自己的 snapshot_baseline 拍: Linux runner 上 nft / iptables-save /
+    # ip rule 真实存在且有输出, 手写空基线在那边必然报"残留"; "真拍 → 真比"
+    # 才是两台平台都成立的判据。taken_at 留给 snapshot_baseline 写 (它见到
+    # taken_at 已存在会跳过拍摄)。
+    snap = re.search(r"^snapshot_baseline\(\) \{.*?\n\}", text, re.S | re.M)  # noqa: FURB167
+    assert snap, "安装脚本里应当有 snapshot_baseline"  # noqa: S101
+    snap_out = subprocess.run(["bash", "-c", f'ZP_DIR="{root}"\n' + snap.group(0) + "\nsnapshot_baseline\n"], capture_output=True, text=True, check=False)  # noqa: S603, S607
+    assert snap_out.returncode == 0, snap_out.stderr  # noqa: S101
+    assert (base / "taken_at").is_file()  # noqa: S101
 
     def run() -> str:
         """run。."""
         script = f'ZP_DIR="{root}"\n' + body.group(0) + "\nrevert_report\n"
-        out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)  # noqa: S603, S607
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)  # noqa: S603, S607
         assert out.returncode == 0, out.stderr  # noqa: S101
         return out.stdout
 
@@ -2931,7 +2937,9 @@ def test_datapath_wiring_is_complete_and_caps_says_what_it_chose(tmp_path: Any) 
         'sed -n "s/^why.ipv6=/ipv6why=/p" "$ZP_DIR/caps"\n'
         'grep -c "^why.tproxy=tproxy 不行$" "$ZP_DIR/caps"\n'
     )
-    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)  # noqa: S603, S607
+    # install.sh 是 bash 脚本: 抠出来的函数体含 bash 语法, runner 的 sh=dash 会
+    # 解析失败导致部分函数"not found", 必须用 bash 跑。
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)  # noqa: S603, S607
     assert out.returncode == 0, out.stderr  # noqa: S101
     lines = out.stdout.split()
     assert lines[0] == "chosen=tun" and lines[1] == "covered=full"  # noqa: PT018, S101

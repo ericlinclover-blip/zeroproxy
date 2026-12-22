@@ -17,6 +17,7 @@ from typing import Any
 import copy
 import json
 import os
+import sys
 import threading
 
 from zeroproxy import apply, chain_quic, config, routes
@@ -76,7 +77,15 @@ def test_deeply_nested_state_is_dropped_not_fatal(home: Any) -> Any:  # noqa: AN
     with open(p["state"], "w", encoding="utf-8") as fh:  # noqa: PTH123
         fh.write('{"chain":' * 8000 + "{}" + "}" * 8000)
 
-    state = config.load_state()          # 不抛异常
+    # 3.10 的 json C scanner 每层嵌套吃一个 Python 递归帧, 默认 limit 1000 下 8000 层
+    # 会在到达 _too_deep 丢弃逻辑之前就 RecursionError (3.12+ 无此问题)。临时抬
+    # limit, 让所有版本都走同一条"解析成功 → 丢弃过深垃圾"的路径。
+    old_limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(max(old_limit, 40000))
+    try:
+        state = config.load_state()        # 不抛异常
+    finally:
+        sys.setrecursionlimit(old_limit)
     assert isinstance(state["chain"], dict)  # noqa: S101
     assert "exit" in state["chain"], "过深的垃圾数据不能覆盖默认结构"  # noqa: S101
     config.save_state(state)             # 关键: 还能写回
