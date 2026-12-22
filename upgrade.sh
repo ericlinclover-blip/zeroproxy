@@ -42,6 +42,96 @@ if [ "${ZP_SELF_IN_MEMORY:-0}" != "1" ] && [ -f "$0" ] && [ "${BASH_SOURCE[0]:-}
   ZP_SELF_IN_MEMORY=1 exec bash -c "$(<"$0")" "$0" "$@"
 fi
 
+# commit_sha <json>: 取提交本身的 SHA, 不是文件 blob。
+# GitHub commits API 把整份 JSON 打成一行, 里面有几十个 "sha" (提交、树、父提交、
+# 每个改动文件的 blob)。贪心 sed `.*"sha"` 会命中最后一个文件 blob —— v5.0.0 这次
+# 提交改了 73 个文件, 实测最后一项是 scripts/bump_version.py 的 blob。按那个值去下
+# archive/<blob>.tar.gz 和 raw/<blob>/SHA256SUMS 都是 404, 升级在「取不到校验清单」
+# 处中止并回滚。commits 对象的第一个 sha 才是提交。
+commit_sha() {
+  local json="$1" sha=""
+  if [ "${ZP_COMMIT_SHA_GREP_ONLY:-0}" != "1" ] && command -v python3 >/dev/null 2>&1; then
+    sha="$(printf '%s' "$json" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw)
+except Exception:
+    data = None
+sha = data.get("sha") if isinstance(data, dict) else ""
+if isinstance(sha, str) and len(sha) == 40 and all(c in "0123456789abcdef" for c in sha):
+    sys.stdout.write(sha)
+' 2>/dev/null || true)"
+  fi
+  if [ -z "$sha" ]; then
+    sha="$(printf '%s' "$json" | grep -oE '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' \
+      | head -1 | grep -oE '[0-9a-f]{40}' || true)"
+  fi
+  printf '%s' "$sha"
+}
+
+# 只有真正下到「这个提交的不可变快照」时, 才把校验清单也钉在这个 SHA 上。
+# 退回分支 / tag / API tarball 时清单改跟 ref 走, 避免包和清单不是同一次提交。
+note_fetched_sha() { # note_fetched_sha <实际下到的 url> <解析出的提交 sha>
+  ZP_TARBALL_SHA=""
+  [ -n "${2:-}" ] || return 0
+  case "$1" in
+    */archive/"$2".tar.gz|*/archive/"$2".tar.gz\?*) ZP_TARBALL_SHA="$2" ;;
+  esac
+}
+
+# 回归入口: 只解析 stdin 里的 commits JSON, 不升级。ZP_PRINT_COMMIT_SHA=1 才进来。
+if [ "${ZP_PRINT_COMMIT_SHA:-0}" = "1" ]; then
+  commit_sha "$(cat)"
+  printf '\n'
+  exit 0
+fi
+
+# 提交 SHA: 先直连 api.github.com (反代不接 API, 不套前缀)。
+# API 不通时改走 github.com 的 commits atom —— 这是反代接得住的地址, 顺序与
+# GH_MIRRORS 相同。两条都失败就返回空, 调用方不得改下可能过期的分支包。
+resolve_commit_sha() {
+  local json sha prefix body atom
+  json="$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null || true)"
+  sha="$(commit_sha "$json")"
+  if [ -n "$sha" ]; then
+    printf '%s' "$sha"
+    return 0
+  fi
+  atom="https://github.com/$ZP_REPO/commits/$ZP_REF.atom"
+  for prefix in "https://github.i3.pub/" "" "https://gh-proxy.com/" "https://hk.gh-proxy.com/"; do
+    body="$(curl -fsSL --max-time 20 "${prefix}${atom}" 2>/dev/null || true)"
+    sha="$(printf '%s' "$body" | sed -n 's/.*Commit\/\([0-9a-f]\{40\}\).*/\1/p' | head -1)"
+    if [ -n "$sha" ]; then
+      printf '%s' "$sha"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 远端面板版本: 与 update.py 的版本检查同一张镜像表, 取读到的最高版本号。
+remote_panel_version() {
+  local url text ver best="" prefix
+  local -a urls=(
+    "https://github.i3.pub/https://raw.githubusercontent.com/$ZP_REPO/$ZP_REF/backend/zeroproxy/__init__.py"
+    "https://raw.githubusercontent.com/$ZP_REPO/$ZP_REF/backend/zeroproxy/__init__.py"
+    "https://gh-proxy.com/https://raw.githubusercontent.com/$ZP_REPO/$ZP_REF/backend/zeroproxy/__init__.py"
+    "https://cdn.jsdelivr.net/gh/$ZP_REPO@$ZP_REF/backend/zeroproxy/__init__.py"
+    "https://fastly.jsdelivr.net/gh/$ZP_REPO@$ZP_REF/backend/zeroproxy/__init__.py"
+  )
+  for url in "${urls[@]}"; do
+    text="$(curl -fsSL --max-time 8 "$url" 2>/dev/null || true)"
+    ver="$(printf '%s' "$text" | sed -n 's/^__version__ *= *"\([^"]*\)".*/\1/p' | head -1)"
+    [ -n "$ver" ] || continue
+    if [ -z "$best" ] || [ "$(parse_version "$ver")" \> "$(parse_version "$best")" ]; then
+      best="$ver"
+    fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
+}
+
 ZP_HOME="${ZP_HOME:-/opt/zeroproxy}"
 ZP_REPO="${ZP_REPO:-ericlinclover-blip/zeroproxy}"
 ZP_REF="${ZP_REF:-main}"
@@ -57,6 +147,67 @@ GH_API="https://api.github.com"
 GH_MIRRORS=("https://github.i3.pub/$GH" "$GH" "https://gh-proxy.com/$GH" "https://hk.gh-proxy.com/$GH")
 VENV="$ZP_HOME/venv"
 STATE_FILE="$ZP_HOME/data/state.json"
+STATE_DB="$ZP_HOME/data/state.db"
+STATE_LOCK="$ZP_HOME/data/state.lock"
+
+# 状态快照必须和面板的 save_state 互斥: 面板用 data/state.lock 上 flock,
+# 而且先写 state.db 再写 state.json。不持锁就拷, 可能拷到半截库;
+# 回滚只换 JSON 时, 较新的库还会被 load_state 按 mtime 选回来。
+# 本机没有 flock 命令 (macOS 演练), 用 Python 的 fcntl.flock, 与面板同一把锁。
+state_python() {
+  if [ -x "${VENV:-}/bin/python" ]; then
+    printf '%s' "$VENV/bin/python"
+  else
+    command -v python3 || true
+  fi
+}
+
+backup_state_files() { # backup_state_files <备份目录>
+  local dest="$1" py
+  py="$(state_python)"
+  [ -n "$py" ] || return 1
+  "$py" - "$ZP_HOME/data" "$dest" "$STATE_LOCK" <<'PY'
+import fcntl, os, shutil, sys
+data, dest, lock_path = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(data, exist_ok=True)
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    for name in ("state.json", "state.db", "state.db-wal", "state.db-shm"):
+        src = os.path.join(data, name)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(dest, name))
+finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+PY
+}
+
+restore_state_files() { # restore_state_files <备份目录>
+  local src="$1" py
+  py="$(state_python)"
+  [ -n "$py" ] || return 1
+  "$py" - "$ZP_HOME/data" "$src" "$STATE_LOCK" <<'PY'
+import fcntl, os, shutil, sys
+data, src, lock_path = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(data, exist_ok=True)
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    # 先拿掉升级期间写下的库和 WAL, 否则 SQLite 会把新 WAL 重放到刚恢复的旧库上。
+    for name in ("state.db", "state.db-wal", "state.db-shm"):
+        path = os.path.join(data, name)
+        if os.path.exists(path):
+            os.remove(path)
+    for name in ("state.db", "state.db-wal", "state.db-shm", "state.json"):
+        copied = os.path.join(src, name)
+        if os.path.isfile(copied):
+            shutil.copy2(copied, os.path.join(data, name))
+finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+PY
+}
 STATUS_FILE="$ZP_HOME/data/update.json"
 LOG_FILE="$ZP_HOME/data/update.log"
 BACKUP_DIR="$ZP_HOME/data/backups"
@@ -77,7 +228,16 @@ STAMP="$(date +%Y%m%d-%H%M%S)-$$"
 info() { printf '\033[1;34m[ZeroProxy]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[ZeroProxy]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ZeroProxy]\033[0m %s\n' "$*"; }
-fail() { printf '\033[1;31m[ZeroProxy]\033[0m %s\n' "$*"; exit 1; }
+fail() {
+  # 面板内升级由 systemd-run 把标准输出和标准错误都丢进 /dev/null (update.py)。
+  # 原因只 printf 的话, 面板只能看到 on_exit 改写后的「升级中断 (退出码 1)」。
+  printf '\033[1;31m[ZeroProxy]\033[0m %s\n' "$*" >&2
+  FAIL_DETAIL="$(printf '%s' "$*" | tr '\n\r\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
+  if [ -n "${LOG_FILE:-}" ]; then
+    printf 'FAIL %s\n' "$FAIL_DETAIL" >> "$LOG_FILE" 2>/dev/null || true
+  fi
+  exit 1
+}
 
 # ---------- 供应链完整性 (P1-2) ----------
 # 期望摘要来自同一 ref 的**原始 raw 地址** (独立于 tarball; 镜像只承担传输), 逐文件比对。
@@ -208,6 +368,7 @@ PLAN=()
 CURRENT=""
 STATUS_STATE="running"
 STATUS_MSG="升级进行中"
+FAIL_DETAIL=""
 FROM_VERSION="unknown"
 TO_VERSION="unknown"
 STARTED_AT="$(date +%s)"
@@ -215,7 +376,21 @@ FINISHED_AT=0
 CODE_BACKUP=""
 ROLLED_BACK=0
 
-json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000'; }
+json_escape() {
+  # 换行必须写成 \n。fail() 的说明是多行文本, 原样嵌进 update.json 会让整份进度
+  # 变成非法 JSON, 面板读回来是空对象, 失败原因等于被吞掉。
+  printf '%s' "$1" | awk '
+    BEGIN { ORS = "" }
+    {
+      gsub(/\\/, "\\\\")
+      gsub(/"/, "\\\"")
+      gsub(/\r/, "\\r")
+      gsub(/\t/, "\\t")
+      if (NR > 1) printf "\\n"
+      printf "%s", $0
+    }
+  '
+}
 
 steps_json() {
   local IFS=,
@@ -318,8 +493,14 @@ on_exit() {
   fi
   FINISHED_AT="$(date +%s)"
   STATUS_STATE="failed"
-  STATUS_MSG="升级中断 (退出码 $code), 已尝试回滚到升级前版本"
-  add_step false "升级中断" "退出码 $code; 详见 $LOG_FILE"
+  if [ -n "${FAIL_DETAIL:-}" ]; then
+    STATUS_MSG="$FAIL_DETAIL"
+    # 停在哪一步就记在哪一步 (下载 / 校验清单都还没 add_step, current 仍是这一步的名字)
+    add_step false "${CURRENT:-升级中断}" "$FAIL_DETAIL"
+  else
+    STATUS_MSG="升级中断 (退出码 $code), 已尝试回滚到升级前版本"
+    add_step false "升级中断" "退出码 $code; 详见 $LOG_FILE"
+  fi
   rollback
   write_status
   warn "升级失败, 详见 $LOG_FILE"
@@ -338,8 +519,8 @@ rollback() {
   rm -rf "$ZP_HOME/zeroproxy" "$ZP_HOME/static"
   if [ -d "$CODE_BACKUP/zeroproxy" ]; then cp -r "$CODE_BACKUP/zeroproxy" "$ZP_HOME/zeroproxy"; fi
   if [ -d "$CODE_BACKUP/static" ]; then cp -r "$CODE_BACKUP/static" "$ZP_HOME/static"; fi
-  if [ -f "$CODE_BACKUP/state.json" ]; then
-    cp -f "$CODE_BACKUP/state.json" "$STATE_FILE"
+  if [ -f "$CODE_BACKUP/state.json" ] || [ -f "$CODE_BACKUP/state.db" ]; then
+    restore_state_files "$CODE_BACKUP" || warn "状态库回滚失败 (state.json / state.db)"
   fi
   # 依赖清单与脚本自身
   if [ -f "$CODE_BACKUP/requirements.txt" ]; then
@@ -440,12 +621,19 @@ fi
 # ---------- 0. 只检查版本 ----------
 if [ "$ZP_CHECK_ONLY" = "1" ]; then
   SKIP_STATUS=1
-  REMOTE_JSON="$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null || true)"
-  REMOTE_SHA="$(printf '%s' "$REMOTE_JSON" | sed -n 's/.*"sha": *"\([0-9a-f]\{7,\}\)".*/\1/p' | head -1)"
   info "当前版本: v$FROM_VERSION"
-  info "远端分支: $ZP_REPO@$ZP_REF ${REMOTE_SHA:+(${REMOTE_SHA:0:7})}"
-  info "面板内也可直接查看: 仪表盘 → 程序更新"
+  if ! REMOTE_VERSION="$(remote_panel_version)"; then
+    warn "检查失败: 读不到远端版本 ($ZP_REPO@$ZP_REF)"
+    cleanup_self_dir
+    exit 1
+  fi
+  info "远端版本: v$REMOTE_VERSION ($ZP_REPO@$ZP_REF)"
   cleanup_self_dir
+  if [ "$(parse_version "$REMOTE_VERSION")" \> "$(parse_version "$FROM_VERSION")" ]; then
+    info "有新版本: v$FROM_VERSION → v$REMOTE_VERSION"
+    exit 2
+  fi
+  info "已是最新"
   exit 0
 fi
 
@@ -457,8 +645,8 @@ rm -rf "$CODE_BACKUP"          # 保证目录不存在: 否则 cp -r 会套出 z
 mkdir -p "$CODE_BACKUP"
 cp -r "$ZP_HOME/zeroproxy" "$CODE_BACKUP/zeroproxy"
 cp -r "$ZP_HOME/static" "$CODE_BACKUP/static"
-if [ -f "$STATE_FILE" ]; then
-  cp -f "$STATE_FILE" "$CODE_BACKUP/state.json"
+if [ -f "$STATE_FILE" ] || [ -f "$STATE_DB" ]; then
+  backup_state_files "$CODE_BACKUP" || fail "备份 state.json / state.db 失败"
 fi
 # P2-10: 升级会改的**运行版本组成**全部一起备份 —— 只备份代码与 state 的话,
 # 回滚出来可能变成"旧代码 + 新依赖 + 新 systemd 单元", 面板照样起不来。
@@ -479,8 +667,8 @@ fi
 if ls -1dt "$BACKUP_DIR"/code-* >/dev/null 2>&1; then
   ls -1dt "$BACKUP_DIR"/code-* 2>/dev/null | tail -n +6 | while read -r old; do rm -rf "$old"; done
 fi
-ok "已备份当前代码 / 依赖清单 / systemd 单元 / state.json → $CODE_BACKUP"
-add_step true "备份代码与 state.json" "$(basename "$CODE_BACKUP") (最近 5 份自动保留; 含单元与依赖清单)"
+ok "已备份当前代码 / 依赖清单 / systemd 单元 / state.json 与 state.db → $CODE_BACKUP"
+add_step true "备份代码与 state.json" "$(basename "$CODE_BACKUP") (最近 5 份自动保留; 含单元、依赖清单与 state.db)"
 
 trap on_exit EXIT
 
@@ -493,25 +681,22 @@ fetch_tarball() { # fetch_tarball <输出文件>
   ZP_TARBALL_SHA=""
   # 先把分支 / tag 解析成提交 SHA, 再按 SHA 下载 —— `archive/refs/heads/<分支>.tar.gz`
   # 在推送后会被 CDN 缓存一小会儿, 刚发完版就升级会**装到上一个版本的代码**
-  # (面板上显示成 "v2.6.28 → v2.6.28", 用户以为没升级)。SHA 是不可变快照, 没有这个问题;
-  # 拿不到 SHA (API 被挡) 就退回原来的三级兜底, 并给分支/tag 地址带时间戳强制回源。
-  sha="$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null \
-        | sed -n 's/.*"sha": *"\([0-9a-f]\{40\}\)".*/\1/p' | head -1 || true)"
-  # 每个前缀 (直连 / gh-proxy / hk.gh-proxy) 依次试 SHA 快照与带时间戳的分支、tag:
-  # 直连不通的机器靠反代照样能升级 —— 这是用户唯一的自救通道。
-  local -a urls=() stamp
-  stamp="$(date +%s)"
+  # (面板上显示成 "v2.6.28 → v2.6.28", 用户以为没升级)。SHA 是不可变快照, 没有这个问题。
+  # 拿不到 SHA 就中止, 不再改下可能过期的分支包。
+  sha="$(resolve_commit_sha || true)"
+  # 没有提交 SHA 就不下载: 分支包可能是 CDN 上的旧树, 不能当成这次升级成功。
+  if [ -z "$sha" ]; then
+    DL_ERR="读不到提交 SHA (api.github.com 直连与 github.com commits atom 都失败)"
+    return 1
+  fi
+  # 只下这个提交的不可变快照。镜像顺序与 GH_MIRRORS 相同。
+  local -a urls=()
   for prefix in "${GH_MIRRORS[@]}"; do
-    [ -n "$sha" ] && urls+=("$prefix/$ZP_REPO/archive/$sha.tar.gz")
-    urls+=(
-      "$prefix/$ZP_REPO/archive/refs/heads/$ZP_REF.tar.gz?t=$stamp"
-      "$prefix/$ZP_REPO/archive/refs/tags/$ZP_REF.tar.gz?t=$stamp"
-    )
+    urls+=("$prefix/$ZP_REPO/archive/$sha.tar.gz")
   done
-  urls+=("$GH_API/repos/$ZP_REPO/tarball/$ZP_REF")
   for url in "${urls[@]}"; do
     curl -fsSL --connect-timeout 10 --max-time 180 -o "$out" "$url" 2>"$err" || { rm -f "$out"; continue; }
-    if tar -tzf "$out" >/dev/null 2>&1; then ZP_TARBALL_SHA="$sha"; rm -f "$err"; return 0; fi
+    if tar -tzf "$out" >/dev/null 2>&1; then note_fetched_sha "$url" "$sha"; rm -f "$err"; return 0; fi
     rm -f "$out"
   done
   DL_ERR="$(tail -1 "$err" 2>/dev/null || true)"

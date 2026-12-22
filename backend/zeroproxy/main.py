@@ -201,8 +201,21 @@ def _change_guard_loop(stop: threading.Event, home: str) -> None:
         try:
             if change_guard.due(config.load_state()):
                 routes.rollback_network_change()  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001, S112
-            # A transient disk/service error must not disable the watchdog.
+        except Exception as exc:  # noqa: BLE001
+            # 回滚函数自己会把 apply 失败写成 rollback_failed。这里接住的是它抛出来的
+            # 异常: 不记下来的话状态仍停在「等待确认」, 界面看不到原因, 看门狗每秒空转。
+            detail = f"{type(exc).__name__}: {exc}"[:200]
+            print(f"[zeroproxy] 网络变更自动回滚失败: {detail}", file=sys.stderr)  # noqa: T201
+            try:
+                with config.locked():
+                    state = config.load_state()
+                    pending = state.get("pending_change") or {}
+                    if pending.get("state") in change_guard.ACTIVE:
+                        pending.update(state="rollback_failed", error=detail)
+                        config.audit(state, "network_rollback_failed", f"{pending.get('id', '')}: {detail}", actor="watchdog")
+                        config.save_state(state)
+            except Exception as record_exc:  # noqa: BLE001
+                print(f"[zeroproxy] 回滚失败原因没能写入状态: {record_exc}", file=sys.stderr)  # noqa: T201
             continue
 
 

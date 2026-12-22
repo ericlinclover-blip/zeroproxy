@@ -15,6 +15,7 @@ from typing import Any
 
 import hashlib
 import io
+import json
 import os
 import subprocess
 import time
@@ -358,3 +359,32 @@ def test_sha256sums_manifest_matches_the_tree(home: Any) -> Any:  # noqa: ANN401
             "SHA256SUMS 与代码不同步, 这些文件的摘要对不上: " + ", ".join(stale[:10])
             + " —— 发布前跑 `bash scripts/gen_sha256sums.sh` 并一起提交",
         )
+
+
+def test_commit_sha_is_the_commit_not_the_last_file_blob() -> None:
+    """GitHub commits API 的一行 JSON 里有几十个 sha, 必须取提交本身而不是最后一个文件 blob。."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # noqa: PTH100, PTH120
+    commit = "a" * 40
+    payload = json.dumps(
+        {
+            "sha": commit,
+            "commit": {"tree": {"sha": "c" * 40}},
+            "files": [{"filename": "scripts/bump_version.py", "sha": "b" * 40}],
+        },
+        separators=(",", ":"),
+    )
+    env = os.environ.copy()
+    env["ZP_PRINT_COMMIT_SHA"] = "1"
+    for script in ("upgrade.sh", "install.sh"):
+        for grep_only in ("0", "1"):
+            env["ZP_COMMIT_SHA_GREP_ONLY"] = grep_only
+            proc = subprocess.run(  # noqa: S603
+                ["bash", os.path.join(root, script)],  # noqa: PTH118, S607
+                input=payload,
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            assert proc.returncode == 0, (script, grep_only, proc.stderr)  # noqa: S101
+            assert proc.stdout.strip() == commit, (script, grep_only, proc.stdout, proc.stderr)  # noqa: S101

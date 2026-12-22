@@ -2536,19 +2536,24 @@ def test_installers_wire_up_the_terminal_shortcut() -> Any:  # noqa: ANN401
 def test_updaters_fetch_a_fresh_snapshot_not_a_cached_branch() -> Any:  # noqa: ANN401
     """按分支下载会被 CDN 缓存 —— 推送后几分钟内升级会装到**上一个版本**的代码。.
 
-    真机上踩到过: 面板显示 "v2.6.28 → v2.6.28", 用户以为没升级。所以两个脚本都要
-    (a) 先把分支/tag 解析成提交 SHA 并按 SHA 下载 (不可变快照), (b) 拿不到 SHA 时
-    给分支/tag 的地址带上时间戳强制回源。.
+    真机上踩到过: 面板显示 "v2.6.28 → v2.6.28", 用户以为没升级。两个脚本都要先把
+    分支/tag 解析成提交 SHA 并按 SHA 下载 (不可变快照)。install.sh 拿不到 SHA 时
+    仍退回分支/tag 地址, 并带时间戳强制回源; upgrade.sh 拿不到 SHA 就中止, 不再
+    下载可能过期的分支包。.
     .
     """
     from pathlib import Path  # noqa: PLC0415
 
     root = Path(__file__).resolve().parents[2]
-    for name in ("install.sh", "upgrade.sh"):
-        text = (root / name).read_text(encoding="utf-8")
+    install = (root / "install.sh").read_text(encoding="utf-8")
+    upgrade = (root / "upgrade.sh").read_text(encoding="utf-8")
+    for name, text in (("install.sh", install), ("upgrade.sh", upgrade)):
         assert "repos/$ZP_REPO/commits/$" in text, f"{name}: 没有先解析提交 SHA"  # noqa: S101
         assert "archive/$sha.tar.gz" in text, f"{name}: 没有按 SHA 下载"  # noqa: S101
-        assert "?t=" in text, f"{name}: 退路没有破缓存 (分支快照会被 CDN 缓存住)"  # noqa: S101
+    assert "?t=" in install, "install.sh: 退路没有破缓存 (分支快照会被 CDN 缓存住)"  # noqa: S101
+    assert "archive/refs/heads/$ZP_REF" not in upgrade, "upgrade.sh: 仍会下载可能被 CDN 缓存的分支包"  # noqa: S101
+    assert "archive/refs/tags/$ZP_REF" not in upgrade, "upgrade.sh: 仍会下载可能被 CDN 缓存的 tag 包"  # noqa: S101
+    assert "读不到提交 SHA" in upgrade, "upgrade.sh: 拿不到 SHA 时没有中止"  # noqa: S101
 
 
 def cli_wrapper_mark() -> str:
@@ -3711,6 +3716,35 @@ def test_apply_gen_nginx_is_hard_failure_without_etc_write(client: Any, configur
     monkeypatch.setattr(nginx_config, "write_nginx_conf", lambda state: (False, str(home / "nginx")))  # noqa: ARG005
     ok, detail = apply.gen_nginx(config.load_state())
     assert ok is False and "无法写入" in detail  # noqa: PT018, S101
+
+
+def test_nginx_restore_failure_is_included_in_the_step_detail(home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401
+    """Nginx -t 失败后如果旧配置也恢复不了, 步骤说明里要写出恢复失败。."""
+    from zeroproxy import apply, nginx_config, services  # noqa: PLC0415
+
+    target = home / "nginx" / "zeroproxy.conf"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("old-config\n", encoding="utf-8")
+    monkeypatch.setattr(services, "is_prod", lambda: False)
+    monkeypatch.setattr(nginx_config, "write_nginx_conf", lambda state: (True, str(target)))  # noqa: ARG005
+    monkeypatch.setattr(services, "bin_path", lambda name: "/usr/sbin/nginx" if name == "nginx" else None)
+    monkeypatch.setattr(services, "run", lambda cmd, timeout=30, env=None: (False, "nginx: configuration broken"))  # noqa: ARG005
+
+    def restore_boom(snapshot: Any) -> Any:  # noqa: ANN401, ARG001
+        """restore_boom。."""
+        return "恢复旧 nginx 配置失败: disk full"
+
+    real_restore = apply._restore_nginx_files  # noqa: SLF001
+    monkeypatch.setattr(apply, "_restore_nginx_files", restore_boom)
+    ok, detail = apply.gen_nginx({"configured": True})
+    assert ok is False  # noqa: S101
+    assert "nginx -t 未通过" in detail and "恢复旧 nginx 配置失败" in detail  # noqa: PT018, S101
+
+    monkeypatch.setattr(apply, "_restore_nginx_files", real_restore)
+    blocked = home / "blocked-nginx-path"
+    blocked.mkdir()
+    err = apply._restore_nginx_files({str(blocked): b"old"})  # noqa: SLF001
+    assert "恢复旧 nginx 配置失败" in err and str(blocked) in err  # noqa: PT018, S101
 
 
 def test_apply_reapply_persists_steps(client: Any, configured: Any, home: Any) -> Any:  # noqa: ANN401, ARG001

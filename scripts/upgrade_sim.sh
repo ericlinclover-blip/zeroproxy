@@ -168,6 +168,38 @@ while [ $# -gt 0 ]; do
     *) url="$1"; shift ;;
   esac
 done
+COMMIT_SHA=1111111111111111111111111111111111111111
+BLOB_SHA=2222222222222222222222222222222222222222
+if [ -n "${ZP_SIM_CURL_LOG:-}" ]; then
+  printf '%s\n' "$url" >> "$ZP_SIM_CURL_LOG"
+fi
+# 严格模式复现 GitHub commits API: 一行 JSON 里提交 sha 在前、文件 blob 在后。
+# blob 的 archive / 清单必须 404; 只有提交 sha 才给包和 SHA256SUMS。
+if [ "${ZP_SIM_STRICT_SHA:-0}" = "1" ]; then
+  case "$url" in
+    *"$BLOB_SHA"*) exit 22 ;;
+  esac
+  if [ -z "$out" ] && printf '%s' "$url" | grep -q 'api.github.com/.*/commits/'; then
+    printf '{"sha":"%s","files":[{"filename":"scripts/bump_version.py","sha":"%s"}]}' \
+      "$COMMIT_SHA" "$BLOB_SHA"
+    exit 0
+  fi
+fi
+if [ "${ZP_SIM_NO_SHA:-0}" = "1" ] && [ -z "$out" ] && printf '%s' "$url" | grep -qE 'api.github.com/.*/commits/|\.atom'; then
+  exit 22
+fi
+# 新脚本必须先拿到提交 SHA 才下载。非严格模式也要回答 commits API, 否则升级会在下载前失败。
+if [ -z "$out" ] && printf '%s' "$url" | grep -q 'api.github.com/.*/commits/'; then
+  printf '{"sha":"%s"}\n' "$COMMIT_SHA"
+  exit 0
+fi
+if [ -z "$out" ] && printf '%s' "$url" | grep -q '__init__.py'; then
+  if [ -n "${ZP_SIM_REMOTE_VERSION:-}" ]; then
+    printf '__version__ = "%s"\n' "$ZP_SIM_REMOTE_VERSION"
+    exit 0
+  fi
+  exit 22
+fi
 if [ -n "$out" ]; then
   case "$url" in
     *SHA256SUMS*)
@@ -208,6 +240,10 @@ run_upgrade() { # run_upgrade <trigger> [tarball] [panel|file]
     ZP_SIM_TARBALL="$tarball" ZP_SYSTEMD_DIR="$SIM/systemd-units" ZP_SELF_DIR="$self_dir" \
     ZP_SIM_SUMS="$SIM/new.SHA256SUMS" ZP_SIM_SUMS_BAD="$SIM/bad.SHA256SUMS" \
     ZP_SIM_BAD_SUMS="${SIM_SERVE_BAD_SUMS:-0}" \
+    ZP_SIM_STRICT_SHA="${ZP_SIM_STRICT_SHA:-0}" \
+    ZP_SIM_NO_SHA="${ZP_SIM_NO_SHA:-0}" \
+    ZP_SIM_REMOTE_VERSION="${ZP_SIM_REMOTE_VERSION:-}" \
+    ZP_SIM_CURL_LOG="${ZP_SIM_CURL_LOG:-}" \
     ZP_LETSENCRYPT_DIR="$SIM/letsencrypt" \
     "${runner[@]}" 2>&1 | tee "$SIM/upgrade-$trigger-$mode.log"
   return "${PIPESTATUS[0]}"
@@ -466,9 +502,29 @@ else
   bad "update.json 内容不符合预期"
 fi
 
+# 新脚本已经装进 ZP_HOME, 上面的进度断言也已经读完 update.json。
+# 再用一份和线上一样的 commits JSON (提交 sha 在前、文件 blob 在后) 升一次:
+# 必须去下提交快照、按这个提交取 SHA256SUMS, 不能去碰文件 blob。
+section "[2c-sha] commits API 多 sha JSON 解析成提交本身, 而不是最后一个文件 blob"
+: > "$SIM/curl-strict.log"
+ZP_SIM_STRICT_SHA=1
+ZP_SIM_CURL_LOG="$SIM/curl-strict.log"
+set +e; run_upgrade sim-sha "$SIM/new.tar.gz" file; SHA_RC=$?; set -e
+ZP_SIM_STRICT_SHA=0
+ZP_SIM_CURL_LOG=""
+echo "    退出码 $SHA_RC"
+[ "$SHA_RC" = "0" ] && ok "多 sha JSON 下升级退出码 0" || bad "多 sha JSON 下升级退出码 $SHA_RC (期望 0)"
+if grep -q "/archive/1111111111111111111111111111111111111111.tar.gz" "$SIM/curl-strict.log" \
+   && grep -q "1111111111111111111111111111111111111111/SHA256SUMS" "$SIM/curl-strict.log" \
+   && ! grep -q "2222222222222222222222222222222222222222" "$SIM/curl-strict.log"; then
+  ok "下载和校验清单都钉在提交 SHA 上, 没有去要文件 blob"
+else
+  bad "提交 SHA 解析错了, curl 记录: $(tr '\n' ' ' < "$SIM/curl-strict.log")"
+fi
+
 BACKUP="$(ls -1dt "$HOME_DIR"/data/backups/code-* 2>/dev/null | head -1 || true)"
-if [ -n "$BACKUP" ] && [ -f "$BACKUP/state.json" ] && [ -d "$BACKUP/zeroproxy" ]; then
-  ok "备份留存: $(basename "$BACKUP") (旧代码 + state.json)"
+if [ -n "$BACKUP" ] && [ -f "$BACKUP/state.json" ] && [ -f "$BACKUP/state.db" ] && [ -d "$BACKUP/zeroproxy" ]; then
+  ok "备份留存: $(basename "$BACKUP") (旧代码 + state.json + state.db)"
 else
   bad "备份目录不符合预期: ${BACKUP:-无}"
 fi
@@ -509,12 +565,16 @@ import sys
 
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 assert data["state"] == "failed", data
-assert any(not s["ok"] for s in data["steps"]), data["steps"]
+blob = " ".join(
+    [data.get("message") or ""]
+    + [s.get("detail") or "" for s in data["steps"] if not s.get("ok")]
+)
+assert "SHA256SUMS" in blob and ("校验失败" in blob or "不一致" in blob), data
 PY
 then
-  ok "校验失败落成 update.json=failed (面板能显示失败原因)"
+  ok "校验失败落成 update.json=failed, 并且失败原因写进了进度文件"
 else
-  bad "校验失败没有写进 update.json"
+  bad "校验失败没有写进 update.json, 或进度文件里看不到 SHA256SUMS 失败原因"
 fi
 NODES_AFTER_SUMS="$(grep -c '"tag"' "$HOME_DIR/xray/config.json" || true)"
 [ "${NODES_AFTER_SUMS:-0}" -ge 4 ] && ok "校验失败没有破坏现有部署 (入站仍有 $NODES_AFTER_SUMS 个)" \
@@ -577,16 +637,47 @@ import sys
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 assert data["state"] == "failed", data
 assert data["trigger"] == "sim-fail", data
-assert any(not s["ok"] for s in data["steps"]), data["steps"]
+blob = " ".join([data.get("message") or ""] + [s.get("detail") or "" for s in data["steps"]])
+assert "下载" in blob, data
 PY
 then
-  ok "update.json 记为 failed 并带上失败步骤"
+  ok "update.json 记为 failed, 并且写明是下载失败"
 else
-  bad "失败状态没落盘"
+  bad "失败状态没落盘, 或进度文件里看不到下载失败"
 fi
 NODES_AFTER_FAIL="$(grep -c '"tag"' "$HOME_DIR/xray/config.json" || true)"
 [ "${NODES_AFTER_FAIL:-0}" -ge 4 ] && ok "失败的升级没有破坏现有部署 (入站仍有 $NODES_AFTER_FAIL 个)" \
   || bad "失败的升级把配置弄坏了 (入站 $NODES_AFTER_FAIL 个)"
+
+# 拿不到提交 SHA 时不许改下分支包。分支包可能是 CDN 上的旧树。
+section "[3b] 提交 SHA 全部读失败时中止, 不去下分支包"
+: > "$SIM/curl-nosha.log"
+ZP_SIM_NO_SHA=1
+ZP_SIM_CURL_LOG="$SIM/curl-nosha.log"
+set +e; run_upgrade sim-nosha "$SIM/new.tar.gz" file >/dev/null 2>&1; NOSHA_RC=$?; set -e
+ZP_SIM_NO_SHA=0
+ZP_SIM_CURL_LOG=""
+[ "$NOSHA_RC" != "0" ] && ok "读不到提交 SHA 时升级返回非 0 ($NOSHA_RC)" \
+  || bad "读不到提交 SHA 却返回 0"
+if grep -q "refs/heads" "$SIM/curl-nosha.log"; then
+  bad "读不到提交 SHA 仍去下载了分支包"
+else
+  ok "读不到提交 SHA 时没有改下分支包"
+fi
+
+section "[4] ZP_CHECK_ONLY 用退出码区分检查失败、有新版本、已是最新"
+LOCAL_VER="$(sed -n 's/^__version__ *= *"\([^"]*\)".*/\1/p' "$HOME_DIR/zeroproxy/__init__.py")"
+run_check() { # run_check <远端版本或空>
+  PATH="$BIN_DIR:$PATH" ZP_HOME="$HOME_DIR" ZP_CHECK_ONLY=1 \
+    ZP_SIM_REMOTE_VERSION="$1" ZP_SYSTEMD_DIR="$SIM/systemd-units" \
+    bash "$HOME_DIR/upgrade.sh" >/dev/null 2>&1
+}
+set +e; run_check "$LOCAL_VER"; CHECK_SAME=$?; set -e
+set +e; run_check "9.9.9"; CHECK_NEW=$?; set -e
+set +e; run_check ""; CHECK_FAIL=$?; set -e
+[ "$CHECK_SAME" = "0" ] && ok "远端版本不高于本地时退出码 0" || bad "已是最新却退出 $CHECK_SAME"
+[ "$CHECK_NEW" = "2" ] && ok "远端有新版本时退出码 2" || bad "有新版本却退出 $CHECK_NEW"
+[ "$CHECK_FAIL" = "1" ] && ok "读不到远端版本时退出码 1" || bad "检查失败却退出 $CHECK_FAIL"
 
 echo
 if [ "$FAILURES" = "0" ]; then
