@@ -19,7 +19,7 @@ import ipaddress
 import os
 import re
 
-from . import config
+from . import config, services
 from .config import WS_PATH, paths
 
 _TEMPLATE = """\
@@ -314,14 +314,24 @@ def build_nginx_conf(state: dict) -> str:
     domain = (state.get("domain") or "").strip()
     # 未配置域名时去掉域名面板块 (只有默认自签块, 供引导阶段用);  # noqa: ERA001
     # 443 域名入口块同理 —— 没有域名就没有证书可用。
-    tls_block = _TLS_DOMAIN_BLOCK if domain else ""
+    # IP 直连模式 (v5.1.0): 443 入口只在真实域名时生成 (IP 模式下没有"域名入口"可言);
+    # 8899 面板块只要有 host (IP 或域名) 就保留 —— IP 模式靠它 + 自签证书进面板。
+    use_domain = bool(domain) and services.is_domain(domain)
+    tls_block = _TLS_DOMAIN_BLOCK if use_domain else ""
     conf = _TEMPLATE.replace("@PANEL_DOMAIN_BLOCK@", _PANEL_DOMAIN_BLOCK if domain else "")
     conf = conf.replace("@TLS_DOMAIN_BLOCK@", tls_block)
+    redirect_host = domain if use_domain else "$host"
+    if domain and not use_domain:
+        redirect_host = (
+            f"[{domain}]:{config.PANEL_PORT}" if ":" in domain
+            else f"{domain}:{config.PANEL_PORT}"
+        )
     subs = {
         "DOMAIN": domain,
         # 空域名时: server_name 用 `_` (兜底), 跳转目标退回 $host (绝不能拼出 https:///)
-        "PORT80_SERVER_NAME": domain or "_",
-        "REDIRECT_HOST": domain or "$host",
+        # IP 直连: server_name 同样退回 `_`, 让正则兜底块接管并按 REDIRECT_HOST 跳转
+        "PORT80_SERVER_NAME": domain if use_domain else "_",
+        "REDIRECT_HOST": redirect_host,
         "WS_PORT": state["ports"]["ws_internal"],
         "WSPATH": WS_PATH,
         "WWW": p["www"],

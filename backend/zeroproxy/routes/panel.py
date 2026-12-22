@@ -12,9 +12,19 @@ def setup(payload: SetupIn, request: Request) -> Any:  # noqa: ANN401, C901, D40
     password = payload.password
 
     if not domain:
-        return _err("请输入域名")
+        # v5.1.0 无域名首通: 留空时自动回填本机公网 IP (先读缓存快照, 再同步探测一次)。
+        domain = str(services.public_ip().get("ip") or "").strip()
+        if not domain:
+            domain = str(services.refresh_public_ip(timeout=5).get("ip") or "").strip()
+        if domain and not _is_ip(domain):
+            domain = ""  # 回显服务返回了不像 IP 的东西: 当探测失败处理
+        if not domain:
+            return _err(
+                "域名留空, 且没有探测到本机公网 IP —— 请手动填写这台服务器的 IP "
+                "(如 203.0.113.5) 或域名 (如 proxy.example.com); 域名之后可随时补填",
+            )
     if not (_DOMAIN_RE.match(domain) or _is_ip(domain)):
-        return _err("域名格式无效 (示例: proxy.example.com)")
+        return _err("域名格式无效 (可选, 可后补; 示例: proxy.example.com, 留空则自动使用服务器 IP)")
     try:   # 与「面板设置」/ 终端 z 命令共用同一份校验 (见 account.py)
         username = account.validate_username(username)
         account.validate_password(password)
@@ -85,7 +95,12 @@ def setup(payload: SetupIn, request: Request) -> Any:  # noqa: ANN401, C901, D40
                     "created_at": current["created_at"] or int(time.time()),
                 },
             )
-            return True, "已在内存中准备, 证书成功后再提交"
+            detail = "已在内存中准备, 证书成功后再提交"
+            if not services.is_domain(domain):
+                # IP 直连模式 (v5.1.0): 443 WS 入口这轮不启用; 补填域名后由换域名流程自动恢复
+                detail = "已在内存中准备 (IP 直连模式, 443 入口待补域名)"
+                current.setdefault("nodes", {})["vless-ws"] = False
+            return True, detail
 
         def commit_state(current: Any, t: Any=0) -> Any:  # noqa: ANN401, ARG001
             """commit_state。."""

@@ -52,7 +52,7 @@
       <div class="auth-heading"><span class="eyebrow">首次使用 / SETUP</span><h1 id="setup-title" tabindex="-1">初始化面板</h1><p>只需填写以下信息，其余交给 ZeroProxy。</p></div>
       <form id="setup-form" class="auth-form" method="post" action="/api/setup">
         <fieldset id="setup-fields">
-          <div class="field"><label for="in-domain">服务器域名</label><input id="in-domain" name="domain" autocomplete="off" placeholder="proxy.example.com" spellcheck="false" autocapitalize="none" required aria-describedby="domain-help"><small id="domain-help">请先将域名的 DNS 记录解析到本服务器。</small></div>
+          <div class="field"><label for="in-domain">服务器域名（可选）</label><input id="in-domain" name="domain" autocomplete="off" placeholder="留空则先用 IP 直连（如 proxy.example.com）" spellcheck="false" autocapitalize="none" aria-describedby="domain-help"><small id="domain-help"><strong>填域名</strong>：自动签 443 正式证书，全 5 节点可用。<br><strong>先留空</strong>：走 IP + 8899 面板与 Reality/Hysteria2，3 分钟先用起来，日后随时在设置补填。</small></div>
           <div class="field"><label for="in-user">管理员用户名</label><input id="in-user" name="username" autocomplete="username" minlength="2" maxlength="32" pattern="[A-Za-z0-9._\-]{2,32}" title="2–32 位字母、数字、点、下划线或短横线" placeholder="例如：admin" spellcheck="false" autocapitalize="none" required></div>
           <div class="field"><label for="in-pass">管理员密码</label><div class="auth-password"><input id="in-pass" name="password" autocomplete="new-password" type="password" placeholder="设置 6–128 位密码" minlength="6" maxlength="128" required aria-describedby="setup-pass-help"><button type="button" class="password-toggle" data-password="in-pass" aria-label="显示管理员密码" aria-pressed="false">显示</button></div><small id="setup-pass-help">仅用于面板登录；节点凭据会独立生成。</small></div>
         </fieldset>
@@ -152,6 +152,10 @@
     <div id="network-change-panel" class="note hidden" role="region" aria-label="网络变更确认"></div>
     <div id="apply-strip" class="hidden" aria-live="polite"></div>
     <div id="smart-triage" class="smart-triage" role="region" aria-label="智能状态建议"></div>
+    <section class="card first-device-card hidden" id="first-device-card" aria-label="连接第一台设备"></section>
+    <div class="first-device-reopen hidden" id="first-device-reopen">
+      <button type="button" class="btn ghost small" id="btn-first-device-reopen">显示「连接第一台设备」引导</button>
+    </div>
     <section class="network-summary" id="network-summary" aria-label="网络概况与下一步">
       <div><span class="muted fs-sm">路线检查</span><b id="summary-health">等待检查</b><small id="summary-proof">尚无验证证据</small></div>
       <div><span class="muted fs-sm">设备状态</span><b id="summary-devices">正在读取</b><small id="summary-device-note"></small></div>

@@ -269,3 +269,10 @@ AWG 需要匹配的工具与协议：
 - 前端安全与体验：`views/setup.js` 增加明文 HTTP 初始化告警与 ≥12 位强密码实时提示；`views/wireguard.js` 增加 AWG 兼容风险显式提示；`views/traffic.js` 默认折叠 `#adv-expert-details`。
 - 校验清单：执行 `scripts/gen_sha256sums.sh` 重建 `SHA256SUMS`，纳入新增 3 个路由模块与改动后的前端文件。
 - **边界（如实）**：尚未在真实 VPS / OpenWrt 上进行在线更新与端到端流量验收；`Ed25519` 供应链签名与无域名完整首通路径仍待独立立项。
+
+## v5.0.2 → v5.1.0：无域名首通、首连引导与 OpenWrt 进度可视化（2026-12-22）
+
+- 无域名首通：`setup` 允许留空域名并自动回填公网 IP（IP 模式仅启用免域名节点与 `https://IP:8899`，补填域名自动恢复 443 与 `vless-ws`）；新增 3 个回归用例。
+- 体验升级：首页新增 `#first-device-card` 三步直连卡；初始化页 `#in-domain` 设为可选；OpenWrt 卡片新增静态 4 段进度条与 4 类失败态白话按钮；亮色模式文字对比度拉稳并收敛普通卡片 `backdrop-filter`。
+- 卫生与校验：清理未跟踪 `.venv-ci/` 并写入 `.gitignore`；重建 `SHA256SUMS`（124 个文件）；修复 `#first-device-card` 的工作区归属登记。
+- **边界（如实）**：未在真实 VPS 上做无域名 `setup` 到真实客户端/OpenWrt 的端到端流量验收；`Ed25519` 供应链签名待确认私钥方案后独立推进。

@@ -349,12 +349,69 @@ function installationCard(d) {
   </div>`;
 }
 
+function openwrtProgressBar({ step, failReason, failActionLabel, failActionAttr }) {
+  const labels = ["① 待执行", "② 安装中", "③ 体检中", "④ 已全屋变绿"];
+  const items = labels.map((text, idx) => {
+    const n = idx + 1;
+    let cls = "owrt-step";
+    if (failReason && n === step) cls += " err";
+    else if (n < step || (step === 4 && !failReason)) cls += " done";
+    else if (n === step) cls += " active";
+    return `<li class="${cls}">${text}</li>`;
+  }).join("");
+  const failHtml = failReason ? `
+    <div class="banner bad owrt-fail-bar" role="alert">
+      <span>${esc(failReason)}</span>
+      ${failActionLabel ? `<button type="button" class="btn small" ${failActionAttr}>${esc(failActionLabel)}</button>` : ""}
+    </div>` : "";
+  return `<ol class="owrt-steps" aria-label="OpenWrt 接入进度">${items}</ol>${failHtml}`;
+}
+
+function deviceProgressBar(d) {
+  const job = d.installation;
+  const applied = String(d.applied_rev || "");
+  const downloaded = String(d.downloaded_rev || "");
+  const synced = Boolean(applied) && (!downloaded || applied === downloaded);
+  if (job?.status === "failed" || job?.status === "interrupted") {
+    return openwrtProgressBar({
+      step: 2,
+      failReason: job.error || "下载或安装未完成：请检查路由器外网连通后，重新执行同一安装命令续装。",
+      failActionLabel: "重新生成安装命令",
+      failActionAttr: 'data-owrt-repair="pair"',
+    });
+  }
+  if (job?.status === "running") {
+    return openwrtProgressBar({ step: 2 });
+  }
+  if (!d.online) {
+    return openwrtProgressBar({
+      step: 3,
+      failReason: "超时未收到路由器心跳：请确认路由器与服务器网络互通后重跑命令。",
+      failActionLabel: "重新生成安装命令",
+      failActionAttr: 'data-owrt-repair="pair"',
+    });
+  }
+  if (d.diagnostic?.state === "completed" && Object.values(d.diagnostic.stages || {}).includes("failed")) {
+    return openwrtProgressBar({
+      step: 3,
+      failReason: "路由器体检未通过：部分阶段检查失败，请点击排查逐项修复。",
+      failActionLabel: "查看排查",
+      failActionAttr: `data-diag="${escAttr(d.id)}"`,
+    });
+  }
+  if (d.online && d.running && synced) {
+    return openwrtProgressBar({ step: 4 });
+  }
+  return openwrtProgressBar({ step: 3 });
+}
+
 function deviceCard(d) {
   const tpl = TPL_LABEL[d.template ?? ""] || d.template || "跟随面板";
   const meta = [d.os, d.arch, d.ip].filter(Boolean).join(" · ");
   return `
   <div class="dev-card ${d.connected ? "on" : ""} ${d.online ? "" : "off"}">
     <div class="dev-body">
+      ${deviceProgressBar(d)}
       <div class="dev-top">
         <b class="dev-name">${esc(d.name || "路由器")}</b>
         ${statusPill(d)}
@@ -449,8 +506,18 @@ function installCard(dash) {
 
 function pairCard(dash) {
   const left = Math.max(0, Math.floor((pairInfo.expires_at - Date.now() / 1000) / 60));
+  const expired = pairInfo.expires_at * 1000 <= Date.now();
+  const progress = expired
+    ? openwrtProgressBar({
+        step: 1,
+        failReason: "本次配对命令已过期，请重新生成后在路由器终端执行。",
+        failActionLabel: "重新生成安装命令",
+        failActionAttr: 'data-owrt-repair="pair"',
+      })
+    : openwrtProgressBar({ step: 1 });
   return `
   <div class="cmd-card">
+    ${progress}
     <div class="cmd-head">
       <b>在路由器终端里粘贴这一行</b>
       <span class="muted fs-xs">约 ${left} 分钟内有效</span>
@@ -512,6 +579,9 @@ function bind(dash, routers) {
   if (copy) copy.onclick = () => copyText(pairInfo.command);
   const add = $("#btn-add-device");
   if (add) add.onclick = makePairCode;
+  document.querySelectorAll('[data-owrt-repair="pair"]').forEach((btn) => {
+    btn.onclick = makePairCode;
+  });
   document.querySelectorAll("[data-core-prepare]").forEach((el) => {
     el.onclick = () => prepareCore(el.dataset.corePrepare);
   });

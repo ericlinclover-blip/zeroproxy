@@ -376,7 +376,7 @@ def _domain_preflight(new_domain: str, current: str) -> tuple[bool, str]:
         )
     return True, ""
 
-def _domain_pipeline(new_domain: str, progress: Any=None) -> tuple[list[dict], str]:  # noqa: ANN401
+def _domain_pipeline(new_domain: str, progress: Any=None) -> tuple[list[dict], str]:  # noqa: ANN401, C901
     """换域名的完整闭环。返回 (步骤, 错误)；失败时分别报告部署与运行回退结果。."""
     steps: list[dict] = []
     total = 1 + len(apply.STEP_NAMES) + 1
@@ -406,6 +406,11 @@ def _domain_pipeline(new_domain: str, progress: Any=None) -> tuple[list[dict], s
             old_cert = copy.deepcopy(state.get("cert") or {})
             state["domain"] = new_domain
             state["cert"] = cert_state
+            # IP 直连 → 真实域名 (v5.1.0): 自动恢复 setup 时停用的 443 WS 入口节点
+            if services.is_domain(new_domain) and not services.is_domain(old_domain):
+                flags = state.get("nodes")
+                if isinstance(flags, dict) and flags.get("vless-ws") is False:
+                    flags["vless-ws"] = True
             pending = state.get("pending_change") or {}
             if pending.get("kind") == "domain" and pending.get("state") == "applying":
                 pending["target"] = change_guard.fingerprint(state, pending["keys"])

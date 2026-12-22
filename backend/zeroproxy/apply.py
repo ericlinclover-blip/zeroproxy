@@ -532,7 +532,8 @@ def _wanted_ports(state: dict) -> list[tuple[int, str, str]]:  # noqa: C901
     for entry in chain_cfg.get("entries") or []:
         if entry.get("enabled", True) and entry.get("local_port"):
             want.append((int(entry["local_port"]), "tcp", f"链式中转入站 ({entry.get('label') or entry.get('id')})"))  # noqa: PERF401
-    if state.get("domain"):
+    # IP 直连模式 (v5.1.0): 443 只在真实域名时开启 (IP 模式不生成域名入口块)
+    if state.get("domain") and services.is_domain(state["domain"]):
         want.append((443, "tcp", "Nginx 443 (WS 入口)"))
     return want
 

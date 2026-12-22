@@ -483,6 +483,23 @@ dialog.modal-mask::backdrop { background: transparent; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .qr-tip { color: var(--sub); font-size: 11.5px; margin-top: 9px; }
+.owrt-steps {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+  margin: 0 0 12px; padding: 0; list-style: none;
+}
+.owrt-step {
+  padding: 7px 8px; border-radius: var(--radius-sm);
+  border: 1px solid var(--border-soft); background: var(--bg-soft);
+  font-size: var(--fs-xs); color: var(--sub); text-align: center; font-weight: 500;
+}
+.owrt-step.done { border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+.owrt-step.active { border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.owrt-step.err { border-color: color-mix(in srgb, var(--err) 55%, transparent); color: var(--err); background: color-mix(in srgb, var(--err) 10%, transparent); font-weight: 600; }
+.owrt-fail-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; }
+@media (max-width: 600px) {
+  .owrt-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .toast {
   position: fixed; top: 68px; right: 20px; left: auto; bottom: auto;
   transform: translateY(-8px);

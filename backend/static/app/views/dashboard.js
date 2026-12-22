@@ -4,7 +4,7 @@
  *    1) 使用后端 fingerprint 做智能轮询间隔
  *    2) 渲染用 rAF 批次合并
  */
-import { $, toast, copyText, show } from "../lib/dom.js";
+import { $, esc, toast, copyText, show } from "../lib/dom.js";
 import { api, sleep, sessionState, markDisconnected } from "../lib/api.js";
 import { readToken, rememberToken } from "../lib/bootstrap.js";
 import { snapshotDraftInputs, restoreDraftInputs } from "../lib/drafts.js";
@@ -136,6 +136,7 @@ export function renderDash(quiet) {
   renderKpis();
   renderDashboardBanner();
   renderTriage();
+  renderFirstDeviceCard();
   renderNetworkSummary();
   renderChangePanel();
   renderTaskHistory(S.dash.recent_jobs, S.dash.runtime);
@@ -143,6 +144,129 @@ export function renderDash(quiet) {
   else renderUpdate();
   if (!quiet) { $("#diag-list").innerHTML = ""; $("#diag-actions").classList.add("hidden"); }
   restoreDraftInputs(drafts);
+}
+
+const FIRST_DEVICE_DISMISS_KEY = "zp-first-device-dismissed";
+
+export function renderFirstDeviceCard() {
+  const card = $("#first-device-card");
+  const reopen = $("#first-device-reopen");
+  if (!card || !S.dash) return;
+  const ds = S.dash.devices || {};
+  const hasDevices = (ds.count || 0) > 0 || (ds.items || []).length > 0;
+  let dismissed = false;
+  try { dismissed = localStorage.getItem(FIRST_DEVICE_DISMISS_KEY) === "1"; } catch {}
+
+  if (hasDevices) {
+    card.classList.add("hidden");
+    if (reopen) reopen.classList.add("hidden");
+    return;
+  }
+  if (dismissed) {
+    card.classList.add("hidden");
+    if (reopen) {
+      reopen.classList.remove("hidden");
+      const btnReopen = $("#btn-first-device-reopen");
+      if (btnReopen) {
+        btnReopen.onclick = () => {
+          try { localStorage.removeItem(FIRST_DEVICE_DISMISS_KEY); } catch {}
+          renderFirstDeviceCard();
+        };
+      }
+    }
+    return;
+  }
+
+  if (reopen) reopen.classList.add("hidden");
+  card.classList.remove("hidden");
+
+  const fmts = S.dash.subscription_formats || {};
+  const clashUrl = fmts.clash || fmts.singbox || fmts.base64 || "";
+  const qrFmt = fmts.clash ? "clash" : fmts.singbox ? "singbox" : "base64";
+  const links = S.dash.deep_links || {};
+  const desktopApp = links.clash ? "clash" : links.singbox ? "singbox" : links.shadowrocket ? "shadowrocket" : "";
+  const desktopUrl = desktopApp ? links[desktopApp] : "";
+  const activePair = (ds.pairing_sessions || []).find((p) => p.command && p.expires_at * 1000 > Date.now());
+
+  card.innerHTML = `
+    <div class="first-device-head">
+      <div>
+        <h2>连接第一台设备</h2>
+        <span class="muted fs-xs">选一种方式，3 分钟内完成首次连通；接入路由器后本卡会自动收起。</span>
+      </div>
+      <button type="button" class="btn ghost small" id="btn-first-device-dismiss">我已连上，收起</button>
+    </div>
+    <div class="first-device-grid">
+      <div class="first-device-tile">
+        <div>
+          <h3>① 手机扫码</h3>
+          <p>打开 Shadowrocket、Stash、Clash Meta 或 sing-box，扫码直接导入订阅。</p>
+        </div>
+        <div class="first-device-actions">
+          <button type="button" class="btn primary" id="fd-phone-qr">显示订阅二维码</button>
+        </div>
+      </div>
+      <div class="first-device-tile">
+        <div>
+          <h3>② 电脑导入</h3>
+          <p>复制订阅链接粘贴到客户端，或直接唤起本机已安装的代理软件。</p>
+        </div>
+        <div class="first-device-actions">
+          <button type="button" class="btn primary" id="fd-desktop-copy">复制订阅链接</button>
+          ${desktopUrl ? `<button type="button" class="btn ghost" id="fd-desktop-open">一键唤起客户端</button>` : ""}
+        </div>
+      </div>
+      <div class="first-device-tile">
+        <div>
+          <h3>③ OpenWrt 全屋</h3>
+          <p>在路由器 SSH 粘贴一行安装命令，家中手机、电脑、电视全部自动接管。</p>
+        </div>
+        <div class="first-device-actions">
+          ${activePair ? `<button type="button" class="btn primary" id="fd-openwrt-copy">复制安装命令</button>` : `<a class="btn primary" href="#sec-clients" id="fd-openwrt-go">去生成安装命令 ↗</a>`}
+        </div>
+      </div>
+    </div>`;
+
+  const dismissBtn = $("#btn-first-device-dismiss");
+  if (dismissBtn) {
+    dismissBtn.onclick = () => {
+      try { localStorage.setItem(FIRST_DEVICE_DISMISS_KEY, "1"); } catch {}
+      renderFirstDeviceCard();
+    };
+  }
+  const qrBtn = $("#fd-phone-qr");
+  if (qrBtn) {
+    qrBtn.onclick = () => {
+      if (!clashUrl) { toast("暂无可用订阅链接"); return; }
+      const q = `format=${encodeURIComponent(qrFmt)}`;
+      openQr({
+        title: "订阅二维码",
+        sub: `${SUB_FMT_LABEL[qrFmt] || qrFmt} 订阅 · 手机 App 扫码导入`,
+        link: clashUrl,
+        svg: `/api/subscription/qr?img=svg&${q}`,
+        png: `/api/subscription/qr?size=8&${q}`,
+        file: `zeroproxy-sub-${qrFmt}.png`,
+      });
+    };
+  }
+  const copyBtn = $("#fd-desktop-copy");
+  if (copyBtn) {
+    copyBtn.onclick = () => {
+      if (clashUrl) copyText(clashUrl);
+      else toast("暂无可用订阅链接");
+    };
+  }
+  const openBtn = $("#fd-desktop-open");
+  if (openBtn && desktopUrl) {
+    openBtn.onclick = () => {
+      toast(`正在唤起 ${desktopApp} 客户端…`);
+      window.location.href = desktopUrl;
+    };
+  }
+  const owrtCopy = $("#fd-openwrt-copy");
+  if (owrtCopy && activePair) {
+    owrtCopy.onclick = () => copyText(activePair.command);
+  }
 }
 
 export function renderNetworkSummary() {
