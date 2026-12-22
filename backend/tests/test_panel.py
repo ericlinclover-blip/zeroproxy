@@ -3831,7 +3831,11 @@ def test_apply_skips_services_whose_config_did_not_change(client: Any, configure
     # 5) 端到端: 第一次配置确实变了才重启, 第二次一模一样 → 一个都不重启
     (home / "xray" / "config.json").write_text("{}\n", encoding="utf-8")
     calls.clear()
-    assert apply.reapply(config.load_state())[5]["ok"] is True  # noqa: S101
+    steps = apply.reapply(config.load_state())
+    assert len(steps) > 5, [  # noqa: S101, PLR2004
+        (s.get("name"), s.get("ok"), s.get("detail")) for s in steps
+    ]
+    assert steps[5]["ok"] is True  # noqa: S101
     assert calls == ["xray"], calls  # noqa: S101
     calls.clear()
     again = apply.reapply(config.load_state())

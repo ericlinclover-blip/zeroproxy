@@ -2925,6 +2925,10 @@ def test_datapath_wiring_is_complete_and_caps_says_what_it_chose(tmp_path: Any) 
     root = str(tmp_path)
     script = (
         f'ZP_DIR="{root}"\n'
+        # 排除 /usr/sbin: compute_ipv6_cap 用 command -v ip6tables 探测, GitHub runner
+        # 上有而 macOS/精简容器上没有 —— 统一成"没有"才能锁定同一分支 (redirect 只能
+        # v4 且必须说出原因)。其余探测全走 NET_* 环境变量, 不受 PATH 影响。
+        'PATH=/usr/bin:/bin\n'
         "NET_TUN=1; NET_NFT=1; NET_TPROXY=1; NET_REDIRECT=1; NET_EBPF=0\n"
         'CAPS_WHY_TUN=""; CAPS_WHY_TPROXY="tproxy 不行"; CAPS_WHY_REDIRECT=""; CAPS_WHY_EBPF="内核太老"\n'
         'DATAPATH=""; COVERED=""\n'
