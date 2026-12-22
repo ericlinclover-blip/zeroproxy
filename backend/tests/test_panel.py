@@ -3800,6 +3800,14 @@ def test_apply_skips_services_whose_config_did_not_change(client: Any, configure
         nginx_config, "write_nginx_conf",
         lambda state: (True, str(home / "nginx" / "zeroproxy.conf")),  # noqa: ARG005
     )
+    # CI runner 镜像自带 nginx: mock 掉写入后 `nginx -t` 仍会真跑, 读系统配置、
+    # 非 root 打不开系统 error log 必失败。本用例只关心"配置没变就跳过重启",
+    # 把 nginx 二进制藏掉跳过那步校验 (与 macOS / 精简容器无 nginx 时对齐)。
+    _real_bin_path = services.bin_path
+    monkeypatch.setattr(
+        services, "bin_path",
+        lambda name: "" if name == "nginx" else _real_bin_path(name),
+    )
 
     state = config.load_state()
     wanted = {int(port) for port, _, _ in apply._wanted_ports(state)}  # noqa: SLF001
@@ -4984,7 +4992,7 @@ def test_corrupt_state_stops_the_panel_instead_of_reinitialising(client: Any, co
         "/api/setup",
         json={"domain": DOMAIN, "username": USERNAME, "password": PASSWORD, "token": ""},
     )
-    assert setup.status_code in (403, 503)  # noqa: S101
+    assert setup.status_code in (403, 503), setup.text  # noqa: S101
 
 
 def test_setup_refuses_without_token_when_initialization_traces_exist(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
