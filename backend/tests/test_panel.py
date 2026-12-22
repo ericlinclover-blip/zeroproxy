@@ -3936,6 +3936,17 @@ def test_renew_endpoint_reapplies_configs_when_cert_changes(client, home, config
     assert config.load_state()["cert"]["type"] == "letsencrypt"
 
 
+def test_renew_runs_certbot_outside_the_config_lock(client, configured, monkeypatch):
+    """certbot 最长 300s: 期间 locked() 必须已释放, 否则登录/心跳全堵住。"""
+    from zeroproxy import config, services
+
+    held = []
+    monkeypatch.setattr(services, "renew_cert", lambda st: held.append(config.lock_held_here()) or (True, "ok"))
+    client.post("/api/login", json={"username": USERNAME, "password": PASSWORD})
+    assert client.post("/api/renew").status_code == 200
+    assert held == [False]
+
+
 def test_renew_letsencrypt_refreshes_not_after_and_forces_renewal(configured, home, monkeypatch):
     """LE 续期后 state.not_after 必须回读磁盘, 且 certbot 必须 --force-renewal。"""
     import time

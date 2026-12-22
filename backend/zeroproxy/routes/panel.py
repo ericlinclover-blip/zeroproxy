@@ -1392,7 +1392,9 @@ def renew(request: Request):
         if not _require_auth(state, request):
             return _err("未登录", 401)
         before = (state.get("cert") or {}).get("cert_file", "")
-        ok, detail = services.renew_cert(state)
+    # certbot 最长 300s: 锁内跑会把登录/心跳/订阅全堵住 (与诊断同理, 见 diagnose)。
+    ok, detail = services.renew_cert(state)
+    with config.locked():
         config.audit(state, "renew_cert", detail, actor=_client_ip(request))
         steps: list[dict] = []
         job: dict | None = None
