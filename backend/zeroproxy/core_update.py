@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -46,15 +47,29 @@ def _asset_names(core: str) -> tuple[str, ...]:
     return ()
 
 
+#: 与 upgrade.sh 的 GH_MIRRORS 同一顺序: 自建反代、直连、gh-proxy、hk.gh-proxy。
+#: 只套在 github.com 的发行页和下载地址上。api.github.com 反代不接, 只直连。
+_GITHUB_PREFIXES = (
+    "https://github.i3.pub/",
+    "",
+    "https://gh-proxy.com/",
+    "https://hk.gh-proxy.com/",
+)
+
+
 def _request(url: str, timeout: int) -> Any:  # noqa: ANN401
     return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ZeroProxy"}), timeout=timeout)  # noqa: S310
 
 
-def _release(core: str, version: str = "") -> dict:
+def _candidates(url: str) -> list[str]:
+    """github.com 地址按镜像顺序展开; API 与测试用的非 GitHub 地址保持原样。."""
+    if not url.startswith("https://github.com/"):
+        return [url]
+    return [prefix + url if prefix else url for prefix in _GITHUB_PREFIXES]
+
+
+def _release_from_api(core: str, version: str, release: dict) -> dict:
     _, repo, _, prefix = CORES[core]
-    ref = f"tags/{prefix}{version}" if version else "latest"
-    with _request(f"https://api.github.com/repos/{repo}/releases/{ref}", 6) as response:
-        release = json.loads(response.read(2 * 1024 * 1024))
     tag = release.get("tag_name", "")
     latest = tag.removeprefix(prefix)
     if release.get("draft") or release.get("prerelease") or tag != prefix + latest or not _STABLE.fullmatch(latest):
@@ -73,6 +88,121 @@ def _release(core: str, version: str = "") -> dict:
                     "url": f"https://github.com/{repo}/releases/download/{tag}/{name}"}
     msg = "上游未提供与本机架构匹配且带 SHA-256 的发行包"
     raise ValueError(msg)
+
+
+def _redirect_location(url: str, timeout: int) -> str:
+    """读一次跳转的 Location, 不跟随。镜像上的 releases/latest 用它拿 tag。."""
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:  # noqa: ANN401, ARG002, PLR0913, PLR0917
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    request = urllib.request.Request(url, headers={"User-Agent": "ZeroProxy"})  # noqa: S310
+    try:
+        opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code in {301, 302, 303, 307, 308}:
+            return exc.headers.get("Location") or ""
+        raise
+    return ""
+
+
+def _read_mirrored(url: str, timeout: int, limit: int) -> bytes:
+    last: Exception | None = None
+    for candidate in _candidates(url):
+        try:
+            with _request(candidate, timeout) as response:
+                return response.read(limit)
+        except OSError as exc:  # noqa: PERF203
+            last = exc
+    msg = "镜像与直连都读不到发行文件"
+    raise OSError(msg) from last
+
+
+def _content_length(url: str) -> int:
+    last: Exception | None = None
+    for candidate in _candidates(url):
+        try:
+            with _request(candidate, 8) as response:
+                headers = getattr(response, "headers", None)
+                length = headers.get("Content-Length") if headers is not None else None
+                if length and str(length).isdigit() and 0 < int(length) <= MAX_ASSET:
+                    return int(length)
+        except OSError as exc:  # noqa: PERF203
+            last = exc
+    msg = "读不到发行包大小"
+    raise OSError(msg) from last
+
+
+def _latest_tag(repo: str) -> str:
+    last: Exception | None = None
+    for candidate in _candidates(f"https://github.com/{repo}/releases/latest"):
+        try:
+            location = _redirect_location(candidate, 4)
+        except OSError as exc:
+            last = exc
+            continue
+        match = re.search(r"/releases/tag/([^/?#]+)", location)
+        if match:
+            return match.group(1)
+    msg = "无法读取最新发行版"
+    raise OSError(msg) from last
+
+
+def _digest_for(core: str, repo: str, tag: str, asset: str) -> str:
+    base = f"https://github.com/{repo}/releases/download/{tag}"
+    if core == "xray":
+        text = _read_mirrored(f"{base}/{asset}.dgst", 8, 4096).decode("utf-8", "replace")
+        match = re.search(r"SHA2-256=\s*([0-9a-fA-F]{64})", text)
+        if match:
+            return match.group(1).lower()
+    else:
+        text = _read_mirrored(f"{base}/hashes.txt", 8, 1024 * 1024).decode("utf-8", "replace")
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].endswith("/" + asset) and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):  # noqa: PLR2004
+                return parts[0].lower()
+    msg = "上游未提供与本机架构匹配且带 SHA-256 的发行包"
+    raise ValueError(msg)
+
+
+def _release_from_github(core: str, version: str) -> dict:
+    """_release_from_github。."""
+    _, repo, _, prefix = CORES[core]
+    tag = prefix + version if version else _latest_tag(repo)
+    latest = tag.removeprefix(prefix)
+    if tag != prefix + latest or not _STABLE.fullmatch(latest):
+        msg = "上游未返回稳定发行版"
+        raise ValueError(msg)
+    if version and latest != version:
+        msg = "发行版本与确认的版本不一致"
+        raise ValueError(msg)
+    last: Exception | None = None
+    for name in _asset_names(core):
+        url = f"https://github.com/{repo}/releases/download/{tag}/{name}"
+        try:
+            size = _content_length(url)
+            digest = _digest_for(core, repo, tag, name)
+        except (OSError, ValueError) as exc:
+            last = exc
+            continue
+        return {"version": latest, "digest": digest, "size": size, "url": url}
+    msg = "上游未提供与本机架构匹配且带 SHA-256 的发行包"
+    raise ValueError(msg) from last
+
+
+def _release(core: str, version: str = "") -> dict:
+    _, repo, _, prefix = CORES[core]
+    ref = f"tags/{prefix}{version}" if version else "latest"
+    # 发行 JSON 只问 api.github.com 直连。反代不接 API, 套前缀只会空等超时。
+    try:
+        with _request(f"https://api.github.com/repos/{repo}/releases/{ref}", 6) as response:
+            release = json.loads(response.read(2 * 1024 * 1024))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return _release_from_github(core, version)
+    if not isinstance(release, dict):
+        return _release_from_github(core, version)
+    return _release_from_api(core, version, release)
 
 
 def _binary(core: str) -> Path:
@@ -139,11 +269,11 @@ def start(core: str, version: str) -> tuple[bool, str]:
     return True, "核心升级已排队"
 
 
-def _download(release: dict, target: Path) -> None:
+def _download_from(url: str, release: dict, target: Path) -> None:
     digest = hashlib.sha256()
     size = 0
     deadline = time.monotonic() + 180
-    with _request(release["url"], 15) as response, target.open("wb") as out:
+    with _request(url, 15) as response, target.open("wb") as out:
         while chunk := response.read(256 * 1024):
             size += len(chunk)
             if size > release["size"] or time.monotonic() > deadline:
@@ -154,6 +284,23 @@ def _download(release: dict, target: Path) -> None:
     if size != release["size"] or digest.hexdigest() != release["digest"]:
         msg = "发行包大小或 SHA-256 校验失败"
         raise ValueError(msg)
+
+
+def _download(release: dict, target: Path) -> None:
+    last: Exception | None = None
+    for candidate in _candidates(release["url"]):
+        try:
+            _download_from(candidate, release, target)
+        except (OSError, ValueError) as exc:  # noqa: PERF203
+            last = exc
+            with contextlib.suppress(OSError):
+                target.unlink()
+        else:
+            return
+    if isinstance(last, ValueError):
+        raise last
+    msg = "发行包下载失败"
+    raise ValueError(msg) from last
 
 
 def _running_binary(core: str, binary: Path) -> bool:

@@ -102,6 +102,67 @@ GH_API="https://api.github.com"
 GH_MIRRORS=("https://github.i3.pub/$GH" "$GH" "https://gh-proxy.com/$GH" "https://hk.gh-proxy.com/$GH")
 VENV="$ZP_HOME/venv"
 STATE_FILE="$ZP_HOME/data/state.json"
+STATE_DB="$ZP_HOME/data/state.db"
+STATE_LOCK="$ZP_HOME/data/state.lock"
+
+# 状态快照必须和面板的 save_state 互斥: 面板用 data/state.lock 上 flock,
+# 而且先写 state.db 再写 state.json。不持锁就拷, 可能拷到半截库;
+# 回滚只换 JSON 时, 较新的库还会被 load_state 按 mtime 选回来。
+# 本机没有 flock 命令 (macOS 演练), 用 Python 的 fcntl.flock, 与面板同一把锁。
+state_python() {
+  if [ -x "${VENV:-}/bin/python" ]; then
+    printf '%s' "$VENV/bin/python"
+  else
+    command -v python3 || true
+  fi
+}
+
+backup_state_files() { # backup_state_files <备份目录>
+  local dest="$1" py
+  py="$(state_python)"
+  [ -n "$py" ] || return 1
+  "$py" - "$ZP_HOME/data" "$dest" "$STATE_LOCK" <<'PY'
+import fcntl, os, shutil, sys
+data, dest, lock_path = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(data, exist_ok=True)
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    for name in ("state.json", "state.db", "state.db-wal", "state.db-shm"):
+        src = os.path.join(data, name)
+        if os.path.isfile(src):
+            shutil.copy2(src, os.path.join(dest, name))
+finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+PY
+}
+
+restore_state_files() { # restore_state_files <备份目录>
+  local src="$1" py
+  py="$(state_python)"
+  [ -n "$py" ] || return 1
+  "$py" - "$ZP_HOME/data" "$src" "$STATE_LOCK" <<'PY'
+import fcntl, os, shutil, sys
+data, src, lock_path = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(data, exist_ok=True)
+fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    # 先拿掉升级期间写下的库和 WAL, 否则 SQLite 会把新 WAL 重放到刚恢复的旧库上。
+    for name in ("state.db", "state.db-wal", "state.db-shm"):
+        path = os.path.join(data, name)
+        if os.path.exists(path):
+            os.remove(path)
+    for name in ("state.db", "state.db-wal", "state.db-shm", "state.json"):
+        copied = os.path.join(src, name)
+        if os.path.isfile(copied):
+            shutil.copy2(copied, os.path.join(data, name))
+finally:
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    os.close(fd)
+PY
+}
 STATUS_FILE="$ZP_HOME/data/update.json"
 LOG_FILE="$ZP_HOME/data/update.log"
 BACKUP_DIR="$ZP_HOME/data/backups"
@@ -413,8 +474,8 @@ rollback() {
   rm -rf "$ZP_HOME/zeroproxy" "$ZP_HOME/static"
   if [ -d "$CODE_BACKUP/zeroproxy" ]; then cp -r "$CODE_BACKUP/zeroproxy" "$ZP_HOME/zeroproxy"; fi
   if [ -d "$CODE_BACKUP/static" ]; then cp -r "$CODE_BACKUP/static" "$ZP_HOME/static"; fi
-  if [ -f "$CODE_BACKUP/state.json" ]; then
-    cp -f "$CODE_BACKUP/state.json" "$STATE_FILE"
+  if [ -f "$CODE_BACKUP/state.json" ] || [ -f "$CODE_BACKUP/state.db" ]; then
+    restore_state_files "$CODE_BACKUP" || warn "状态库回滚失败 (state.json / state.db)"
   fi
   # 依赖清单与脚本自身
   if [ -f "$CODE_BACKUP/requirements.txt" ]; then
@@ -532,8 +593,8 @@ rm -rf "$CODE_BACKUP"          # 保证目录不存在: 否则 cp -r 会套出 z
 mkdir -p "$CODE_BACKUP"
 cp -r "$ZP_HOME/zeroproxy" "$CODE_BACKUP/zeroproxy"
 cp -r "$ZP_HOME/static" "$CODE_BACKUP/static"
-if [ -f "$STATE_FILE" ]; then
-  cp -f "$STATE_FILE" "$CODE_BACKUP/state.json"
+if [ -f "$STATE_FILE" ] || [ -f "$STATE_DB" ]; then
+  backup_state_files "$CODE_BACKUP" || fail "备份 state.json / state.db 失败"
 fi
 # P2-10: 升级会改的**运行版本组成**全部一起备份 —— 只备份代码与 state 的话,
 # 回滚出来可能变成"旧代码 + 新依赖 + 新 systemd 单元", 面板照样起不来。
@@ -554,8 +615,8 @@ fi
 if ls -1dt "$BACKUP_DIR"/code-* >/dev/null 2>&1; then
   ls -1dt "$BACKUP_DIR"/code-* 2>/dev/null | tail -n +6 | while read -r old; do rm -rf "$old"; done
 fi
-ok "已备份当前代码 / 依赖清单 / systemd 单元 / state.json → $CODE_BACKUP"
-add_step true "备份代码与 state.json" "$(basename "$CODE_BACKUP") (最近 5 份自动保留; 含单元与依赖清单)"
+ok "已备份当前代码 / 依赖清单 / systemd 单元 / state.json 与 state.db → $CODE_BACKUP"
+add_step true "备份代码与 state.json" "$(basename "$CODE_BACKUP") (最近 5 份自动保留; 含单元、依赖清单与 state.db)"
 
 trap on_exit EXIT
 

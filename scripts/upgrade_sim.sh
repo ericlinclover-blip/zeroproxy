@@ -506,8 +506,8 @@ else
 fi
 
 BACKUP="$(ls -1dt "$HOME_DIR"/data/backups/code-* 2>/dev/null | head -1 || true)"
-if [ -n "$BACKUP" ] && [ -f "$BACKUP/state.json" ] && [ -d "$BACKUP/zeroproxy" ]; then
-  ok "备份留存: $(basename "$BACKUP") (旧代码 + state.json)"
+if [ -n "$BACKUP" ] && [ -f "$BACKUP/state.json" ] && [ -f "$BACKUP/state.db" ] && [ -d "$BACKUP/zeroproxy" ]; then
+  ok "备份留存: $(basename "$BACKUP") (旧代码 + state.json + state.db)"
 else
   bad "备份目录不符合预期: ${BACKUP:-无}"
 fi

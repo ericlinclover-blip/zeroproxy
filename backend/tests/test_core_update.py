@@ -33,6 +33,68 @@ def test_check_uses_architecture_and_official_digest(monkeypatch: Any) -> Any:  
         core_update._release("hysteria2", "2.14.1")  # noqa: SLF001
 
 
+def test_release_api_stays_direct_and_download_tries_mirrors_in_order(monkeypatch: Any, tmp_path: Any) -> Any:  # noqa: ANN401
+    """发行 API 只直连; 包下载按自建反代、直连的顺序回退。."""
+    digest = "a" * 64
+    release = {"tag_name": "v26.11.9", "assets": [
+        {"name": "Xray-linux-64.zip", "digest": "sha256:" + digest, "size": 4},
+    ]}
+    monkeypatch.setattr(core_update.platform, "machine", lambda: "x86_64")
+    requested: list[str] = []
+
+    def response(url: Any, timeout: Any) -> Any:  # noqa: ANN401, ARG001
+        """response。."""
+        requested.append(url)
+        if "api.github.com" in url:
+            return io.BytesIO(json.dumps(release).encode())
+        if url.startswith("https://github.i3.pub/"):
+            msg = "mirror down"
+            raise OSError(msg)
+        return io.BytesIO(b"pack")
+
+    monkeypatch.setattr(core_update, "_request", response)
+    info = core_update._release("xray", "26.11.9")  # noqa: SLF001
+    assert requested == ["https://api.github.com/repos/XTLS/Xray-core/releases/tags/v26.11.9"]  # noqa: S101
+    assert info["url"] == "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip"  # noqa: S101
+    dest = tmp_path / "asset"
+    payload = b"pack"
+    info = {**info, "size": len(payload), "digest": hashlib.sha256(payload).hexdigest()}
+    core_update._download(info, dest)  # noqa: SLF001
+    assert dest.read_bytes() == payload  # noqa: S101
+    assert requested[1].startswith("https://github.i3.pub/https://github.com/")  # noqa: S101
+    assert requested[2] == info["url"]  # noqa: S101
+
+
+def test_release_falls_back_to_github_pages_when_api_is_down(monkeypatch: Any) -> Any:  # noqa: ANN401
+    """API 直连失败时, 用反代接得住的 github.com 发行页和校验文件, 不把 API 套上反代。."""
+    monkeypatch.setattr(core_update.platform, "machine", lambda: "x86_64")
+    digest = "b" * 64
+    seen: list[str] = []
+
+    class _Resp(io.BytesIO):
+        headers = {"Content-Length": "12"}  # noqa: RUF012
+
+    def response(url: Any, timeout: Any) -> Any:  # noqa: ANN401, ARG001
+        """response。."""
+        seen.append(url)
+        if "api.github.com" in url:
+            msg = "api blocked"
+            raise OSError(msg)
+        if url.endswith(".dgst"):
+            return io.BytesIO(f"SHA2-256= {digest}\n".encode())
+        return _Resp(b"")
+
+    monkeypatch.setattr(core_update, "_request", response)
+    monkeypatch.setattr(
+        core_update, "_redirect_location",
+        lambda url, timeout: "https://github.com/XTLS/Xray-core/releases/tag/v26.11.9",  # noqa: ARG005
+    )
+    info = core_update._release("xray")  # noqa: SLF001
+    assert info["version"] == "26.11.9" and info["digest"] == digest and info["size"] == 12  # noqa: PLR2004, PT018, S101
+    assert all("api.github.com" not in url or url.startswith("https://api.github.com/") for url in seen)  # noqa: S101
+    assert any(url.startswith("https://github.i3.pub/https://github.com/") for url in seen)  # noqa: S101
+
+
 def test_checksum_rejects_wrong_payload(monkeypatch: Any, tmp_path: Any) -> Any:  # noqa: ANN401
     """test_checksum_rejects_wrong_payload。."""
     payload = b"upstream"
