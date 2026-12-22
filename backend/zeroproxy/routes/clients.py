@@ -1,5 +1,7 @@
 """设备与路由器客户端路由: /api/devices/* 与 /c/*。."""  # noqa: CPY001.
+import base64
 from typing import Any
+from urllib.parse import urlencode
 
 from .common import *  # noqa: F403
 from .panel import _dashboard_body, _landing_body
@@ -126,9 +128,35 @@ def _client_error_script(reason: str, hint: str) -> str:
         "exit 2\n"
     )
 
+def _mac_connect_bundle(state: dict, base: str, code: str, expires_at: int) -> dict[str, Any]:
+    """为 ZeroProxy for Mac 生成零参数一键配对载荷 (Deep Link + ZPM1 码 + .zpconnect 配置)."""
+    insecure = _panel_tls_skip_verify(state, base)
+    domain = str(state.get("domain") or "").strip()
+    query = urlencode({"panel": base, "code": code, "insecure": "1" if insecure else "0"})
+    payload = {"v": 1, "p": base, "c": code, "i": 1 if insecure else 0, "d": domain}
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    checksum = hashlib.sha256(raw).hexdigest()[:6]
+    return {
+        "insecure": insecure,
+        "deep_link": f"zeroproxy://pair?{query}",
+        "connect_code": f"ZPM1~{encoded}~{checksum}",
+        "profile_url": f"/api/devices/pair/{code}/profile",
+        "profile_payload": {
+            "format": "zeroproxy-mac-connect",
+            "version": 1,
+            "panel": base,
+            "domain": domain,
+            "code": code,
+            "insecure": insecure,
+            "expires_at": expires_at,
+        },
+    }
+
+
 @router.post("/api/devices/pair")
 def device_pair(payload: DevicePairIn, request: Request) -> Any:  # noqa: ANN401
-    """生成一次性配对码 + 可直接粘贴的安装命令。."""
+    """生成一次性配对码 + 可直接粘贴的安装命令 / Mac 一键唤起链接。."""
     with config.locked():
         state = load_state()
         if not _require_auth(state, request):
@@ -137,6 +165,7 @@ def device_pair(payload: DevicePairIn, request: Request) -> Any:  # noqa: ANN401
             return _err("面板尚未初始化", 409)
         entry = devices.create_pair_code(state, payload.label)
         base = share_links.panel_base_url(request, state)
+        mac = _mac_connect_bundle(state, base, entry["code"], int(entry["expires_at"]))
         config.audit(state, "device_pair", f"配对码 {entry['code'][:8]}… (30 分钟内有效)")
         save_state(state)
         return {
@@ -144,10 +173,40 @@ def device_pair(payload: DevicePairIn, request: Request) -> Any:  # noqa: ANN401
             "expires_at": entry["expires_at"],
             "url": f"{base}/c/{entry['code']}",
             "command": _install_command(
-                base, entry["code"], _panel_tls_skip_verify(state, base),
+                base, entry["code"], mac["insecure"],
             ),
+            "deep_link": mac["deep_link"],
+            "connect_code": mac["connect_code"],
+            "profile_url": mac["profile_url"],
+            "insecure": mac["insecure"],
             "ttl": devices.PAIR_TTL,
         }
+
+
+@router.get("/api/devices/pair/{code}/profile")
+def device_pair_profile(code: str, request: Request) -> Any:  # noqa: ANN401
+    """下载 .zpconnect 轻配对文件：Mac 双击即唤起 ZeroProxy App 零参数绑定。."""
+    with config.locked():
+        state = load_state()
+        if not _require_auth(state, request):
+            return _err("未登录", 401)
+        if not state["configured"]:
+            return _err("面板尚未初始化", 409)
+        entry = devices.pair_code_live(state, code)
+        if entry is None:
+            return _err("配对码无效或已过期，请重新生成", 404)  # noqa: RUF001
+        base = share_links.panel_base_url(request, state)
+        mac = _mac_connect_bundle(state, base, entry["code"], int(entry["expires_at"]))
+    safe_domain = re.sub(r"[^A-Za-z0-9.-]+", "-", str(state.get("domain") or "panel")).strip("-") or "panel"
+    body = json.dumps(mac["profile_payload"], indent=2, ensure_ascii=False) + "\n"
+    return Response(
+        body,
+        media_type="application/x-zeroproxy-connect+json; charset=utf-8",
+        headers={
+            "cache-control": "no-store",
+            "content-disposition": f'attachment; filename="ZeroProxy-{safe_domain}.zpconnect"',
+        },
+    )
 
 @router.get("/api/devices")
 def device_list(request: Request) -> Any:  # noqa: ANN401
@@ -796,12 +855,11 @@ def client_pair(payload: DeviceRegisterIn, request: Request) -> Any:  # noqa: AN
         if device is None:
             return _err(error, 403)
         base = share_links.panel_base_url(request, state)
-        # 这台设备马上就会来取内核。面板现在就开始取 —— 等它来的时候多半已经好了,
-        # 于是"首次安装卡在下载代理内核"这件事在装机前就消掉了 (取不到也不影响这次
-        # 配对: 路由器端会看到 503 + 一句人话, 并按进度重试)。
-        router_client.ensure_core_async(str(payload.arch or "").strip())
-        for name in router_client.GEO_FILES:
-            router_client.ensure_geo_async(name)
+        # 仅路由器设备需要面板侧预缓存 OpenWrt 内核与分流数据库
+        if device.get("kind") == "router":
+            router_client.ensure_core_async(str(payload.arch or "").strip())
+            for name in router_client.GEO_FILES:
+                router_client.ensure_geo_async(name)
         if len(devices.items(state)) != before_count:
             config.audit(state, "device_add", f"{device['name']} · {device['arch']} · {device['os']}")
         save_state(state)
@@ -809,6 +867,8 @@ def client_pair(payload: DeviceRegisterIn, request: Request) -> Any:  # noqa: AN
             "id": device["id"],
             "secret": secret,
             "name": device["name"],
+            "kind": device["kind"],
+            "domain": str(state.get("domain") or ""),
             "desired": bool(device["desired"]),
             "rev": devices.config_rev(state),
             # 能力位: 客户端据此判断"这台面板给不给分流数据库"。旧面板没有 /c/geo,
@@ -817,8 +877,9 @@ def client_pair(payload: DeviceRegisterIn, request: Request) -> Any:  # noqa: AN
             "geo": True,
             # 配对这一刻面板上这一档内核是否已经就绪 (信息位, 便于事后核对;
             # 路由器端真正依据的是 /c/bin 回 200 还是 503)。
-            "core_ready": router_client.core_ready(device["arch"]),
+            "core_ready": router_client.core_ready(device["arch"]) if device.get("kind") == "router" else True,
             "sub": f"{base}/c/sub/{device['id']}?k={secret}&format=clash&rules=smart",
+            "sub_singbox": f"{base}/c/sub/{device['id']}?format=singbox",
             "report": f"{base}/c/report",
         }
 
@@ -898,13 +959,16 @@ def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rule
     if fmt not in (
         "clash", "mihomo", "yaml", "yml",
         "provider", "nodes", "skeleton", "router-skeleton",
+        "singbox", "sing-box", "singbox-json", "json",
+        "singbox-next", "singbox14", "singbox-1.14", "singbox-new",
     ):
         fmt = "clash"
+    is_router = (device or {}).get("kind", "router") == "router"
     body, media_type = share_links.subscription_body(
         device_credentials.subscription_state(effective, device),
         fmt,
         tpl or rules,
-        router=True,
+        router=is_router,
         device=str(device.get("name") or ""),
         prefix=(prefix or "").strip()[:40],
         geo=bool(geo),

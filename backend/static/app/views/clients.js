@@ -17,6 +17,7 @@ import { openConfirm, openQr } from "../lib/dialog.js";
 let tab = "router";
 let bodySignature = "";
 let pairInfo = null;      // 刚生成的配对码 (含命令与有效期)
+let macPairInfo = null;   // 刚生成的 Mac 零参数配对信息 (Deep Link / .zpconnect / ZPM1 码)
 let busy = false;         // 生成命令 / 切换开关期间禁用按钮
 let syncTimers = {};      // device_id -> 轮询定时器
 const syncGenerations = {};
@@ -60,10 +61,11 @@ export function renderClients(dash) {
   });
 
   box.setAttribute("aria-labelledby", `client-tab-${tab}`);
-  const signature = tab === "router" ? "" : JSON.stringify([tab, dash.subscription_formats, dash.deep_links]);
+  const desktops = dev.items.filter((d) => d.kind === "desktop");
+  const signature = tab === "router" ? "" : JSON.stringify([tab, dash.subscription_formats, dash.deep_links, macPairInfo?.code || "", desktops.map((d) => [d.id, d.name, d.online, d.actual, d.version])]);
   const focusedId = box.contains(document.activeElement) ? document.activeElement.id : "";
   if (tab === "router") box.innerHTML = routerTab(dash, routers);
-  else if (signature !== bodySignature) box.innerHTML = mobileTab(dash, tab);
+  else if (signature !== bodySignature) box.innerHTML = mobileTab(dash, tab, desktops);
   bodySignature = signature;
   bind(dash, routers);
   if (focusedId && document.activeElement === document.body) {
@@ -549,8 +551,37 @@ export const CLIENT_APPS = [
 ];
 
 const CLIENT_FORMATS = { base64: "通用订阅 · Base64", clash: "Clash YAML", singbox: "sing-box JSON" };
-function mobileTab(dash, kind) {
-  return `<div class="client-hint">选择正在使用的客户端，导入对应格式。面板变更后需在客户端更新并应用订阅；面板无法确认外部客户端是否在线。</div>
+function macNativeCard(desktops) {
+  const macs = (desktops || []).filter((d) => /mac/i.test(d.os || "") || d.kind === "desktop");
+  const activePair = macPairInfo && macPairInfo.expires_at * 1000 > Date.now() ? macPairInfo : null;
+  const pairedHtml = macs.length
+    ? `<div class="mt-2">${macs.map((d) => `
+      <div class="row-between mt-1">
+        <span><b>${esc(d.name || "Mac")}</b> <span class="muted fs-xs">${esc([d.os, d.arch, d.version ? "v" + d.version : ""].filter(Boolean).join(" · "))}</span></span>
+        <span class="row">
+          <span class="pill ${d.online && d.actual ? "ok" : d.online ? "warn" : "other"}">${d.online && d.actual ? "已连接" : d.online ? "待机" : "离线"}</span>
+          <button type="button" class="btn ghost small danger" data-dev-remove="${escAttr(d.id)}">解绑</button>
+        </span>
+      </div>`).join("")}</div>`
+    : "";
+  return `<div class="cmd-card mb-3" id="mac-native-card">
+    <div class="cmd-head">
+      <b>ZeroProxy for Mac · 原生一键无感客户端</b>
+      <span class="muted fs-xs">无需填写任何参数 · 独立设备凭据 · 面板变更自动热同步</span>
+    </div>
+    <p class="muted fs-sm mt-1">专为 macOS 打造的液态玻璃原生 App：绑定后全屏仅需一颗光学开关，自动优选最快节点、休眠换网无感重连。</p>
+    <div class="mini-actions mt-2">
+      <button type="button" class="btn primary small" id="btn-mac-connect">${activePair ? "重新唤起 Mac 绑定" : "一键连接我的 Mac"}</button>
+      ${activePair ? `<a class="btn ghost small" id="btn-mac-profile" href="${escAttr(activePair.profile_url)}" download>下载 .zpconnect 配对文件</a>` : ""}
+      ${activePair ? `<button type="button" class="btn ghost small" id="btn-mac-copy-code" data-copy-cmd="${escAttr(activePair.connect_code)}">复制配对码</button>` : ""}
+    </div>
+    ${activePair ? `<div class="muted fs-xs mt-2">已生成一次性绑定通道（30 分钟内有效）：若浏览器未自动打开 ZeroProxy Mac，可双击下载的 <code>.zpconnect</code> 文件，或在 App 内粘贴配对码。</div>` : ""}
+    ${pairedHtml}
+  </div>`;
+}
+function mobileTab(dash, kind, desktops = []) {
+  const macBanner = kind === "desktop" ? macNativeCard(desktops) : "";
+  return `${macBanner}<div class="client-hint">选择正在使用的客户端，导入对应格式。面板变更后需在客户端更新并应用订阅；面板无法确认外部客户端是否在线。</div>
   <div class="dev-grid client-app-grid">${CLIENT_APPS.filter((app) => app.kind === kind).map((app) => {
     const url = dash.subscription_formats?.[app.profile || app.format] || "";
     const deep = dash.deep_links?.[app.importKey] || "";
@@ -575,6 +606,8 @@ function mobileTab(dash, kind) {
 function bind(dash, routers) {
   const pairBtn = $("#btn-pair");
   if (pairBtn) pairBtn.onclick = makePairCode;
+  const macBtn = $("#btn-mac-connect");
+  if (macBtn) macBtn.onclick = connectMacApp;
   const copy = $("#btn-copy-cmd");
   if (copy) copy.onclick = () => copyText(pairInfo.command);
   const add = $("#btn-add-device");
@@ -673,6 +706,28 @@ function bind(dash, routers) {
   document.querySelectorAll("[data-dev-remove]").forEach((el) => {
     el.onclick = () => removeDevice(el.dataset.devRemove);
   });
+}
+
+async function connectMacApp() {
+  if (busy) return;
+  busy = true;
+  try {
+    macPairInfo = await api("/api/devices/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "Mac" }),
+    });
+    bodySignature = "";
+    renderClients(S.dash);
+    if (macPairInfo.deep_link) {
+      toast("正在唤起 ZeroProxy for Mac 完成零参数绑定…");
+      window.location.href = macPairInfo.deep_link;
+    }
+  } catch (e) {
+    toast(e.message || "生成 Mac 配对信息失败");
+  } finally {
+    busy = false;
+  }
 }
 
 async function makePairCode() {

@@ -28,3 +28,9 @@ work/
 
 # Go 构建时落在源码目录里的可执行文件 (制品由 scripts/build-agent.sh 产出到 dist/)
 backend/zeroproxy/client/agent/zpcore
+
+# macOS 客户端构建缓存与打包产物 (由 scripts/build-macos-app.sh 生成)
+macos/.build/
+macos/.cache/
+macos/dist/
+macos/Resources/bin/

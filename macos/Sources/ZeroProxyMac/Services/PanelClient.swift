@@ -1,0 +1,194 @@
+import Foundation
+
+struct HeartbeatReply: Decodable {
+    let desired: Bool?
+    let rev: String?
+    let name: String?
+    let template: String?
+}
+
+final class PanelClient {
+    enum ClientError: LocalizedError {
+        case badURL
+        case serverError(Int, String)
+        case revoked
+
+        var errorDescription: String? {
+            switch self {
+            case .badURL: return "面板地址无效"
+            case .revoked: return "该设备已在面板中被解绑，请重新绑定。"
+            case .serverError(_, let msg): return msg
+            }
+        }
+    }
+
+    private final class SelfSignedDelegate: NSObject, URLSessionDelegate {
+        let allowInsecure: Bool
+        init(allowInsecure: Bool) { self.allowInsecure = allowInsecure }
+
+        func urlSession(
+            _ session: URLSession,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+        ) {
+            if allowInsecure,
+               challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+               let trust = challenge.protectionSpace.serverTrust {
+                completionHandler(.useCredential, URLCredential(trust: trust))
+                return
+            }
+            completionHandler(.performDefaultHandling, nil)
+        }
+    }
+
+    private func makeSession(insecure: Bool, timeout: TimeInterval = 20) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout + 10
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Always bypass system proxy when speaking directly to the ZeroProxy panel
+        // so pairing, subscription refresh, and heartbeats never deadlock on a switching tunnel.
+        config.connectionProxyDictionary = [:]
+        return URLSession(configuration: config, delegate: SelfSignedDelegate(allowInsecure: insecure), delegateQueue: nil)
+    }
+
+    func pair(ticket: PairingTicket, appVersion: String) async throws -> DeviceCredential {
+        guard let url = URL(string: "\(ticket.panelURL)/c/pair") else {
+            throw ClientError.badURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: String] = [
+            "code": ticket.code,
+            "kind": "desktop",
+            "hostname": Host.current().localizedName ?? "Mac",
+            "model": Self.hardwareModel(),
+            "arch": Self.cpuArch(),
+            "os": Self.osSummary(),
+            "version": appVersion,
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let session = makeSession(insecure: ticket.insecureTLS)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp: resp, data: data)
+
+        struct PairResp: Decodable {
+            let id: String
+            let secret: String
+            let name: String?
+            let domain: String?
+            let rev: String?
+        }
+        let decoded = try JSONDecoder().decode(PairResp.self, from: data)
+        let domain = (decoded.domain?.isEmpty == false ? decoded.domain! : ticket.domain)
+        return DeviceCredential(
+            deviceId: decoded.id,
+            secret: decoded.secret,
+            panelURL: ticket.panelURL,
+            domain: domain,
+            deviceName: decoded.name ?? (Host.current().localizedName ?? "Mac"),
+            insecureTLS: ticket.insecureTLS,
+            configRev: decoded.rev ?? ""
+        )
+    }
+
+    func fetchSingBoxConfig(credential: DeviceCredential, mode: RoutingMode) async throws -> Data {
+        let base = "\(credential.panelURL)/c/sub/\(credential.deviceId)?format=singbox-next&rules=\(mode.rawValue)"
+        guard let url = URL(string: base) else { throw ClientError.badURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(credential.secret)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let session = makeSession(insecure: credential.insecureTLS, timeout: 25)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp: resp, data: data)
+        return data
+    }
+
+    func sendHeartbeat(
+        credential: DeviceCredential,
+        actual: Bool,
+        appliedRev: String,
+        activeNode: String,
+        takeoverMode: TakeoverMode,
+        appVersion: String
+    ) async throws -> HeartbeatReply {
+        guard let url = URL(string: "\(credential.panelURL)/c/report") else {
+            throw ClientError.badURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(credential.secret)", forHTTPHeaderField: "Authorization")
+
+        let payload: [String: Any] = [
+            "device": credential.deviceId,
+            "actual": actual,
+            "rev": appliedRev,
+            "applied_rev": appliedRev,
+            "healthy": actual,
+            "version": appVersion,
+            "arch": Self.cpuArch(),
+            "os": Self.osSummary(),
+            "model": Self.hardwareModel(),
+            "report": [
+                "mode": takeoverMode == .enhancedTun ? "tun" : "system-proxy",
+                "node": activeNode,
+                "covered": takeoverMode == .enhancedTun ? "full" : "apps",
+            ],
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let session = makeSession(insecure: credential.insecureTLS, timeout: 12)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp: resp, data: data)
+        return try JSONDecoder().decode(HeartbeatReply.self, from: data)
+    }
+
+    private func validateHTTP(resp: URLResponse, data: Data) throws {
+        guard let http = resp as? HTTPURLResponse else { return }
+        if (200 ..< 300).contains(http.statusCode) { return }
+        if http.statusCode == 403 {
+            let msg = parseErrorMessage(data) ?? ""
+            if msg.contains("凭据") { throw ClientError.revoked }
+        }
+        let message = parseErrorMessage(data) ?? "服务器返回异常状态 (\(http.statusCode))"
+        throw ClientError.serverError(http.statusCode, message)
+    }
+
+    private func parseErrorMessage(_ data: Data) -> String? {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let err = obj["error"] as? String, !err.isEmpty {
+            return err
+        }
+        return nil
+    }
+
+    static func cpuArch() -> String {
+        #if arch(arm64)
+        return "arm64"
+        #else
+        return "amd64"
+        #endif
+    }
+
+    static func osSummary() -> String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "macOS \(v.majorVersion).\(v.minorVersion)"
+    }
+
+    static func hardwareModel() -> String {
+        var size = 0
+        sysctlbyname("hw.model", nil, &size, nil, 0)
+        guard size > 0 else { return "Mac" }
+        var buf = [CChar](repeating: 0, count: size)
+        sysctlbyname("hw.model", &buf, &size, nil, 0)
+        return String(cString: buf)
+    }
+}

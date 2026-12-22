@@ -1767,6 +1767,20 @@ export const DICT = Object.freeze({
   "无 /etc/nginx 权限": "No /etc/nginx permission",
   "(本地开发)": "(local dev)",
   "非生产环境, 无 systemctl": "non-production, no systemctl",
+  "ZeroProxy for Mac · 原生一键无感客户端": "ZeroProxy for Mac · Native One-Click Client",
+  "无需填写任何参数 · 独立设备凭据 · 面板变更自动热同步": "Zero parameters · per-device credential · silent auto-sync",
+  "专为 macOS 打造的液态玻璃原生 App：绑定后全屏仅需一颗光学开关，自动优选最快节点、休眠换网无感重连。": "Native Liquid Glass macOS app: after one-click pairing, a single optical switch handles fastest-node routing and seamless wake/network self-healing.",
+  "一键连接我的 Mac": "Connect My Mac",
+  "重新唤起 Mac 绑定": "Reconnect Mac",
+  "下载 .zpconnect 配对文件": "Download .zpconnect profile",
+  "复制配对码": "Copy pairing code",
+  "已生成一次性绑定通道（30 分钟内有效）：若浏览器未自动打开 ZeroProxy Mac，可双击下载的 .zpconnect 文件，或在 App 内粘贴配对码。": "One-time pairing channel ready (valid for 30 min): if ZeroProxy Mac did not launch automatically, double-click the downloaded .zpconnect file or paste the pairing code in the app.",
+  "已生成一次性绑定通道（30 分钟内有效）：若浏览器未自动打开 ZeroProxy Mac，可双击下载的": "One-time pairing channel ready (valid for 30 min): if ZeroProxy Mac did not launch automatically, double-click the downloaded",
+  "文件，或在 App 内粘贴配对码。": "file, or paste the pairing code in the app.",
+  "正在唤起 ZeroProxy for Mac 完成零参数绑定…": "Launching ZeroProxy for Mac for zero-parameter pairing…",
+  "生成 Mac 配对信息失败": "Failed to generate Mac pairing info",
+  "待机": "Standby",
+  "解绑": "Unbind",
 });
 
 export const PATTERNS = Object.freeze([
