@@ -15,6 +15,11 @@ final class ConnectionController: ObservableObject {
     @Published var noticeBanner: String?
     @Published var rippleGeneration: Int = 0
     @Published var isSyncingConfig = false
+    @Published var isProbing = false
+    @Published var theme: ZPTheme = ZPTheme.initial()
+    @Published var lang: ZPLang = ZPLang.initial()
+    @Published var themeSweepGeneration: Int = 0
+    @Published var isLangDipping = false
 
     private let panelClient = PanelClient()
     private let engine = SingBoxEngine()
@@ -272,7 +277,40 @@ final class ConnectionController: ObservableObject {
     }
 
     func syncNow() {
-        Task { await hotReloadConfig(reason: "配置已与服务器同步") }
+        Task { await hotReloadConfig(reason: lang == .en ? "Config synced with server" : "配置已与服务器同步") }
+    }
+
+    func reprobeNow() {
+        guard phase == .connected, !isProbing else { return }
+        isProbing = true
+        haptic(.alignment)
+        Task {
+            await engine.triggerDelayProbe()
+            await refreshProxyTelemetry()
+            isProbing = false
+            showNotice(lang == .en ? "Optimal node refreshed" : "已重新优选最快节点")
+        }
+    }
+
+    func toggleTheme() {
+        let next = theme.toggled
+        theme = next
+        UserDefaults.standard.set(next.rawValue, forKey: "zp.theme")
+        themeSweepGeneration &+= 1
+        haptic(.generic)
+    }
+
+    func toggleLang() {
+        let next = lang.toggled
+        haptic(.generic)
+        isLangDipping = true
+        Task {
+            try? await Task.sleep(nanoseconds: 145_000_000)
+            lang = next
+            UserDefaults.standard.set(next.rawValue, forKey: "zp.lang")
+            try? await Task.sleep(nanoseconds: 185_000_000)
+            isLangDipping = false
+        }
     }
 
     func openPanelInBrowser() {

@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.0**（新增 **ZeroProxy for Mac** 原生液态玻璃 macOS 客户端与零参数一键配对链路：面板「设备 → 电脑」提供一键唤起 `zeroproxy://pair?...` Deep Link、`.zpconnect` 配对文件下载与 `ZPM1~` 校验配对码；原生 SwiftUI/AppKit 客户端内嵌 `sing-box 1.14.10`，整屏以一颗 60fps 光学液态玻璃开关实现零密码秒连、自动优选最快节点、独立 Keychain 设备凭据、后台 25s 静默热同步、休眠换网自愈及退出防断网自清理，并支持一键切换全局透明 TUN 接管；附 `scripts/build-macos-app.sh` 一键编译、生成液态玻璃图标并代码签名。上一版 v5.2.5（巡检条修复 + 中英切换全舞台柔焦过渡 + 昼夜径向液态玻璃光波打磨）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.1**（面板新增 **Mac 客户端一键下载** 入口与服务端自动缓存分发 + **ZeroProxy for Mac v1.1** 与主程序 Design System v5 同源视觉全面打磨：面板「订阅」与「客户端」顶栏及「设备 → 电脑」旗舰卡片提供一键下载 `GET /api/mac-app/download`，服务端优先复用本地缓存并支持从 GitHub Release / 镜像自动拉取分发；Mac 原生 App 完整对齐主程序双主题色彩系统（破晓暖白 / 入夜冷蓝）与 24pt 建筑微网格背景，顶栏配备同源 `Z` 徽标、径向光波昼夜切换（`⌘T`）与柔焦中英切换（`EN`/`中`），中央光学开关升级为 60 刻度精密表圈 + 3D 指针微倾 + 双主题水晶透镜光学折射，支持空格键秒切换与节点一键重测速。上一版 v5.3.0（ZeroProxy for Mac 首版与零参数配对）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

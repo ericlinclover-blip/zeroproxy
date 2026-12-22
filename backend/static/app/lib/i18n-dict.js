@@ -1781,6 +1781,10 @@ export const DICT = Object.freeze({
   "生成 Mac 配对信息失败": "Failed to generate Mac pairing info",
   "待机": "Standby",
   "解绑": "Unbind",
+  "下载 Mac 客户端": "Download Mac App",
+  "下载 ZeroProxy for Mac 原生客户端 (Apple Silicon)": "Download ZeroProxy for Mac native app (Apple Silicon)",
+  "与面板同源液态玻璃设计 · 无需填写任何参数 · 独立设备密钥自动热同步": "Matching Liquid Glass design · Zero parameters · Per-device credential auto-sync",
+  "下载解压后打开 App，再点击「一键连接我的 Mac」即可零参数自动配对；整屏一颗光学开关，自动优选最快节点、休眠换网无感自愈。": "Unzip and launch the app, then click \"Connect My Mac\" for zero-parameter pairing — one optical switch handles fastest-node selection and seamless wake/network self-healing.",
 });
 
 export const PATTERNS = Object.freeze([

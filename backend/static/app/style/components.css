@@ -963,3 +963,78 @@ dialog.modal-mask::backdrop { background: transparent; }
 @media (max-width: 560px) {
   .totp-setup { grid-template-columns: 1fr; }
 }
+
+/* ---------- ZeroProxy for Mac 一键下载与配对卡片 ---------- */
+.mac-dl-pill {
+  gap: 6px;
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--card));
+  color: var(--text);
+}
+.mac-dl-pill:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--accent);
+}
+.mac-hero-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+  background:
+    radial-gradient(420px 180px at 0% 0%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 68%),
+    radial-gradient(360px 160px at 100% 100%, color-mix(in srgb, var(--down) 11%, transparent), transparent 72%),
+    var(--card-2);
+  box-shadow: var(--shadow-sm);
+}
+.mac-hero-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mac-hero-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.mac-hero-mark {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  box-shadow: 0 8px 20px -8px color-mix(in srgb, var(--accent) 75%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  flex-shrink: 0;
+}
+.mac-hero-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mac-hero-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.mac-paired-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+.mac-paired-row {
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+}

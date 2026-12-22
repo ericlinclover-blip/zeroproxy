@@ -555,8 +555,8 @@ function macNativeCard(desktops) {
   const macs = (desktops || []).filter((d) => /mac/i.test(d.os || "") || d.kind === "desktop");
   const activePair = macPairInfo && macPairInfo.expires_at * 1000 > Date.now() ? macPairInfo : null;
   const pairedHtml = macs.length
-    ? `<div class="mt-2">${macs.map((d) => `
-      <div class="row-between mt-1">
+    ? `<div class="mac-paired-list mt-2">${macs.map((d) => `
+      <div class="row-between mac-paired-row">
         <span><b>${esc(d.name || "Mac")}</b> <span class="muted fs-xs">${esc([d.os, d.arch, d.version ? "v" + d.version : ""].filter(Boolean).join(" · "))}</span></span>
         <span class="row">
           <span class="pill ${d.online && d.actual ? "ok" : d.online ? "warn" : "other"}">${d.online && d.actual ? "已连接" : d.online ? "待机" : "离线"}</span>
@@ -564,14 +564,20 @@ function macNativeCard(desktops) {
         </span>
       </div>`).join("")}</div>`
     : "";
-  return `<div class="cmd-card mb-3" id="mac-native-card">
-    <div class="cmd-head">
-      <b>ZeroProxy for Mac · 原生一键无感客户端</b>
-      <span class="muted fs-xs">无需填写任何参数 · 独立设备凭据 · 面板变更自动热同步</span>
+  return `<div class="cmd-card mac-hero-card mb-3" id="mac-native-card">
+    <div class="mac-hero-head">
+      <div class="mac-hero-brand">
+        <span class="mac-hero-mark" aria-hidden="true">Z</span>
+        <div>
+          <div class="mac-hero-title"><b>ZeroProxy for Mac</b><span class="mac-hero-badge">macOS 14+ · Apple Silicon</span></div>
+          <div class="muted fs-xs">与面板同源液态玻璃设计 · 无需填写任何参数 · 独立设备密钥自动热同步</div>
+        </div>
+      </div>
     </div>
-    <p class="muted fs-sm mt-1">专为 macOS 打造的液态玻璃原生 App：绑定后全屏仅需一颗光学开关，自动优选最快节点、休眠换网无感重连。</p>
+    <p class="muted fs-sm mt-2">下载解压后打开 App，再点击「一键连接我的 Mac」即可零参数自动配对；整屏一颗光学开关，自动优选最快节点、休眠换网无感自愈。</p>
     <div class="mini-actions mt-2">
-      <button type="button" class="btn primary small" id="btn-mac-connect">${activePair ? "重新唤起 Mac 绑定" : "一键连接我的 Mac"}</button>
+      <a class="btn primary small" id="btn-mac-download" href="/api/mac-app/download" download="ZeroProxy-macOS-arm64.zip"><svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载 Mac 客户端</span></a>
+      <button type="button" class="btn ghost small" id="btn-mac-connect">${activePair ? "重新唤起 Mac 绑定" : "一键连接我的 Mac"}</button>
       ${activePair ? `<a class="btn ghost small" id="btn-mac-profile" href="${escAttr(activePair.profile_url)}" download>下载 .zpconnect 配对文件</a>` : ""}
       ${activePair ? `<button type="button" class="btn ghost small" id="btn-mac-copy-code" data-copy-cmd="${escAttr(activePair.connect_code)}">复制配对码</button>` : ""}
     </div>

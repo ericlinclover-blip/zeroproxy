@@ -1,8 +1,12 @@
 """设备与路由器客户端路由: /api/devices/* 与 /c/*。."""  # noqa: CPY001.
 import base64
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
+from urllib.request import Request as URLRequest
+from urllib.request import urlopen
 
+from .. import __version__, update  # noqa: TID252
 from .common import *  # noqa: F403
 from .panel import _dashboard_body, _landing_body
 
@@ -206,6 +210,89 @@ def device_pair_profile(code: str, request: Request) -> Any:  # noqa: ANN401
             "cache-control": "no-store",
             "content-disposition": f'attachment; filename="ZeroProxy-{safe_domain}.zpconnect"',
         },
+    )
+
+
+_MAC_APP_ARCHS = {"arm64", "amd64"}
+_MAC_APP_LOCK = threading.Lock()
+_MIN_ZIP_BYTES = 1024
+
+
+def _mac_app_candidate_urls(filename: str) -> list[str]:
+    explicit = os.environ.get("ZP_MAC_APP_URL", "").strip()
+    if explicit:
+        return [explicit]
+    repo = os.environ.get("ZP_REPO", update.DEFAULT_REPO).strip() or "ericlinclover-blip/zeroproxy"
+    base_release = f"https://github.com/{repo}/releases"
+    return [
+        f"{base_release}/download/v{__version__}/{filename}",
+        f"{base_release}/latest/download/{filename}",
+        f"https://github.i3.pub/{base_release}/download/v{__version__}/{filename}",
+        f"https://github.i3.pub/{base_release}/latest/download/{filename}",
+    ]
+
+
+def _download_zip_to(url: str, dest: Path) -> bool:
+    tmp = dest.parent / f".{dest.name}.{os.getpid()}.tmp"
+    try:
+        req = URLRequest(url, headers={"User-Agent": f"ZeroProxy/{__version__}"})  # noqa: S310
+        with urlopen(req, timeout=60) as resp:  # noqa: S310
+            magic = resp.read(4)
+            if magic != b"PK\x03\x04":
+                return False
+            with tmp.open("wb") as fh:
+                fh.write(magic)
+                while chunk := resp.read(262144):
+                    fh.write(chunk)
+        if tmp.stat().st_size > _MIN_ZIP_BYTES:
+            tmp.replace(dest)
+            return True
+    except OSError:
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
+    return False
+
+
+def _resolve_mac_app_archive(arch: str) -> Path | None:
+    """Locate or lazily fetch+cache ZeroProxy-macOS-<arch>.zip on the panel server."""
+    safe_arch = arch if arch in _MAC_APP_ARCHS else "arm64"
+    filename = f"ZeroProxy-macOS-{safe_arch}.zip"
+
+    repo_dist = Path(__file__).resolve().parents[3] / "macos" / "dist" / filename
+    if repo_dist.is_file() and repo_dist.stat().st_size > _MIN_ZIP_BYTES:
+        return repo_dist
+
+    cache_dir = Path(config.home()) / "data" / "mac-app"
+    cached = cache_dir / f"ZeroProxy-macOS-{safe_arch}-v{__version__}.zip"
+    if cached.is_file() and cached.stat().st_size > _MIN_ZIP_BYTES:
+        return cached
+
+    with _MAC_APP_LOCK:
+        if cached.is_file() and cached.stat().st_size > _MIN_ZIP_BYTES:
+            return cached
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        for url in _mac_app_candidate_urls(filename):
+            if _download_zip_to(url, cached):
+                return cached
+    return None
+
+
+@router.get("/api/mac-app/download")
+def mac_app_download(request: Request, arch: str = "arm64") -> Any:  # noqa: ANN401
+    """一键下载 ZeroProxy for Mac 原生客户端安装包 (服务端本地缓存 + Release 自动拉取)。."""
+    state = load_state()
+    if not _require_auth(state, request):
+        return _err("未登录", 401)
+    safe_arch = arch.strip().lower() if arch.strip().lower() in _MAC_APP_ARCHS else "arm64"
+    archive = _resolve_mac_app_archive(safe_arch)
+    if archive is None:
+        return _err("Mac 客户端安装包暂未发布到服务器，请先在本机执行 scripts/build-macos-app.sh 或发布对应 Release。", 404)  # noqa: RUF001
+    return FileResponse(
+        str(archive),
+        media_type="application/zip",
+        filename=f"ZeroProxy-macOS-{safe_arch}.zip",
+        headers={"cache-control": "private, max-age=300"},
     )
 
 @router.get("/api/devices")
