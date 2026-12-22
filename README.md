@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v4.1.0**。**官方级 Liquid Glass WebGL2 DOM 折射畸变光波 + 顶栏操作区交互层级重构**：完整移植 `liquidglass.onemorethink.dev` 官方同源 **WebGL2 Distortion Waves (`sweepPage`)** 引擎（零外部构建/React 依赖，严格兼容零 `unsafe-inline` CSP）——切换昼夜主题时实时捕捉双主题真实页面纹理，通过 WebGL2 光学透镜着色器实现**真实 DOM 弯曲吸入、三通道棱镜色散、OKLab 光谱波前与星点粒子微光**，彻底消除旧版视口缩放露边问题；同步全面重构顶部操作区布局与交互层级，将原先平铺无层次的一体胶囊拆分为**「快捷指令 `⌘K`」→「蓝色主按钮 · 节点测速」→「次级磨砂图标组 · 诊断 / 应用配置 / 更新」→「物理隔离危险操作 · 退出」**，误触率清零且桌面/移动端一目了然。
+当前面板版本：**v4.2.0**。**官方级 Liquid Glass WebGL2 DOM 折射畸变光波 + 顶栏操作区交互层级重构**：完整移植 `liquidglass.onemorethink.dev` 官方同源 **WebGL2 Distortion Waves (`sweepPage`)** 引擎（零外部构建/React 依赖，严格兼容零 `unsafe-inline` CSP）——切换昼夜主题时实时捕捉双主题真实页面纹理，通过 WebGL2 光学透镜着色器实现**真实 DOM 弯曲吸入、三通道棱镜色散、OKLab 光谱波前与星点粒子微光**，彻底消除旧版视口缩放露边问题；同步全面重构顶部操作区布局与交互层级，将原先平铺无层次的一体胶囊拆分为**「快捷指令 `⌘K`」→「蓝色主按钮 · 节点测速」→「次级磨砂图标组 · 诊断 / 应用配置 / 更新」→「物理隔离危险操作 · 退出」**，误触率清零且桌面/移动端一目了然。
 
 上一版（v3.4.0 / v3.3.0 / v3.2.0）：受 Apple Liquid Glass 启发打造悬浮液态玻璃胶囊导航舱（居中 5-Tab 弹簧滑行拉伸玻璃透镜）、`1460px` 建筑感细线舞台框架、原生交互物理引擎 [`glass.js`](backend/static/app/lib/glass.js)（3D 玻璃微倾与镜面焦散高光、磁吸回弹、液滴形变开关、点击液态涟漪、KPI 光学滚动跳字、工作区景深拉焦入场）、对称 2×2 面板设置与 6+6 等高诊断 Bento 布局、iOS 26 悬浮液态玻璃底部导航栏。详见 [控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。
 
@@ -6551,3 +6551,7 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 ### 8.176 v4.1.0：收窄 `locked()` —— 续期 certbot 移出配置锁（2026-12-22）
 
 - `/api/renew` 原在 `config.locked()` 内跑 certbot（最长 300s），登录/心跳/订阅全堵；改为只读-鉴权与审计/落盘在锁内，`renew_cert` 在锁外（与 `/api/diagnose` 同规矩）。全仓 103 处 `locked()` 审计确认仅此一处长持锁。
+
+### 8.177 v4.2.0：`config.py` 拆包 —— defaults / store / audit（2026-12-22）
+
+- 958 行单文件拆为 `config/` 包：`defaults.py`（常量 / DEFAULTS / `_merge`，显式 `__all__`）、`store.py`（`paths` / `locked` / SQLite+JSON 状态读写）、`audit.py`（审计日志）；`__init__` 再导出全部名字，244 处 `from .config import ...` 与 `config.xxx` 调用零改动。

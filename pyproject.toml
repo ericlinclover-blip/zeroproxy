@@ -40,6 +40,7 @@ known-first-party = ["zeroproxy"]
 # 各子模块真正用到的名字由 pytest 兜底。
 [tool.ruff.lint.per-file-ignores]
 "backend/zeroproxy/routes/*.py" = ["F405"]
+"backend/zeroproxy/config/*.py" = ["F405"]
 # common 的导入大多只经 `from .common import *` 在子模块用, F401 会误删。
 "backend/zeroproxy/routes/common.py" = ["F401"]
 
