@@ -681,8 +681,8 @@ fetch_tarball() { # fetch_tarball <输出文件>
   ZP_TARBALL_SHA=""
   # 先把分支 / tag 解析成提交 SHA, 再按 SHA 下载 —— `archive/refs/heads/<分支>.tar.gz`
   # 在推送后会被 CDN 缓存一小会儿, 刚发完版就升级会**装到上一个版本的代码**
-  # (面板上显示成 "v2.6.28 → v2.6.28", 用户以为没升级)。SHA 是不可变快照, 没有这个问题;
-  # 拿不到 SHA (API 被挡) 就退回原来的三级兜底, 并给分支/tag 地址带时间戳强制回源。
+  # (面板上显示成 "v2.6.28 → v2.6.28", 用户以为没升级)。SHA 是不可变快照, 没有这个问题。
+  # 拿不到 SHA 就中止, 不再改下可能过期的分支包。
   sha="$(resolve_commit_sha || true)"
   # 没有提交 SHA 就不下载: 分支包可能是 CDN 上的旧树, 不能当成这次升级成功。
   if [ -z "$sha" ]; then

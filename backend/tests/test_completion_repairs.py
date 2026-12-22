@@ -67,7 +67,7 @@ def test_restart_immediately_rolls_back_unconfirmed_change(client: Any, configur
     assert not change_guard.due(config.load_state())  # noqa: S101
 
 
-def test_watchdog_records_rollback_exception_for_the_panel(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+def test_watchdog_records_rollback_exception_for_the_panel(home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
     """看门狗回滚抛错时, 要把原因写进 pending_change, 界面才能显示。."""
     identity = arm(config.load_state())
     state = config.load_state()
@@ -96,8 +96,8 @@ def test_watchdog_records_rollback_exception_for_the_panel(client: Any, configur
     assert pending.get("id") == identity  # noqa: S101
     assert pending.get("state") == "rollback_failed"  # noqa: S101
     assert "watchdog boom" in str(pending.get("error") or "")  # noqa: S101
-    view = client.get(f"/api/changes/{identity}").json()
-    assert view["state"] == "rollback_failed" and "watchdog boom" in view["error"]  # noqa: PT018, S101
+    view = change_guard.view(config.load_state())
+    assert view is not None and view["state"] == "rollback_failed" and "watchdog boom" in view["error"]  # noqa: PT018, S101
 
 
 def test_rollback_failure_can_retry_but_preserves_external_drift(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
