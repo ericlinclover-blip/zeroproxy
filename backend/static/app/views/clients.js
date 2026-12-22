@@ -574,9 +574,9 @@ function macNativeCard(desktops) {
         </div>
       </div>
     </div>
-    <p class="muted fs-sm mt-2">下载解压后打开 App，再点击「一键连接我的 Mac」即可零参数自动配对；整屏一颗光学开关，自动优选最快节点、休眠换网无感自愈。</p>
+    <p class="muted fs-sm mt-2">下载打开 DMG 安装包拖入「应用程序」后启动，再点击「一键连接我的 Mac」即可零参数自动配对；整屏一颗光学开关，自动优选最快节点、休眠换网无感自愈。</p>
     <div class="mini-actions mt-2">
-      <a class="btn primary small" id="btn-mac-download" href="/api/mac-app/download" download="ZeroProxy-macOS-arm64.zip"><svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载 Mac 客户端</span></a>
+      <a class="btn primary small" id="btn-mac-download" href="/api/mac-app/download" download="ZeroProxy-macOS-arm64.dmg"><svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载 Mac 安装包 (.dmg)</span></a>
       <button type="button" class="btn ghost small" id="btn-mac-connect">${activePair ? "重新唤起 Mac 绑定" : "一键连接我的 Mac"}</button>
       ${activePair ? `<a class="btn ghost small" id="btn-mac-profile" href="${escAttr(activePair.profile_url)}" download>下载 .zpconnect 配对文件</a>` : ""}
       ${activePair ? `<button type="button" class="btn ghost small" id="btn-mac-copy-code" data-copy-cmd="${escAttr(activePair.connect_code)}">复制配对码</button>` : ""}

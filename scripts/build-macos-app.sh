@@ -159,7 +159,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> [5/5] Code signing ${APP_BUNDLE}"
+echo "==> [5/6] Code signing ${APP_BUNDLE}"
 SIGN_ID="${ZP_CODESIGN_ID:-}"
 if [[ -z "$SIGN_ID" ]]; then
   SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/{print $2; exit}' || true)"
@@ -173,6 +173,70 @@ codesign --force --sign "$SIGN_ID" "$APP_BUNDLE/Contents/Resources/bin/sing-box"
 codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
+echo "==> [6/6] Packaging ${APP_NAME}-macOS-${TARGET_ARCH}.dmg"
+DMG_STAGE="$CACHE_DIR/dmg-stage-${TARGET_ARCH}"
+DMG_BG="$CACHE_DIR/dmg-bg.png"
+DMG_RW="$CACHE_DIR/${APP_NAME}-rw.dmg"
+DMG_OUT="$DIST_DIR/${APP_NAME}-macOS-${TARGET_ARCH}.dmg"
+
+rm -rf "$DMG_STAGE" "$DMG_RW" "$DMG_OUT"
+mkdir -p "$DMG_STAGE/.background"
+swift "$MAC_DIR/scripts/gen_dmg_bg.swift" "$DMG_BG"
+cp "$DMG_BG" "$DMG_STAGE/.background/bg.png"
+cp -R "$APP_BUNDLE" "$DMG_STAGE/${APP_NAME}.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+cp "$ICNS_FILE" "$DMG_STAGE/.VolumeIcon.icns"
+
+# Create temporary read-write DMG sized with headroom for Finder metadata
+hdiutil create -volname "$APP_NAME" -srcfolder "$DMG_STAGE" -ov -format UDRW -fs HFS+ "$DMG_RW" >/dev/null
+
+MOUNT_DIR="/Volumes/${APP_NAME}"
+if [[ -d "$MOUNT_DIR" ]]; then
+  hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+fi
+
+ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$DMG_RW")"
+DEV_DISK="$(echo "$ATTACH_OUT" | awk '/\/Volumes\//{print $1; exit}')"
+VOL_PATH="$(echo "$ATTACH_OUT" | awk '/\/Volumes\//{for(i=3;i<=NF;i++) printf "%s%s",$i,(i==NF?"":" "); exit}')"
+
+if [[ -n "$VOL_PATH" && -d "$VOL_PATH" ]]; then
+  # Mark custom volume icon attribute if SetFile is available
+  if command -v SetFile >/dev/null 2>&1; then
+    SetFile -a C "$VOL_PATH" || true
+  elif [[ -x /usr/bin/SetFile ]]; then
+    /usr/bin/SetFile -a C "$VOL_PATH" || true
+  fi
+  # Apply crisp drag-to-Applications Finder window geometry (best-effort in GUI sessions)
+  osascript >/dev/null 2>&1 <<OSA || true
+tell application "Finder"
+  tell disk "${APP_NAME}"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {260, 180, 860, 560}
+    set viewOptions to the icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 112
+    set background picture of viewOptions to file ".background:bg.png"
+    set position of item "${APP_NAME}.app" of container window to {168, 195}
+    set position of item "Applications" of container window to {432, 195}
+    close
+    open
+    update without registering applications
+    delay 1
+    close
+  end tell
+end tell
+OSA
+  sync
+  hdiutil detach "$DEV_DISK" >/dev/null 2>&1 || hdiutil detach "$VOL_PATH" -force >/dev/null 2>&1 || true
+fi
+
+hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$DMG_OUT" >/dev/null
+rm -f "$DMG_RW"
+codesign --force --sign "$SIGN_ID" "$DMG_OUT" || true
+
 ZIP_OUT="$DIST_DIR/${APP_NAME}-macOS-${TARGET_ARCH}.zip"
 rm -f "$ZIP_OUT"
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_OUT"
@@ -180,4 +244,5 @@ ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_OUT"
 echo ""
 echo "Build succeeded:"
 echo "  App: $APP_BUNDLE"
+echo "  DMG: $DMG_OUT"
 echo "  Zip: $ZIP_OUT"

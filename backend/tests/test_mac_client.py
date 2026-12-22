@@ -169,20 +169,21 @@ def test_mac_desktop_pair_does_not_trigger_router_core_download(client: Any, con
             assert proc.returncode == 0, f"sing-box check failed ({mode}): {proc.stderr}"  # noqa: S101
 
 
-def test_mac_app_download_endpoint_requires_auth_and_serves_zip(client: Any, configured: Any, tmp_path: Path, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
-    """GET /api/mac-app/download requires login and streams cached/built ZeroProxy-macOS-arm64.zip."""
+def test_mac_app_download_endpoint_requires_auth_and_serves_dmg(client: Any, configured: Any, tmp_path: Path, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
+    """GET /api/mac-app/download requires login and streams cached/built ZeroProxy-macOS-arm64.dmg."""
     from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
 
     client.post("/api/logout")
     assert client.get("/api/mac-app/download").status_code == 401  # noqa: PLR2004, S101
 
     _login(client)
-    fake_zip = tmp_path / "ZeroProxy-macOS-arm64.zip"
-    fake_zip.write_bytes(b"PK\x03\x04" + b"0" * 2048)
-    monkeypatch.setattr(clients_route, "_resolve_mac_app_archive", lambda _arch: fake_zip)
+    fake_dmg = tmp_path / "ZeroProxy-macOS-arm64.dmg"
+    fake_dmg.write_bytes(b"0" * 2048 + b"koly" + b"\x00" * 508)
+    assert clients_route._valid_mac_archive(fake_dmg, "dmg")  # noqa: S101, SLF001
+    monkeypatch.setattr(clients_route, "_resolve_mac_app_archive", lambda _arch, _fmt="dmg": fake_dmg)
 
     res = client.get("/api/mac-app/download")
     assert res.status_code == 200  # noqa: PLR2004, S101
-    assert res.content.startswith(b"PK\x03\x04")  # noqa: S101
-    assert "ZeroProxy-macOS-arm64.zip" in res.headers.get("content-disposition", "")  # noqa: S101
+    assert res.headers.get("content-type", "").startswith("application/x-apple-diskimage")  # noqa: S101
+    assert "ZeroProxy-macOS-arm64.dmg" in res.headers.get("content-disposition", "")  # noqa: S101
 

@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.1**（面板新增 **Mac 客户端一键下载** 入口与服务端自动缓存分发 + **ZeroProxy for Mac v1.1** 与主程序 Design System v5 同源视觉全面打磨：面板「订阅」与「客户端」顶栏及「设备 → 电脑」旗舰卡片提供一键下载 `GET /api/mac-app/download`，服务端优先复用本地缓存并支持从 GitHub Release / 镜像自动拉取分发；Mac 原生 App 完整对齐主程序双主题色彩系统（破晓暖白 / 入夜冷蓝）与 24pt 建筑微网格背景，顶栏配备同源 `Z` 徽标、径向光波昼夜切换（`⌘T`）与柔焦中英切换（`EN`/`中`），中央光学开关升级为 60 刻度精密表圈 + 3D 指针微倾 + 双主题水晶透镜光学折射，支持空格键秒切换与节点一键重测速。上一版 v5.3.0（ZeroProxy for Mac 首版与零参数配对）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.2**（Mac 客户端一键下载升级为官方标准 **`.dmg` 磁盘映像安装包**：`scripts/build-macos-app.sh` 新增 `gen_dmg_bg.swift` 自动生成与主程序同源的 Retina 液态玻璃拖拽安装画布（`ZeroProxy.app → Applications`）及自定义卷图标、生成签名压缩 `UDZO` `.dmg`；`GET /api/mac-app/download` 默认输出 `ZeroProxy-macOS-arm64.dmg`（`application/x-apple-diskimage` + UDIF `koly` 尾签校验，兼容 `?format=zip`）；面板三处下载按钮与引导文案同步更新。上一版 v5.3.1（Mac 客户端一键下载入口 + Design System v5 同源双主题客户端打磨）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

@@ -214,8 +214,10 @@ def device_pair_profile(code: str, request: Request) -> Any:  # noqa: ANN401
 
 
 _MAC_APP_ARCHS = {"arm64", "amd64"}
+_MAC_APP_FORMATS = {"dmg", "zip"}
 _MAC_APP_LOCK = threading.Lock()
-_MIN_ZIP_BYTES = 1024
+_MIN_ARCHIVE_BYTES = 1024
+_UDIF_TRAILER_SIZE = 512
 
 
 def _mac_app_candidate_urls(filename: str) -> list[str]:
@@ -232,19 +234,24 @@ def _mac_app_candidate_urls(filename: str) -> list[str]:
     ]
 
 
-def _download_zip_to(url: str, dest: Path) -> bool:
+def _valid_mac_archive(path: Path, fmt: str) -> bool:
+    if not path.is_file() or path.stat().st_size <= _MIN_ARCHIVE_BYTES:
+        return False
+    with path.open("rb") as fh:
+        if fmt == "zip":
+            return fh.read(4) == b"PK\x03\x04"
+        fh.seek(-_UDIF_TRAILER_SIZE, os.SEEK_END)
+        return fh.read(4) == b"koly"
+
+
+def _download_archive_to(url: str, dest: Path, fmt: str) -> bool:
     tmp = dest.parent / f".{dest.name}.{os.getpid()}.tmp"
     try:
         req = URLRequest(url, headers={"User-Agent": f"ZeroProxy/{__version__}"})  # noqa: S310
-        with urlopen(req, timeout=60) as resp:  # noqa: S310
-            magic = resp.read(4)
-            if magic != b"PK\x03\x04":
-                return False
-            with tmp.open("wb") as fh:
-                fh.write(magic)
-                while chunk := resp.read(262144):
-                    fh.write(chunk)
-        if tmp.stat().st_size > _MIN_ZIP_BYTES:
+        with urlopen(req, timeout=90) as resp, tmp.open("wb") as fh:  # noqa: S310
+            while chunk := resp.read(262144):
+                fh.write(chunk)
+        if _valid_mac_archive(tmp, fmt):
             tmp.replace(dest)
             return True
     except OSError:
@@ -254,44 +261,47 @@ def _download_zip_to(url: str, dest: Path) -> bool:
     return False
 
 
-def _resolve_mac_app_archive(arch: str) -> Path | None:
-    """Locate or lazily fetch+cache ZeroProxy-macOS-<arch>.zip on the panel server."""
+def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:
+    """Locate or lazily fetch+cache ZeroProxy-macOS-<arch>.<dmg|zip> on the panel server."""
     safe_arch = arch if arch in _MAC_APP_ARCHS else "arm64"
-    filename = f"ZeroProxy-macOS-{safe_arch}.zip"
+    safe_fmt = fmt if fmt in _MAC_APP_FORMATS else "dmg"
+    filename = f"ZeroProxy-macOS-{safe_arch}.{safe_fmt}"
 
     repo_dist = Path(__file__).resolve().parents[3] / "macos" / "dist" / filename
-    if repo_dist.is_file() and repo_dist.stat().st_size > _MIN_ZIP_BYTES:
+    if _valid_mac_archive(repo_dist, safe_fmt):
         return repo_dist
 
     cache_dir = Path(config.home()) / "data" / "mac-app"
-    cached = cache_dir / f"ZeroProxy-macOS-{safe_arch}-v{__version__}.zip"
-    if cached.is_file() and cached.stat().st_size > _MIN_ZIP_BYTES:
+    cached = cache_dir / f"ZeroProxy-macOS-{safe_arch}-v{__version__}.{safe_fmt}"
+    if _valid_mac_archive(cached, safe_fmt):
         return cached
 
     with _MAC_APP_LOCK:
-        if cached.is_file() and cached.stat().st_size > _MIN_ZIP_BYTES:
+        if _valid_mac_archive(cached, safe_fmt):
             return cached
         cache_dir.mkdir(parents=True, exist_ok=True)
         for url in _mac_app_candidate_urls(filename):
-            if _download_zip_to(url, cached):
+            if _download_archive_to(url, cached, safe_fmt):
                 return cached
     return None
 
 
 @router.get("/api/mac-app/download")
-def mac_app_download(request: Request, arch: str = "arm64") -> Any:  # noqa: ANN401
-    """一键下载 ZeroProxy for Mac 原生客户端安装包 (服务端本地缓存 + Release 自动拉取)。."""
+def mac_app_download(request: Request, arch: str = "arm64", format: str = "dmg") -> Any:  # noqa: A002, ANN401
+    """一键下载 ZeroProxy for Mac 原生客户端 DMG 安装包 (服务端本地缓存 + Release 自动拉取)。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
     safe_arch = arch.strip().lower() if arch.strip().lower() in _MAC_APP_ARCHS else "arm64"
-    archive = _resolve_mac_app_archive(safe_arch)
+    safe_fmt = format.strip().lower() if format.strip().lower() in _MAC_APP_FORMATS else "dmg"
+    archive = _resolve_mac_app_archive(safe_arch, safe_fmt)
     if archive is None:
         return _err("Mac 客户端安装包暂未发布到服务器，请先在本机执行 scripts/build-macos-app.sh 或发布对应 Release。", 404)  # noqa: RUF001
+    media_type = "application/x-apple-diskimage" if safe_fmt == "dmg" else "application/zip"
     return FileResponse(
         str(archive),
-        media_type="application/zip",
-        filename=f"ZeroProxy-macOS-{safe_arch}.zip",
+        media_type=media_type,
+        filename=f"ZeroProxy-macOS-{safe_arch}.{safe_fmt}",
         headers={"cache-control": "private, max-age=300"},
     )
 
