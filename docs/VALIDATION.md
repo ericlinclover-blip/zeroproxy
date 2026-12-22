@@ -262,3 +262,10 @@ AWG 需要匹配的工具与协议：
 - 前端性能：`sweep/` 引擎（约 231KB / 5155 行）改为按需动态 import（`theme.js`）——悬停预取、点击未就绪时先瞬间换主题后台加载；首屏不再无条件拉取。`focus-visible` 覆盖扩展到 `[tabindex]` 与 ARIA role 控件。
 - 工程卫生：删除 `config.py.bak` 遗留；`install.sh` / `upgrade.sh` 拷贝代码后清理 `*.bak`；修复 `test_panel` 双存储损坏用例的偶发 409（v4.0.0 起 SQLite 主存会掩盖 JSON 损坏——两份都 corrupt 并中和窗口期 `save_state`）。
 - **边界（如实）**：v5.0.0/v5.0.1 未在真实 VPS / OpenWrt / 流量层做端到端验收；真实内核（`ZP_XRAY_BIN` / `ZP_HYSTERIA2_BIN`）与真实浏览器检查（`browser_check.cjs` 等）沿用 v2.16.x 记录；theme.js 懒加载已通过 `node --check` 与 `test_ui_redesign` / `test_frontend_behavior` 断言，但未经真浏览器走查光波首点降级路径。
+
+## v5.0.1 → v5.0.2：路由拆分与安全/体验收敛（2026-12-22）
+
+- 后端架构：`routes/panel.py` 3084 → 1494 行（-52%），拆出 `diagnostics.py`、`system_routes.py`、`maintenance.py`；保留 99 条注册路由与全部历史导入名。
+- 前端安全与体验：`views/setup.js` 增加明文 HTTP 初始化告警与 ≥12 位强密码实时提示；`views/wireguard.js` 增加 AWG 兼容风险显式提示；`views/traffic.js` 默认折叠 `#adv-expert-details`。
+- 校验清单：执行 `scripts/gen_sha256sums.sh` 重建 `SHA256SUMS`，纳入新增 3 个路由模块与改动后的前端文件。
+- **边界（如实）**：尚未在真实 VPS / OpenWrt 上进行在线更新与端到端流量验收；`Ed25519` 供应链签名与无域名完整首通路径仍待独立立项。

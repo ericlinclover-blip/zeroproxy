@@ -1,7 +1,8 @@
 """ZeroProxy API 路由包。. # noqa: CPY001.
 
 拆分自原 routes.py (5926 行): common (共享 helper) + panel / chain_routes /
-wireguard / clients 四个领域模块。`from zeroproxy import routes` 仍可用:
+wireguard / clients / diagnostics / system_routes / maintenance 七个领域模块。
+`from zeroproxy import routes` 仍可用:
 本包把各模块的公开/私有名字全部再导出, 兼容 routes._APPLY_JOBS、
 routes.rollback_network_change 等既有引用。.
 .
@@ -20,13 +21,16 @@ _common_all = dir(common)
 _chain_routes = _importlib.import_module(".chain_routes", __package__)
 _clients = _importlib.import_module(".clients", __package__)
 _panel = _importlib.import_module(".panel", __package__)
+_diagnostics = _importlib.import_module(".diagnostics", __package__)
+_maintenance = _importlib.import_module(".maintenance", __package__)
+_system_routes = _importlib.import_module(".system_routes", __package__)
 _wireguard = _importlib.import_module(".wireguard", __package__)
 
 # 收集各子模块顶层名字, 供 routes.<name> 兼容访问
 import sys as _sys  # noqa: E402
 
-for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith("__")] + [n for n in dir(_chain_routes) if not n.startswith("__")] + [n for n in dir(_wireguard) if not n.startswith("__")] + [n for n in dir(_clients) if not n.startswith("__")]:
-    for _src in (_panel, _chain_routes, _wireguard, _clients, common):
+for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith("__")] + [n for n in dir(_diagnostics) if not n.startswith("__")] + [n for n in dir(_maintenance) if not n.startswith("__")] + [n for n in dir(_system_routes) if not n.startswith("__")] + [n for n in dir(_chain_routes) if not n.startswith("__")] + [n for n in dir(_wireguard) if not n.startswith("__")] + [n for n in dir(_clients) if not n.startswith("__")]:
+    for _src in (_panel, _diagnostics, _maintenance, _system_routes, _chain_routes, _wireguard, _clients, common):
         if hasattr(_src, _name):
             globals()[_name] = getattr(_src, _name)
             break
@@ -36,7 +40,7 @@ del _name, _src
 # 函数按 __globals__ (子模块 __dict__) 查名字, 只改包层会补丁落空。
 # 把包换成会向各子模块广播 __setattr__ 的模块子类。
 class _RoutesPropagatingModule(_sys.modules[__name__].__class__):  # type: ignore[misc]
-    _subs = (_panel, _chain_routes, _wireguard, _clients, common)
+    _subs = (_panel, _diagnostics, _maintenance, _system_routes, _chain_routes, _wireguard, _clients, common)
 
     def __setattr__(self, name: Any, value: Any) -> Any:  # noqa: ANN401
         super().__setattr__(name, value)

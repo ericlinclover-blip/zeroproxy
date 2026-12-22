@@ -83,6 +83,13 @@ body[data-view="view-setup"] .footer > :not(:first-child) { display: none; }
 .auth-submit span { font-size: 18px; font-weight: 400; }
 .auth-form-note { text-align: center; color: var(--sub); font-size: 12px; line-height: 1.65; margin: 14px 0 0; }
 .auth-form .err-box, .auth-form .hint-box { margin: 0 0 16px; overflow-wrap: anywhere; }
+.auth-form .setup-http-warn { margin: 0 0 18px; font-size: 12.5px; line-height: 1.6; }
+.auth-form .setup-http-warn a { color: inherit; font-weight: 600; text-decoration: underline; }
+.auth-form .field .pass-strength { margin-top: 4px; font-weight: 500; }
+.auth-form .field .pass-strength.pass-weak { color: var(--err); }
+.auth-form .field .pass-strength.pass-fair { color: var(--warn); }
+.auth-form .field .pass-strength.pass-good { color: var(--accent); }
+.auth-form .field .pass-strength.pass-strong { color: var(--ok); }
 .auth-form .progress { overflow-wrap: anywhere; }
 .auth-form [aria-invalid="true"] { border-color: var(--err); }
 

@@ -167,7 +167,7 @@ function enabledView(wg) {
         <div>
           <b>AmneziaWG 抗 DPI 混淆</b>
           <div class="muted fs-xs mt-1">
-            修改握手包长与协议头特征。开启后请使用支持当前 AWG 参数的客户端；同一接口不能同时连接标准 WireGuard 客户端。
+            修改握手包长与协议头特征。开启后，标准 WireGuard 和 GL.iNet 兼容配置将不再提供；需兼容设备时请先关闭混淆。
           </div>
         </div>
         <label class="chk">
@@ -176,6 +176,9 @@ function enabledView(wg) {
         </label>
       </div>
       ${awg.enabled ? `
+        <div class="banner warn mt-2" id="wg-awg-compat-warn" role="status">
+          开启后，标准 WireGuard 和 GL.iNet 兼容配置将不再提供；需兼容设备时请先关闭混淆并保存。
+        </div>
         <div class="wg-form mt-2">
           <div class="field">
             <label for="wg-awg-h1">H1 (握手发起 Header)</label>

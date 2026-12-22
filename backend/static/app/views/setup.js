@@ -9,6 +9,72 @@ import { forgetToken } from "../lib/bootstrap.js";
 import { S, reloadDash } from "../lib/state.js";
 import { renderSteps } from "../lib/render.js";
 
+/* ---------------- 初始化安全提示与口令强度 ---------------- */
+(function initSetupSecurityHints() {
+  const form = $("#setup-form");
+  const fields = $("#setup-fields");
+  if (form && fields && typeof location !== "undefined" && location.protocol === "http:") {
+    if (!$("#setup-http-warn")) {
+      const warn = document.createElement("div");
+      warn.id = "setup-http-warn";
+      warn.className = "banner warn setup-http-warn";
+      warn.setAttribute("role", "alert");
+      const msg = document.createElement("span");
+      msg.textContent = "当前为明文 HTTP 初始化入口，提交的域名与管理员密码未经加密传输。建议仅在可信网络初始化，完成后改用域名 HTTPS 入口";
+      warn.appendChild(msg);
+      if (location.hostname && location.port !== "8899") {
+        warn.append("；若已开放 8899 备用 HTTPS 入口，可优先 ");
+        const link = document.createElement("a");
+        link.href = `https://${location.hostname}:8899/${location.search || ""}`;
+        link.textContent = "切换至 HTTPS (8899)";
+        warn.appendChild(link);
+        warn.append("。");
+      } else {
+        warn.append("。");
+      }
+      form.insertBefore(warn, fields);
+    }
+  }
+
+  const passInput = $("#in-pass");
+  const passHelp = $("#setup-pass-help");
+  if (passInput && passHelp && !$("#setup-pass-strength")) {
+    const meter = document.createElement("small");
+    meter.id = "setup-pass-strength";
+    meter.className = "pass-strength";
+    meter.setAttribute("aria-live", "polite");
+    passHelp.insertAdjacentElement("afterend", meter);
+
+    const updateStrength = () => {
+      const val = passInput.value || "";
+      const len = val.length;
+      meter.className = "pass-strength";
+      if (!len) {
+        meter.textContent = "推荐 ≥12 位强密码（含字母、数字与符号）；当前最低 6 位可提交。";
+        return;
+      }
+      if (len < 6) {
+        meter.classList.add("pass-weak");
+        meter.textContent = `当前 ${len} 位（不足 6 位，无法提交）· 推荐 ≥12 位强密码`;
+        return;
+      }
+      const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^a-zA-Z0-9]/].filter((re) => re.test(val)).length;
+      if (len < 12) {
+        meter.classList.add("pass-fair");
+        meter.textContent = `当前 ${len} 位（偏短，仍可提交）· 强烈建议设置 ≥12 位强密码`;
+      } else if (kinds >= 3) {
+        meter.classList.add("pass-strong");
+        meter.textContent = `当前 ${len} 位 · 强密码 ✓`;
+      } else {
+        meter.classList.add("pass-good");
+        meter.textContent = `当前 ${len} 位 · 长度达标，混用大小写、数字或符号更安全`;
+      }
+    };
+    passInput.addEventListener("input", updateStrength);
+    updateStrength();
+  }
+})();
+
 /* ---------------- 部署 ---------------- */
 $("#setup-form").onsubmit = async (event) => {
   event.preventDefault();

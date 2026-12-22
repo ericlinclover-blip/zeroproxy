@@ -4,7 +4,7 @@
 
 ## 版本横幅 (原 README 顶部)
 
-当前面板版本：**v5.0.1**（2026-12-22，工程收敛与文档止血：README 6578→1091 行、ruff 66 条存量债清零、flaky 测试修复、sweep 引擎按需动态 import ~231KB、focus-visible 扩展、删除 config.py.bak）。上一版 v5.0.0 的亮点：**官方级 Liquid Glass WebGL2 DOM 折射畸变光波 + 顶栏操作区交互层级重构**：完整移植 `liquidglass.onemorethink.dev` 官方同源 **WebGL2 Distortion Waves (`sweepPage`)** 引擎（零外部构建/React 依赖，严格兼容零 `unsafe-inline` CSP）——切换昼夜主题时实时捕捉双主题真实页面纹理，通过 WebGL2 光学透镜着色器实现**真实 DOM 弯曲吸入、三通道棱镜色散、OKLab 光谱波前与星点粒子微光**，彻底消除旧版视口缩放露边问题；同步全面重构顶部操作区布局与交互层级，将原先平铺无层次的一体胶囊拆分为**「快捷指令 `⌘K`」→「蓝色主按钮 · 节点测速」→「次级磨砂图标组 · 诊断 / 应用配置 / 更新」→「物理隔离危险操作 · 退出」**，误触率清零且桌面/移动端一目了然。
+当前面板版本：**v5.0.2**（2026-12-22，方案 B 收敛：`routes/panel.py` 按业务域拆分瘦身 52%、明文 HTTP 初始化告警与 ≥12 位强密码实时提示、AWG 开关兼容风险显式提示、专家参数默认折叠）。上一版 v5.0.1（工程收敛与文档止血：README 6578→1091 行、ruff 66 条存量债清零、flaky 测试修复、sweep 引擎按需动态 import ~231KB、focus-visible 扩展、删除 config.py.bak、统一 500 兜底异常处理器）。
 
 上一版（v3.4.0 / v3.3.0 / v3.2.0）：受 Apple Liquid Glass 启发打造悬浮液态玻璃胶囊导航舱（居中 5-Tab 弹簧滑行拉伸玻璃透镜）、`1460px` 建筑感细线舞台框架、原生交互物理引擎 [`glass.js`](backend/static/app/lib/glass.js)（3D 玻璃微倾与镜面焦散高光、磁吸回弹、液滴形变开关、点击液态涟漪、KPI 光学滚动跳字、工作区景深拉焦入场）、对称 2×2 面板设置与 6+6 等高诊断 Bento 布局、iOS 26 悬浮液态玻璃底部导航栏。详见 [控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。
 
@@ -5516,5 +5516,14 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **前端**: `sweep/` 引擎 (~231KB / 5155 行) 改为按需动态 import (`theme.js`), 悬停预取、点击未就绪先瞬间换主题; `focus-visible` 焦点环扩展到 `[tabindex]` 与 ARIA role 控件。
 - **卫生**: 删除 `config.py.bak`; `install.sh` / `upgrade.sh` 拷贝代码后清理 `*.bak`。
 - 版本 5.0.0 → 5.0.1。
+
+### 8.184 v5.0.2: 路由拆分与安全/体验收敛 (2026-12-22)
+
+- **后端架构拆分**: `routes/panel.py` 3084 → 1494 行（-52%），按业务域拆出 `routes/diagnostics.py`（674 行）、`routes/system_routes.py`（600 行）和 `routes/maintenance.py`（345 行），并在 `routes/__init__.py` 登记；尾部兼容再导出保留全部 99 条注册路由与 103 个顶层名字。
+- **首次引导安全提示**: `views/setup.js` 在 `http:` 明文协议下顶部显示 `#setup-http-warn` 告警（附切换至 HTTPS 8899 链接）；密码框下方新增 `#setup-pass-strength` 实时强度提示（区分 `<6` / `6–11` / `≥12` 位，不改变后端校验下限）。
+- **AWG 兼容显式提示**: `views/wireguard.js` 在开关旁及开启态 `#wg-awg-compat-warn` 明确说明「开启后标准 WireGuard 和 GL.iNet 兼容配置将不再提供」。
+- **专家参数默认折叠**: `views/traffic.js` 启动时收起 `#adv-expert-details`，保留全部 DOM ID 与表单事件。
+- **安全兜底**: 衔接 v5.0.1 提交 `174baf7` 中新增的 `main.py` 统一 500 异常处理器（客户端仅收脱敏 JSON，服务端仅记路径与异常类型）。
+- 版本 5.0.1 → 5.0.2。
 
 ---
