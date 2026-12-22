@@ -29,6 +29,25 @@
 }
 .lang-btn:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); transform: translateY(-1px); }
 
+/* ---------- v5.2.2: 语言切换过渡 ----------
+   用户点击切换时: 按钮做一次短促的按压脉冲, 工作区内容先快速暗下
+   (文字在暗场底部完成替换), 再柔和亮起 —— 整页换文不再像闪断。
+   品牌栏与按钮本身保持清晰, 点击目标不闪。
+   prefers-reduced-motion 时 JS 直接跳过动画 (见 lib/i18n.js)。 */
+.lang-btn.zp-pulse { animation: zp-lang-pulse 0.24s var(--ease); }
+@keyframes zp-lang-pulse {
+  0% { transform: scale(1); }
+  45% { transform: scale(0.85); }
+  100% { transform: scale(1); }
+}
+#workspace-main { transition: opacity 0.16s ease; }
+html.zp-lang-fade #workspace-main { opacity: 0.3; transition-duration: 0.09s; }
+@media (prefers-reduced-motion: reduce) {
+  .lang-btn.zp-pulse { animation: none; }
+  #workspace-main,
+  html.zp-lang-fade #workspace-main { transition: none; opacity: 1; }
+}
+
 /* ---------- 卡片 ---------- */
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 16px 18px; }
 /* 被头部按钮"带过来"的板块: 高亮一下, 告诉用户结果就在这里 (见 lib/dom.js 的 revealSection) */

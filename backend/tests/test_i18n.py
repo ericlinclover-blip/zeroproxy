@@ -113,6 +113,13 @@ def test_i18n_wiring_is_complete() -> None:  # noqa: D103
     assert "export function t" in engine  # noqa: S101
     css = (APP / "style" / "components.css").read_text(encoding="utf-8")
     assert ".lang-btn" in css  # noqa: S101
+    # v5.2.2: 语言切换过渡动画的接线不得丢失 (按钮脉冲 + 暗场换文 + 减弱动态兜底)
+    assert "zp-lang-fade" in engine  # noqa: S101
+    assert "zp-pulse" in engine  # noqa: S101
+    assert "prefers-reduced-motion" in engine  # noqa: S101
+    assert "zp-lang-fade" in css  # noqa: S101
+    assert "zp-lang-pulse" in css  # noqa: S101
+    assert "prefers-reduced-motion" in css  # noqa: S101
 
 
 def test_i18n_dict_and_patterns_are_sane() -> None:  # noqa: D103

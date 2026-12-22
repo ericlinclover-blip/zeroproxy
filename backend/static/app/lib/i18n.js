@@ -184,6 +184,49 @@ function updateButton() {
   btn.setAttribute("title", zh ? "Switch to English" : "Switch to Chinese");
 }
 
+const reduceMotion = () =>
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+let pulseTimer = 0;
+let fadeTimer = 0;
+let swapTimer = 0;
+// 换文延迟期间记录待切换的目标语言: 连点时第二次点击基于「即将生效的
+// 语言」翻转, 而不是基于还没换过去的旧语言 (否则连点等于只切一次)。
+let pendingLang = "";
+
+/**
+ * v5.2.2: user-initiated switch transition. Pulses the button, dips the
+ * workspace to a dim state, swaps the language at the bottom of the dip and
+ * fades back up (~290ms total). Reduced-motion users get the swap instantly.
+ */
+function animateSwitch(btn, swap) {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    swap();
+    return;
+  }
+  if (reduceMotion()) {
+    swap();
+    return;
+  }
+  if (btn) {
+    btn.classList.remove("zp-pulse");
+    void btn.offsetWidth; // restart the keyframes on rapid re-clicks
+    btn.classList.add("zp-pulse");
+    window.clearTimeout(pulseTimer);
+    pulseTimer = window.setTimeout(() => btn.classList.remove("zp-pulse"), 280);
+  }
+  const root = document.documentElement;
+  root.classList.add("zp-lang-fade");
+  window.clearTimeout(swapTimer);
+  window.clearTimeout(fadeTimer);
+  // 90ms 暗场过渡 + 一帧渲染余量: 换文发生在最暗点 (~0.3 opacity),
+  // 160ms 收起暗场, 新语言在亮起中显现。
+  swapTimer = window.setTimeout(swap, 120);
+  fadeTimer = window.setTimeout(() => root.classList.remove("zp-lang-fade"), 160);
+}
+
 const mo =
   typeof MutationObserver !== "undefined"
     ? new MutationObserver((muts) => {
@@ -235,7 +278,16 @@ function init() {
     if (lang === "en") applyTo(document.documentElement);
   }
   const btn = document.getElementById("langBtn");
-  if (btn) btn.addEventListener("click", () => setLang(lang === "zh" ? "en" : "zh"));
+  if (btn)
+    btn.addEventListener("click", () => {
+      const base = pendingLang || lang;
+      const next = base === "zh" ? "en" : "zh";
+      pendingLang = next;
+      animateSwitch(btn, () => {
+        pendingLang = "";
+        setLang(next);
+      });
+    });
   updateButton();
   if (mo && document.documentElement) {
     mo.observe(document.documentElement, {
