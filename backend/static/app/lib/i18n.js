@@ -10,11 +10,16 @@
  * - DICT keys are whitespace-normalized source strings (zh -> en).
  *   PATTERNS handle interpolated strings: regex source + an English template
  *   with $1..$n; captures are translated recursively so composite strings
- *   ("在线 · 5 台" style) still end up fully English.
+ *   ("在线 · 5 台" style) still end up fully English. Identity-style rules
+ *   (substitution leaves the string unchanged) never shadow real rules.
+ *   FRAGMENTS are the safety net: for composite strings no rule owns (often
+ *   backend-generated), every CJK run with an exact fragment translation is
+ *   replaced, so English mode degrades to word-level English instead of
+ *   showing raw Chinese.
  * - Switching back to zh restores the original strings from WeakMaps; nodes
  *   are re-translated automatically if the app re-renders them.
  */
-import { DICT, PATTERNS } from "./i18n-dict.js";
+import { DICT, PATTERNS, FRAGMENTS } from "./i18n-dict.js";
 
 const LS_KEY = "zp-lang";
 const CJK = /[\u4e00-\u9fff\u3400-\u4dbf]/;
@@ -39,12 +44,33 @@ let depth = 0;
 
 const norm = (s) => String(s).replace(/\s+/g, " ").trim();
 
+/** Maximal CJK runs inside a string, for the fragment safety net. */
+const CJK_RUN = /[\u4e00-\u9fff\u3400-\u4dbf]+/g;
+
+/**
+ * Last-resort translation for composite strings no DICT entry or PATTERNS
+ * rule owns (typically backend-generated status text): replace every CJK
+ * run that has an exact FRAGMENTS translation. Returns null when nothing
+ * could be translated, so the caller can fall through to "leave as-is".
+ */
+function byFragments(n) {
+  let changed = false;
+  const out = String(n).replace(CJK_RUN, (run) => {
+    const en = FRAGMENTS[run];
+    if (en === undefined) return run;
+    changed = true;
+    return en;
+  });
+  return changed ? out : null;
+}
+
 function lookup(n) {
   if (DICT[n]) return DICT[n];
+  let fallback = null;
   for (const p of compiled) {
     const m = n.match(p.re);
     if (!m) continue;
-    return p.en.replace(/\$(\d)/g, (_, d) => {
+    const out = p.en.replace(/\$(\d)/g, (_, d) => {
       const cap = m[+d] ?? "";
       if (!cap) return "";
       if (depth >= MAX_DEPTH) return cap;
@@ -56,8 +82,13 @@ function lookup(n) {
         depth = prev;
       }
     });
+    // A rule whose substitution leaves the string unchanged (the "$1 · $2"
+    // style catch-alls) must not win over a real translation further down
+    // the list — keep scanning, remembering it only as a last resort.
+    if (out !== n) return out;
+    if (fallback === null) fallback = out;
   }
-  return null;
+  return byFragments(n) ?? fallback;
 }
 
 /** Public translator: wraps a source string for the current language. */
@@ -149,8 +180,8 @@ function updateButton() {
   if (!btn) return;
   const zh = lang === "zh";
   btn.textContent = zh ? "EN" : "中";
-  btn.setAttribute("aria-label", zh ? "Switch to English" : "切换为中文");
-  btn.setAttribute("title", zh ? "Switch to English" : "切换为中文");
+  btn.setAttribute("aria-label", zh ? "Switch to English" : "Switch to Chinese");
+  btn.setAttribute("title", zh ? "Switch to English" : "Switch to Chinese");
 }
 
 const mo =

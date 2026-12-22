@@ -2,11 +2,12 @@
 
 覆盖四层:
 1. 接线: i18n 模块、词典、切换按钮、main.js 副作用导入、命令面板入口都在。
-2. 数据: DICT / PATTERNS 可解析、正则可编译、关键词条抽查。
+2. 数据: DICT / PATTERNS / FRAGMENTS 可解析、正则可编译、关键词条抽查。
 3. 覆盖率: index.html 里每一个中文文本节点与中文属性值都必须能被
-   DICT 或 PATTERNS 解析 —— 词典漂移会在这里直接红, 而不是在浏览器里红。
+   DICT、PATTERNS (真翻译, 恒等式不算) 或 FRAGMENTS 兜底解析 ——
+   词典漂移会在这里直接红, 而不是在浏览器里红。
 4. 行为: 用 node 跑真实模块 —— 默认中文零干预、英文模式精确翻译、
-   插串模式翻译、切回中文恢复原文。
+   插串模式翻译 (含捕获组递归与恒等式不遮蔽)、片段兜底、切回中文恢复原文。
 """
 from __future__ import annotations
 
@@ -24,25 +25,50 @@ APP = STATIC / "app"
 INDEX = STATIC / "index.html"
 
 CJK = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+CJK_RUN = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]+")
 ATTRS = ("placeholder", "title", "aria-label", "alt")
 
 MIN_DICT_ENTRIES = 1500
 MIN_PATTERN_ENTRIES = 100
+MIN_FRAGMENT_ENTRIES = 50
 
 
 def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _load_dict_parts() -> tuple[dict, list]:
-    """Parse the generated i18n-dict.js (both literals are JSON-compatible)."""
+def _is_real_translation(en: str) -> bool:
+    """恒等式模式 ($1$2 / $1 · $2 之类) 不算覆盖 —— 它只是把原文还回来."""
+    return bool(re.search(r"[A-Za-z]", re.sub(r"\$\d", "", en)))
+
+
+def _strip_js_comments(blob: str) -> str:
+    """Drop whole-line // comments so hand-maintained dict files stay parseable.
+
+    Only lines whose first non-space characters are "//" are removed; inline
+    "://" inside string values (URLs) is untouched.
+    """
+    return "\n".join(
+        line for line in blob.splitlines() if not line.lstrip().startswith("//")
+    )
+
+
+def _load_dict_parts() -> tuple[dict, list, dict]:
+    """Parse the generated i18n-dict.js (all three literals are JSON-compatible)."""
     src = (APP / "lib" / "i18n-dict.js").read_text(encoding="utf-8")
-    # DICT blob already starts with "{" (Object.freeze({ ...) and ends before "\n});"
-    dict_blob = src.split("export const DICT = Object.freeze(", 1)[1].split("\n});", 1)[0]
-    pat_blob = src.split("export const PATTERNS = Object.freeze([", 1)[1].split("\n]);", 1)[0]
+    dict_blob = _strip_js_comments(
+        src.split("export const DICT = Object.freeze(", 1)[1].split("\n});", 1)[0],
+    )
+    pat_blob = _strip_js_comments(
+        src.split("export const PATTERNS = Object.freeze([", 1)[1].split("\n]);", 1)[0],
+    )
+    frag_blob = _strip_js_comments(
+        src.split("export const FRAGMENTS = Object.freeze(", 1)[1].split("\n});", 1)[0],
+    )
     return (
         json.loads(dict_blob.strip().rstrip(",") + "}"),
         json.loads("[" + pat_blob.strip().rstrip(",") + "]"),
+        json.loads(frag_blob.strip().rstrip(",") + "}"),
     )
 
 
@@ -90,13 +116,18 @@ def test_i18n_wiring_is_complete() -> None:  # noqa: D103
 
 
 def test_i18n_dict_and_patterns_are_sane() -> None:  # noqa: D103
-    dct, pats = _load_dict_parts()
+    dct, pats, frags = _load_dict_parts()
     assert len(dct) >= MIN_DICT_ENTRIES  # noqa: S101
     assert len(pats) >= MIN_PATTERN_ENTRIES  # noqa: S101
+    assert len(frags) >= MIN_FRAGMENT_ENTRIES  # noqa: S101
     for entry in pats:
         assert entry["src"]  # noqa: S101
         assert entry["en"]  # noqa: S101
         re.compile(entry["src"])  # 正则在 Python 侧可编译 (与 JS 侧同源转义)
+    # 恒等式模式 ($1$2) 是深度黑洞: 它在整串上自递归烧光 MAX_DEPTH,
+    # 让真正的模式拿不到捕获组翻译预算 —— 必须删除, 防止回归。
+    for entry in pats:
+        assert entry["en"] != "$1$2", "纯拼接恒等模式会烧光递归深度, 不该存在"  # noqa: S101
     samples = {
         "保存并应用": "Save & apply",
         "一键诊断": "Run diagnostics",
@@ -113,14 +144,25 @@ def test_i18n_dict_and_patterns_are_sane() -> None:  # noqa: D103
         "保存规则": "Save rules",
         "退出所有设备": "Sign out all devices",
         "系统与维护": "System & maintenance",
+        # v5.2.1 审计补录: 审计动作名 / 高频按钮 / 设置步骤
+        "初始化部署": "Initial setup",
+        "申请证书": "Request certificate",
+        "一键应用": "Apply all",
+        "生成密钥材料": "Generate key material",
+        "安全": "Security",
     }
     for zh, en in samples.items():
         assert dct.get(zh) == en, f"词条缺失或翻译漂移: {zh!r} -> {dct.get(zh)!r}"  # noqa: S101
+    frag_samples = {"在线": "Online", "已启用": "Enabled", "不可达": "unreachable"}
+    for zh, en in frag_samples.items():
+        assert frags.get(zh) == en, f"片段缺失或漂移: {zh!r} -> {frags.get(zh)!r}"  # noqa: S101
 
 
 def test_index_html_fully_covered_by_dictionary() -> None:  # noqa: D103
-    dct, pats = _load_dict_parts()
-    compiled = [re.compile(p["src"]) for p in pats]
+    dct, pats, frags = _load_dict_parts()
+    compiled = [
+        re.compile(p["src"]) for p in pats if _is_real_translation(p["en"])
+    ]
     parser = _CoverageParser()
     parser.feed(INDEX.read_text(encoding="utf-8"))
     missing = []
@@ -128,6 +170,9 @@ def test_index_html_fully_covered_by_dictionary() -> None:  # noqa: D103
         if value in dct:
             continue
         if any(rx.match(value) for rx in compiled):
+            continue
+        # 片段兜底: 至少一个中文段能换成英文, 就不算裸中文
+        if any(frags.get(run) is not None for run in CJK_RUN.findall(value)):
             continue
         missing.append(value)
     assert not missing, f"index.html 有 {len(missing)} 条中文未被词典覆盖: {missing[:10]}"  # noqa: S101
@@ -183,10 +228,30 @@ assert.match(rolled, /3/);
 assert.match(rolled, /disabled/);
 assert.equal(i18n.t('ZeroProxy · 网络'), 'ZeroProxy · Network');
 
+// v5.2.1 审计回归: 恒等式不得遮蔽真模式 (旧版 "$1$2" 烧光递归深度)
+assert.equal(i18n.t('已保存\uff1a智能分流'), 'Saved: Smart routing');
+
+// v5.2.1 审计回归: 动态拼接串 (系统页实测泄漏形态)
+assert.equal(i18n.t('3649 天'), '3649 d');
+assert.equal(i18n.t('已启用 (30001 / 31001 / 32001)'), 'Enabled (30001 / 31001 / 32001)');
+assert.equal(i18n.t('在线会话 1 个'), '1 online session(s)');
+assert.equal(i18n.t('当前 v5.2.0 · 2026-12-22 21:34:19 检查'), 'Current v5.2.0 · checked 2026-12-22 21:34:19');
+assert.equal(i18n.t('更新源 github.com/x/y @ main'), 'Update source: github.com/x/y @ main');
+assert.equal(i18n.t('Darwin 27.3.0 · arm64 · 在线 3天 5小时'), 'Darwin 27.3.0 · arm64 · up 3d 5h');
+assert.equal(i18n.t('IP 127.0.0.1 · 登录于 2026-12-22 21:34:17 · ID abc123'), 'IP 127.0.0.1 · signed in at 2026-12-22 21:34:17 · ID abc123');
+assert.equal(i18n.t('Node · VLESS WebSocket\uff08停用\uff09'), 'Node · VLESS WebSocket (disabled)');
+assert.equal(i18n.t('已连接的落地端 (0)'), 'Connected exits (0)');
+
+// v5.2.1 审计回归: 无模式可管的串走 FRAGMENTS 兜底, 不再裸中文
+assert.equal(i18n.t('TCP + Vision · XTLS-Reality (无证书)'), 'TCP + Vision · XTLS-Reality (no certificate)');
+assert.equal(i18n.t('初始化部署'), 'Initial setup');
+assert.equal(i18n.t('申请证书'), 'Request certificate');
+
 // 切回中文: 恢复恒等
 i18n.setLang('zh', false);
 assert.equal(i18n.t('保存并应用'), '保存并应用');
 assert.equal(i18n.t('已停用 3 个'), '已停用 3 个');
+assert.equal(i18n.t('3649 天'), '3649 天');
 
 console.log('i18n behavior OK');
 """,
