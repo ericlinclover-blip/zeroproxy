@@ -179,11 +179,26 @@ if [ "${ZP_SIM_STRICT_SHA:-0}" = "1" ]; then
   case "$url" in
     *"$BLOB_SHA"*) exit 22 ;;
   esac
-  if [ -z "$out" ] && printf '%s' "$url" | grep -q '/commits/'; then
+  if [ -z "$out" ] && printf '%s' "$url" | grep -q 'api.github.com/.*/commits/'; then
     printf '{"sha":"%s","files":[{"filename":"scripts/bump_version.py","sha":"%s"}]}' \
       "$COMMIT_SHA" "$BLOB_SHA"
     exit 0
   fi
+fi
+if [ "${ZP_SIM_NO_SHA:-0}" = "1" ] && [ -z "$out" ] && printf '%s' "$url" | grep -qE 'api.github.com/.*/commits/|\.atom'; then
+  exit 22
+fi
+# 新脚本必须先拿到提交 SHA 才下载。非严格模式也要回答 commits API, 否则升级会在下载前失败。
+if [ -z "$out" ] && printf '%s' "$url" | grep -q 'api.github.com/.*/commits/'; then
+  printf '{"sha":"%s"}\n' "$COMMIT_SHA"
+  exit 0
+fi
+if [ -z "$out" ] && printf '%s' "$url" | grep -q '__init__.py'; then
+  if [ -n "${ZP_SIM_REMOTE_VERSION:-}" ]; then
+    printf '__version__ = "%s"\n' "$ZP_SIM_REMOTE_VERSION"
+    exit 0
+  fi
+  exit 22
 fi
 if [ -n "$out" ]; then
   case "$url" in
@@ -226,6 +241,8 @@ run_upgrade() { # run_upgrade <trigger> [tarball] [panel|file]
     ZP_SIM_SUMS="$SIM/new.SHA256SUMS" ZP_SIM_SUMS_BAD="$SIM/bad.SHA256SUMS" \
     ZP_SIM_BAD_SUMS="${SIM_SERVE_BAD_SUMS:-0}" \
     ZP_SIM_STRICT_SHA="${ZP_SIM_STRICT_SHA:-0}" \
+    ZP_SIM_NO_SHA="${ZP_SIM_NO_SHA:-0}" \
+    ZP_SIM_REMOTE_VERSION="${ZP_SIM_REMOTE_VERSION:-}" \
     ZP_SIM_CURL_LOG="${ZP_SIM_CURL_LOG:-}" \
     ZP_LETSENCRYPT_DIR="$SIM/letsencrypt" \
     "${runner[@]}" 2>&1 | tee "$SIM/upgrade-$trigger-$mode.log"
@@ -631,6 +648,36 @@ fi
 NODES_AFTER_FAIL="$(grep -c '"tag"' "$HOME_DIR/xray/config.json" || true)"
 [ "${NODES_AFTER_FAIL:-0}" -ge 4 ] && ok "失败的升级没有破坏现有部署 (入站仍有 $NODES_AFTER_FAIL 个)" \
   || bad "失败的升级把配置弄坏了 (入站 $NODES_AFTER_FAIL 个)"
+
+# 拿不到提交 SHA 时不许改下分支包。分支包可能是 CDN 上的旧树。
+section "[3b] 提交 SHA 全部读失败时中止, 不去下分支包"
+: > "$SIM/curl-nosha.log"
+ZP_SIM_NO_SHA=1
+ZP_SIM_CURL_LOG="$SIM/curl-nosha.log"
+set +e; run_upgrade sim-nosha "$SIM/new.tar.gz" file >/dev/null 2>&1; NOSHA_RC=$?; set -e
+ZP_SIM_NO_SHA=0
+ZP_SIM_CURL_LOG=""
+[ "$NOSHA_RC" != "0" ] && ok "读不到提交 SHA 时升级返回非 0 ($NOSHA_RC)" \
+  || bad "读不到提交 SHA 却返回 0"
+if grep -q "refs/heads" "$SIM/curl-nosha.log"; then
+  bad "读不到提交 SHA 仍去下载了分支包"
+else
+  ok "读不到提交 SHA 时没有改下分支包"
+fi
+
+section "[4] ZP_CHECK_ONLY 用退出码区分检查失败、有新版本、已是最新"
+LOCAL_VER="$(sed -n 's/^__version__ *= *"\([^"]*\)".*/\1/p' "$HOME_DIR/zeroproxy/__init__.py")"
+run_check() { # run_check <远端版本或空>
+  PATH="$BIN_DIR:$PATH" ZP_HOME="$HOME_DIR" ZP_CHECK_ONLY=1 \
+    ZP_SIM_REMOTE_VERSION="$1" ZP_SYSTEMD_DIR="$SIM/systemd-units" \
+    bash "$HOME_DIR/upgrade.sh" >/dev/null 2>&1
+}
+set +e; run_check "$LOCAL_VER"; CHECK_SAME=$?; set -e
+set +e; run_check "9.9.9"; CHECK_NEW=$?; set -e
+set +e; run_check ""; CHECK_FAIL=$?; set -e
+[ "$CHECK_SAME" = "0" ] && ok "远端版本不高于本地时退出码 0" || bad "已是最新却退出 $CHECK_SAME"
+[ "$CHECK_NEW" = "2" ] && ok "远端有新版本时退出码 2" || bad "有新版本却退出 $CHECK_NEW"
+[ "$CHECK_FAIL" = "1" ] && ok "读不到远端版本时退出码 1" || bad "检查失败却退出 $CHECK_FAIL"
 
 echo
 if [ "$FAILURES" = "0" ]; then

@@ -4,12 +4,13 @@ from typing import Any
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from zeroproxy import apply, change_guard, config, routes, share_links
+from zeroproxy import apply, change_guard, config, main, routes, share_links
 from zeroproxy import device_diagnostics as diagnostics
 
 
@@ -64,6 +65,39 @@ def test_restart_immediately_rolls_back_unconfirmed_change(client: Any, configur
     monkeypatch.setattr(apply, "reapply", lambda state: [{"ok":True}])  # noqa: ARG005
     assert client.post(f"/api/changes/{identity}/rollback").json()["ok"]  # noqa: S101
     assert not change_guard.due(config.load_state())  # noqa: S101
+
+
+def test_watchdog_records_rollback_exception_for_the_panel(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """看门狗回滚抛错时, 要把原因写进 pending_change, 界面才能显示。."""
+    identity = arm(config.load_state())
+    state = config.load_state()
+    state["pending_change"]["deadline"] = time.time() - 1
+    config.save_state(state)
+
+    def boom(identity: Any=None, force: Any=False) -> Any:  # noqa: ANN401, ARG001, FBT002
+        """boom。."""
+        msg = "watchdog boom"
+        raise RuntimeError(msg)
+
+    monkeypatch.setenv("ZP_CHANGE_GUARD_AUTO", "1")
+    monkeypatch.setattr(routes, "rollback_network_change", boom)
+    stop = threading.Event()
+    worker = threading.Thread(target=main._change_guard_loop, args=(stop, config.home()), daemon=True)  # noqa: SLF001
+    worker.start()
+    deadline = time.time() + 4
+    pending = {}
+    while time.time() < deadline:
+        pending = config.load_state().get("pending_change") or {}
+        if pending.get("state") == "rollback_failed":
+            break
+        time.sleep(0.1)
+    stop.set()
+    worker.join(timeout=2)
+    assert pending.get("id") == identity  # noqa: S101
+    assert pending.get("state") == "rollback_failed"  # noqa: S101
+    assert "watchdog boom" in str(pending.get("error") or "")  # noqa: S101
+    view = client.get(f"/api/changes/{identity}").json()
+    assert view["state"] == "rollback_failed" and "watchdog boom" in view["error"]  # noqa: PT018, S101
 
 
 def test_rollback_failure_can_retry_but_preserves_external_drift(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001

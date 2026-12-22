@@ -76,8 +76,9 @@ def _snapshot_nginx_files() -> dict[str, bytes | None]:
     return out
 
 
-def _restore_nginx_files(snapshot: dict[str, bytes | None]) -> None:
-    """恢复上一份 nginx 配置, 避免校验失败时把唯一可用入口留在坏文件上。."""
+def _restore_nginx_files(snapshot: dict[str, bytes | None]) -> str:
+    """恢复上一份 nginx 配置。恢复失败时返回原因, 成功返回空串。."""
+    errors: list[str] = []
     for path, content in snapshot.items():
         try:
             if content is None:
@@ -87,8 +88,11 @@ def _restore_nginx_files(snapshot: dict[str, bytes | None]) -> None:
                 os.makedirs(os.path.dirname(path), exist_ok=True)  # noqa: PTH103, PTH120
                 with open(path, "wb") as fh:  # noqa: PTH123
                     fh.write(content)
-        except OSError:  # noqa: PERF203
-            pass
+        except OSError as exc:  # noqa: PERF203
+            errors.append(f"{path}: {exc}")
+    if not errors:
+        return ""
+    return "恢复旧 nginx 配置失败: " + "; ".join(errors)
 
 
 def steps_recorder() -> list[dict]:
@@ -222,18 +226,20 @@ def gen_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: ARG00
     ok_etc, actual = nginx_config.write_nginx_conf(state)
     prod = services.is_prod()
     if not ok_etc and prod:
-        _restore_nginx_files(previous)
-        return False, (
+        restored = _restore_nginx_files(previous)
+        detail = (
             f"无法写入 {paths()['nginx_etc']} (面板进程需要 root 权限) → "
             f"仅暂存 {actual}, nginx 未生效"
         )
+        return False, detail + (f"; {restored}" if restored else "")
     detail = f"已写入 {actual}" if ok_etc else f"无 /etc/nginx 权限 → 已存 {actual} (本地开发)"
     binary = services.bin_path("nginx")
     if ok_etc and binary:
         ok, out = services.run([binary, "-t"], timeout=30)
         if not ok:
-            _restore_nginx_files(previous)
-            return False, f"nginx -t 未通过: {' '.join(out.split())[:150]}"
+            restored = _restore_nginx_files(previous)
+            detail = f"nginx -t 未通过: {' '.join(out.split())[:150]}"
+            return False, detail + (f"; {restored}" if restored else "")
         detail += " (nginx -t 通过)"
     return True, detail
 
@@ -245,18 +251,20 @@ def gen_setup_nginx(
     previous = _snapshot_nginx_files()
     ok_etc, actual = nginx_config.write_setup_nginx_conf(state, hosts)
     if services.is_prod() and not ok_etc:
-        _restore_nginx_files(previous)
-        return False, (
+        restored = _restore_nginx_files(previous)
+        detail = (
             f"无法写入 {paths()['nginx_etc']} (面板进程需要 root 权限) → "
             f"仅暂存 {actual}, 初始化入口未生效"
         )
+        return False, detail + (f"; {restored}" if restored else "")
     detail = f"已写入 {actual}" if ok_etc else f"无 /etc/nginx 权限 → 已存 {actual} (本地开发)"
     binary = services.bin_path("nginx")
     if ok_etc and binary:
         ok, out = services.run([binary, "-t"], timeout=min(max(timeout or 30, 5), 60))
         if not ok:
-            _restore_nginx_files(previous)
-            return False, f"nginx -t 未通过: {' '.join(out.split())[:150]}"
+            restored = _restore_nginx_files(previous)
+            detail = f"nginx -t 未通过: {' '.join(out.split())[:150]}"
+            return False, detail + (f"; {restored}" if restored else "")
         detail += " (nginx -t 通过)"
     return True, detail
 

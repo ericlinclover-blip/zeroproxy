@@ -87,6 +87,51 @@ if [ "${ZP_PRINT_COMMIT_SHA:-0}" = "1" ]; then
   exit 0
 fi
 
+# 提交 SHA: 先直连 api.github.com (反代不接 API, 不套前缀)。
+# API 不通时改走 github.com 的 commits atom —— 这是反代接得住的地址, 顺序与
+# GH_MIRRORS 相同。两条都失败就返回空, 调用方不得改下可能过期的分支包。
+resolve_commit_sha() {
+  local json sha prefix body atom
+  json="$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null || true)"
+  sha="$(commit_sha "$json")"
+  if [ -n "$sha" ]; then
+    printf '%s' "$sha"
+    return 0
+  fi
+  atom="https://github.com/$ZP_REPO/commits/$ZP_REF.atom"
+  for prefix in "https://github.i3.pub/" "" "https://gh-proxy.com/" "https://hk.gh-proxy.com/"; do
+    body="$(curl -fsSL --max-time 20 "${prefix}${atom}" 2>/dev/null || true)"
+    sha="$(printf '%s' "$body" | sed -n 's/.*Commit\/\([0-9a-f]\{40\}\).*/\1/p' | head -1)"
+    if [ -n "$sha" ]; then
+      printf '%s' "$sha"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 远端面板版本: 与 update.py 的版本检查同一张镜像表, 取读到的最高版本号。
+remote_panel_version() {
+  local url text ver best="" prefix
+  local -a urls=(
+    "https://github.i3.pub/https://raw.githubusercontent.com/$ZP_REPO/$ZP_REF/backend/zeroproxy/__init__.py"
+    "https://raw.githubusercontent.com/$ZP_REPO/$ZP_REF/backend/zeroproxy/__init__.py"
+    "https://gh-proxy.com/https://raw.githubusercontent.com/$ZP_REPO/$ZP_REF/backend/zeroproxy/__init__.py"
+    "https://cdn.jsdelivr.net/gh/$ZP_REPO@$ZP_REF/backend/zeroproxy/__init__.py"
+    "https://fastly.jsdelivr.net/gh/$ZP_REPO@$ZP_REF/backend/zeroproxy/__init__.py"
+  )
+  for url in "${urls[@]}"; do
+    text="$(curl -fsSL --max-time 8 "$url" 2>/dev/null || true)"
+    ver="$(printf '%s' "$text" | sed -n 's/^__version__ *= *"\([^"]*\)".*/\1/p' | head -1)"
+    [ -n "$ver" ] || continue
+    if [ -z "$best" ] || [ "$(parse_version "$ver")" \> "$(parse_version "$best")" ]; then
+      best="$ver"
+    fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
+}
+
 ZP_HOME="${ZP_HOME:-/opt/zeroproxy}"
 ZP_REPO="${ZP_REPO:-ericlinclover-blip/zeroproxy}"
 ZP_REF="${ZP_REF:-main}"
@@ -576,12 +621,19 @@ fi
 # ---------- 0. 只检查版本 ----------
 if [ "$ZP_CHECK_ONLY" = "1" ]; then
   SKIP_STATUS=1
-  REMOTE_JSON="$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null || true)"
-  REMOTE_SHA="$(commit_sha "$REMOTE_JSON")"
   info "当前版本: v$FROM_VERSION"
-  info "远端分支: $ZP_REPO@$ZP_REF ${REMOTE_SHA:+(${REMOTE_SHA:0:7})}"
-  info "面板内也可直接查看: 仪表盘 → 程序更新"
+  if ! REMOTE_VERSION="$(remote_panel_version)"; then
+    warn "检查失败: 读不到远端版本 ($ZP_REPO@$ZP_REF)"
+    cleanup_self_dir
+    exit 1
+  fi
+  info "远端版本: v$REMOTE_VERSION ($ZP_REPO@$ZP_REF)"
   cleanup_self_dir
+  if [ "$(parse_version "$REMOTE_VERSION")" \> "$(parse_version "$FROM_VERSION")" ]; then
+    info "有新版本: v$FROM_VERSION → v$REMOTE_VERSION"
+    exit 2
+  fi
+  info "已是最新"
   exit 0
 fi
 
@@ -631,19 +683,17 @@ fetch_tarball() { # fetch_tarball <输出文件>
   # 在推送后会被 CDN 缓存一小会儿, 刚发完版就升级会**装到上一个版本的代码**
   # (面板上显示成 "v2.6.28 → v2.6.28", 用户以为没升级)。SHA 是不可变快照, 没有这个问题;
   # 拿不到 SHA (API 被挡) 就退回原来的三级兜底, 并给分支/tag 地址带时间戳强制回源。
-  sha="$(commit_sha "$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null || true)")"
-  # 每个前缀 (直连 / gh-proxy / hk.gh-proxy) 依次试 SHA 快照与带时间戳的分支、tag:
-  # 直连不通的机器靠反代照样能升级 —— 这是用户唯一的自救通道。
-  local -a urls=() stamp
-  stamp="$(date +%s)"
+  sha="$(resolve_commit_sha || true)"
+  # 没有提交 SHA 就不下载: 分支包可能是 CDN 上的旧树, 不能当成这次升级成功。
+  if [ -z "$sha" ]; then
+    DL_ERR="读不到提交 SHA (api.github.com 直连与 github.com commits atom 都失败)"
+    return 1
+  fi
+  # 只下这个提交的不可变快照。镜像顺序与 GH_MIRRORS 相同。
+  local -a urls=()
   for prefix in "${GH_MIRRORS[@]}"; do
-    [ -n "$sha" ] && urls+=("$prefix/$ZP_REPO/archive/$sha.tar.gz")
-    urls+=(
-      "$prefix/$ZP_REPO/archive/refs/heads/$ZP_REF.tar.gz?t=$stamp"
-      "$prefix/$ZP_REPO/archive/refs/tags/$ZP_REF.tar.gz?t=$stamp"
-    )
+    urls+=("$prefix/$ZP_REPO/archive/$sha.tar.gz")
   done
-  urls+=("$GH_API/repos/$ZP_REPO/tarball/$ZP_REF")
   for url in "${urls[@]}"; do
     curl -fsSL --connect-timeout 10 --max-time 180 -o "$out" "$url" 2>"$err" || { rm -f "$out"; continue; }
     if tar -tzf "$out" >/dev/null 2>&1; then note_fetched_sha "$url" "$sha"; rm -f "$err"; return 0; fi

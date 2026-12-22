@@ -3713,6 +3713,35 @@ def test_apply_gen_nginx_is_hard_failure_without_etc_write(client: Any, configur
     assert ok is False and "无法写入" in detail  # noqa: PT018, S101
 
 
+def test_nginx_restore_failure_is_included_in_the_step_detail(home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401
+    """Nginx -t 失败后如果旧配置也恢复不了, 步骤说明里要写出恢复失败。."""
+    from zeroproxy import apply, nginx_config, services  # noqa: PLC0415
+
+    target = home / "nginx" / "zeroproxy.conf"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("old-config\n", encoding="utf-8")
+    monkeypatch.setattr(services, "is_prod", lambda: False)
+    monkeypatch.setattr(nginx_config, "write_nginx_conf", lambda state: (True, str(target)))  # noqa: ARG005
+    monkeypatch.setattr(services, "bin_path", lambda name: "/usr/sbin/nginx" if name == "nginx" else None)
+    monkeypatch.setattr(services, "run", lambda cmd, timeout=30, env=None: (False, "nginx: configuration broken"))  # noqa: ARG005
+
+    def restore_boom(snapshot: Any) -> Any:  # noqa: ANN401, ARG001
+        """restore_boom。."""
+        return "恢复旧 nginx 配置失败: disk full"
+
+    real_restore = apply._restore_nginx_files  # noqa: SLF001
+    monkeypatch.setattr(apply, "_restore_nginx_files", restore_boom)
+    ok, detail = apply.gen_nginx({"configured": True})
+    assert ok is False  # noqa: S101
+    assert "nginx -t 未通过" in detail and "恢复旧 nginx 配置失败" in detail  # noqa: PT018, S101
+
+    monkeypatch.setattr(apply, "_restore_nginx_files", real_restore)
+    blocked = home / "blocked-nginx-path"
+    blocked.mkdir()
+    err = apply._restore_nginx_files({str(blocked): b"old"})  # noqa: SLF001
+    assert "恢复旧 nginx 配置失败" in err and str(blocked) in err  # noqa: PT018, S101
+
+
 def test_apply_reapply_persists_steps(client: Any, configured: Any, home: Any) -> Any:  # noqa: ANN401, ARG001
     """test_apply_reapply_persists_steps。."""
     from zeroproxy import apply  # noqa: PLC0415
