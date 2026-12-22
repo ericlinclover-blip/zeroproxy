@@ -1767,6 +1767,12 @@ export const DICT = Object.freeze({
 });
 
 export const PATTERNS = Object.freeze([
+  // ---- v5.2.4: 升级运行横幅 muted 行 (别关这个页面; …) ----
+  { "src": "^别关这个页面;\\ 面板重启期间本页会自动重连。$", "en": "Don't close this page; this page reconnects automatically while the panel restarts." },
+  { "src": "^别关这个页面;\\ 连接短暂中断时，本页会自动重连。$", "en": "Don't close this page; during a brief interruption this page reconnects automatically." },
+  // ---- v5.2.4: 升级成功横幅 muted 行 (用时 X · 结束于 T · 触发方式: Y) ----
+  { "src": "^用时\\ (.*?)\\ ·\\ 结束于\\ (.*?)\\ ·\\ 触发方式:\\ 面板按钮$", "en": "Took $1 · finished at $2 · trigger: Panel button" },
+  { "src": "^用时\\ (.*?)\\ ·\\ 结束于\\ (.*?)\\ ·\\ 触发方式:\\ 命令行$", "en": "Took $1 · finished at $2 · trigger: command line" },
   // ---- v5.2.3: stale-page update toast (lib/freshness.js) ----
   { "src": "^面板已更新到\\ v([\\d.]+)\\ ·\\ 点击刷新$", "en": "Panel updated to v$1 · Click to refresh" },
   // ---- v5.2.1: dynamic composite strings observed live (audit 2026-12-22) ----
@@ -1935,6 +1941,13 @@ export const PATTERNS = Object.freeze([
  * words; longer sentences belong in DICT or PATTERNS instead.
  */
 export const FRAGMENTS = Object.freeze({
+  "用时": "took",
+  "结束于": "ended at",
+  "触发方式": "trigger",
+  "面板按钮": "Panel button",
+  "命令行": "command line",
+  "步有告警": "steps with warnings",
+  "升级完成": "upgrade complete",
   "面板已更新到": "Panel updated to",
   "点击刷新": "Click to refresh",
   "在线": "Online",

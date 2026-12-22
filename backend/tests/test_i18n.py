@@ -114,10 +114,11 @@ def test_i18n_wiring_is_complete() -> None:  # noqa: D103
     css = (APP / "style" / "components.css").read_text(encoding="utf-8")
     assert ".lang-btn" in css  # noqa: S101
     # v5.2.2: 语言切换过渡动画的接线不得丢失 (按钮脉冲 + 暗场换文 + 减弱动态兜底)
-    assert "zp-lang-fade" in engine  # noqa: S101
+    assert "zp-dipping" in engine  # noqa: S101
     assert "zp-pulse" in engine  # noqa: S101
     assert "prefers-reduced-motion" in engine  # noqa: S101
-    assert "zp-lang-fade" in css  # noqa: S101
+    assert "zp-dipping" in css  # noqa: S101
+    assert "zp-lang-dip" in css  # noqa: S101
     assert "zp-lang-pulse" in css  # noqa: S101
     assert "prefers-reduced-motion" in css  # noqa: S101
     # v5.2.3: 陈旧页面自检的接线不得丢失 (模块 + 入口调用 + 提示样式)
@@ -263,6 +264,12 @@ assert.equal(i18n.t('申请证书'), 'Request certificate');
 
 // v5.2.3: 陈旧页面更新提示 (lib/freshness.js) — 整串模式, 版本号保留
 assert.equal(i18n.t('面板已更新到 v5.2.3 · 点击刷新'), 'Panel updated to v5.2.3 · Click to refresh');
+
+// v5.2.4: 升级横幅整串 (update.js 成功/运行横幅 — v5.2.1 审计未覆盖更新区块)
+assert.equal(i18n.t('用时 8 s · 结束于 2026-12-22 23:47:37 · 触发方式: 面板按钮'), 'Took 8 s · finished at 2026-12-22 23:47:37 · trigger: Panel button');
+assert.equal(i18n.t('用时 8 s · 结束于 2026-12-22 23:47:37 · 触发方式: 命令行'), 'Took 8 s · finished at 2026-12-22 23:47:37 · trigger: command line');
+assert.equal(i18n.t('别关这个页面; 面板重启期间本页会自动重连。'), "Don't close this page; this page reconnects automatically while the panel restarts.");
+assert.equal(i18n.t('别关这个页面; 连接短暂中断时\uff0c本页会自动重连。'), "Don't close this page; during a brief interruption this page reconnects automatically.");
 
 // 切回中文: 恢复恒等
 i18n.setLang('zh', false);

@@ -215,16 +215,25 @@ function animateSwitch(btn, swap) {
     void btn.offsetWidth; // restart the keyframes on rapid re-clicks
     btn.classList.add("zp-pulse");
     window.clearTimeout(pulseTimer);
-    pulseTimer = window.setTimeout(() => btn.classList.remove("zp-pulse"), 280);
+    pulseTimer = window.setTimeout(() => btn.classList.remove("zp-pulse"), 700);
   }
-  const root = document.documentElement;
-  root.classList.add("zp-lang-fade");
+  const main = document.getElementById("workspace-main");
+  if (main) {
+    main.classList.remove("zp-dipping");
+    void main.offsetWidth; // restart the keyframes on rapid re-clicks
+    main.classList.add("zp-dipping");
+    // 关键帧动画自行跑满全程 (420ms): class 在 animationend 时移除,
+    // 900ms 兜底。主线程拥塞让定时器迟到也不会掐断动画 —— 这正是
+    // v5.2.4 从 transition 换成 keyframes 的原因 (线上面板轮询繁忙,
+    // 90ms transition 会被样式重算合并而整体跳过)。
+    main.addEventListener("animationend", () => main.classList.remove("zp-dipping"), { once: true });
+    window.clearTimeout(fadeTimer);
+    fadeTimer = window.setTimeout(() => main.classList.remove("zp-dipping"), 900);
+  }
   window.clearTimeout(swapTimer);
-  window.clearTimeout(fadeTimer);
-  // 90ms 暗场过渡 + 一帧渲染余量: 换文发生在最暗点 (~0.3 opacity),
-  // 160ms 收起暗场, 新语言在亮起中显现。
-  swapTimer = window.setTimeout(swap, 120);
-  fadeTimer = window.setTimeout(() => root.classList.remove("zp-lang-fade"), 160);
+  // 420ms 关键帧的 30% 最暗点 (~126ms) + 一帧余量: 换文发生在
+  // opacity ~0.12 的最暗处, 新语言在亮起中显现。
+  swapTimer = window.setTimeout(swap, 140);
 }
 
 const mo =
