@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.0.0"
+    static let appVersion = "1.2.0"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?
@@ -20,6 +20,7 @@ final class ConnectionController: ObservableObject {
     @Published var lang: ZPLang = ZPLang.initial()
     @Published var themeSweepGeneration: Int = 0
     @Published var isLangDipping = false
+    @Published var showMenuBarSpeed: Bool = UserDefaults.standard.bool(forKey: "zp.menuBarSpeed")
 
     private let panelClient = PanelClient()
     private let engine = SingBoxEngine()
@@ -311,6 +312,12 @@ final class ConnectionController: ObservableObject {
             try? await Task.sleep(nanoseconds: 185_000_000)
             isLangDipping = false
         }
+    }
+
+    func toggleMenuBarSpeed() {
+        showMenuBarSpeed.toggle()
+        UserDefaults.standard.set(showMenuBarSpeed, forKey: "zp.menuBarSpeed")
+        haptic(.alignment)
     }
 
     func openPanelInBrowser() {

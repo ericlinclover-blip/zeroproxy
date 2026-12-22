@@ -206,13 +206,19 @@ struct ZPStrings {
     var prefsTip: String { en ? "Preferences & Sync (⌘,)" : "偏好与同步 (⌘,)" }
     var hideTip: String { en ? "Hide to Menu Bar (⌘W)" : "隐藏至菜单栏 (⌘W)" }
 
-    // Menu bar
+    // Menu bar cockpit
     var unpairedShort: String { en ? "Not paired yet" : "尚未绑定面板" }
     var connectBtn: String { en ? "Connect" : "连接" }
     var disconnectBtn: String { en ? "Disconnect" : "断开" }
     var busyBtn: String { en ? "Working…" : "处理中" }
-    var openConsole: String { en ? "Open Console" : "打开主控台" }
+    var openConsole: String { en ? "Console" : "主控台" }
     var quitApp: String { en ? "Quit" : "退出" }
+    var tapToConnect: String { en ? "Click to accelerate" : "轻触即刻开启加速" }
+    var tapToDisconnect: String { en ? "Click to pause tunnel" : "轻触平稳断开连接" }
+    var tapToPair: String { en ? "Open console or paste pairing code" : "点击打开主控台或粘贴配对码" }
+    var standbyReadyLine: String { en ? "Keychain credential ready · Zero-password connect" : "独立密钥已就绪 · 零密码秒连" }
+    var menuSpeedTip: String { en ? "Toggle live speed in Menu Bar" : "切换菜单栏旁显实时速率" }
+    var quitTip: String { en ? "Quit ZeroProxy" : "退出 ZeroProxy" }
 }
 
 /// ZeroProxy's signature cobalt-to-indigo rounded-square `Z` monogram badge (matches web `.logo .mark`).
@@ -314,5 +320,340 @@ struct ZPThemeSweepOverlay: View {
         .onChange(of: generation) { _, _ in
             sweepStart = Date()
         }
+    }
+}
+
+/// Shared ZeroProxy Design System v5 ambient mesh pools + 24pt architectural micro-grid.
+struct AmbientMeshBackdrop: View {
+    let palette: ZPPalette
+    let phase: ConnectionPhase
+
+    var body: some View {
+        ZStack {
+            palette.bgTint
+
+            Canvas { ctx, size in
+                let step: CGFloat = 24
+                var path = Path()
+                var x: CGFloat = 0
+                while x <= size.width {
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                    x += step
+                }
+                var y: CGFloat = 0
+                while y <= size.height {
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: size.width, y: y))
+                    y += step
+                }
+                ctx.stroke(path, with: .color(palette.gridLine), lineWidth: 0.5)
+            }
+            .allowsHitTesting(false)
+
+            RadialGradient(
+                colors: [
+                    phase.isActive ? palette.ok.opacity(palette.isDark ? 0.22 : 0.18) : palette.meshA,
+                    .clear,
+                ],
+                center: UnitPoint(x: 0.16, y: 0.10),
+                startRadius: 8,
+                endRadius: 230
+            )
+
+            RadialGradient(
+                colors: [palette.meshB, .clear],
+                center: UnitPoint(x: 0.88, y: 0.22),
+                startRadius: 8,
+                endRadius: 210
+            )
+
+            RadialGradient(
+                colors: [
+                    phase.isActive ? palette.teal.opacity(palette.isDark ? 0.20 : 0.16) : palette.meshC,
+                    .clear,
+                ],
+                center: UnitPoint(x: 0.52, y: 0.96),
+                startRadius: 8,
+                endRadius: 210
+            )
+        }
+        .animation(.easeInOut(duration: 0.65), value: phase)
+        .animation(.easeInOut(duration: 0.40), value: palette.isDark)
+    }
+}
+
+/// Shared silky gradient throughput waveform used in both Main Console & Menu Bar Cockpit.
+struct SparklineWaveform: View {
+    let values: [Double]
+    let palette: ZPPalette
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let peak = max(values.max() ?? 1, 16_384)
+            let pts: [CGPoint] = values.enumerated().map { idx, val in
+                let x = values.count > 1 ? CGFloat(idx) / CGFloat(values.count - 1) * w : w
+                let norm = min(1.0, max(0.0, val / peak))
+                let y = h - max(2.0, CGFloat(norm) * (h - 4.0))
+                return CGPoint(x: x, y: y)
+            }
+
+            ZStack {
+                if pts.count > 1 {
+                    Path { path in
+                        path.move(to: CGPoint(x: pts[0].x, y: h))
+                        path.addLine(to: pts[0])
+                        for i in 1 ..< pts.count {
+                            let prev = pts[i - 1]
+                            let curr = pts[i]
+                            let mid = CGPoint(x: (prev.x + curr.x) / 2, y: (prev.y + curr.y) / 2)
+                            path.addQuadCurve(to: mid, control: prev)
+                        }
+                        if let last = pts.last {
+                            path.addLine(to: last)
+                            path.addLine(to: CGPoint(x: last.x, y: h))
+                        }
+                        path.closeSubpath()
+                    }
+                    .fill(
+                        LinearGradient(
+                            colors: [palette.teal.opacity(0.34), palette.teal.opacity(0.01)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                    Path { path in
+                        path.move(to: pts[0])
+                        for i in 1 ..< pts.count {
+                            let prev = pts[i - 1]
+                            let curr = pts[i]
+                            let mid = CGPoint(x: (prev.x + curr.x) / 2, y: (prev.y + curr.y) / 2)
+                            path.addQuadCurve(to: mid, control: prev)
+                        }
+                        if let last = pts.last {
+                            path.addLine(to: last)
+                        }
+                    }
+                    .stroke(
+                        LinearGradient(
+                            colors: [palette.accent, palette.teal],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Compact 58x58pt live 60fps Liquid Glass optical power orb engineered for the Menu Bar Cockpit.
+struct MiniLiquidOrb: View {
+    let phase: ConnectionPhase
+    let palette: ZPPalette
+    let activityLevel: Double
+    let rippleGeneration: Int
+
+    @State private var rippleStart: Date?
+
+    private let canvasSize: CGFloat = 64
+    private let orbDiameter: CGFloat = 46
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+            let now = timeline.date
+            let t = now.timeIntervalSinceReferenceDate
+
+            ZStack {
+                Canvas { ctx, size in
+                    drawMiniOrb(ctx: &ctx, size: size, time: t, now: now)
+                }
+                .frame(width: canvasSize, height: canvasSize)
+
+                Image(systemName: glyphName)
+                    .font(.system(size: 16.5, weight: .medium))
+                    .foregroundStyle(glyphColor)
+                    .shadow(color: primaryColor.opacity(phase.isActive || phase.isBusy ? 0.75 : 0.15), radius: 5)
+                    .rotationEffect(.degrees(phase.isBusy ? (t * 75).truncatingRemainder(dividingBy: 360) : 0))
+            }
+            .frame(width: canvasSize, height: canvasSize)
+            .onChange(of: rippleGeneration) { _, _ in
+                rippleStart = Date()
+            }
+        }
+    }
+
+    private var glyphName: String {
+        switch phase {
+        case .unpaired: return "link"
+        case .pairing, .connecting, .reconnecting: return "sparkle"
+        default: return "power"
+        }
+    }
+
+    private var primaryColor: Color {
+        switch phase {
+        case .connected: return palette.ok
+        case .connecting, .pairing: return palette.accent
+        case .reconnecting: return palette.warn
+        case .error: return palette.err
+        default: return palette.accent
+        }
+    }
+
+    private var secondaryColor: Color {
+        switch phase {
+        case .connected: return palette.teal
+        case .reconnecting: return palette.teal
+        case .error: return palette.warn
+        default: return palette.accent2
+        }
+    }
+
+    private var glyphColor: Color {
+        let active = phase.isActive || phase.isBusy
+        if !palette.isDark && !active {
+            return palette.accent
+        }
+        return .white.opacity(active ? 0.98 : 0.88)
+    }
+
+    private func drawMiniOrb(ctx: inout GraphicsContext, size: CGSize, time t: TimeInterval, now: Date) {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let r = orbDiameter / 2
+        let active = phase.isActive || phase.isBusy
+        let breathe = sin(t * (phase.isBusy ? 3.8 : 1.75)) * 0.5 + 0.5
+
+        // Lock-in photonic shockwave
+        if let start = rippleStart {
+            let elapsed = now.timeIntervalSince(start)
+            if elapsed >= 0 && elapsed < 1.1 {
+                let p = elapsed / 1.1
+                let eased = 1.0 - pow(1.0 - p, 3.0)
+                let waveR = r + 3 + CGFloat(eased) * 14
+                let rect = CGRect(x: center.x - waveR, y: center.y - waveR, width: waveR * 2, height: waveR * 2)
+                ctx.stroke(Path(ellipseIn: rect), with: .color(primaryColor.opacity((1.0 - p) * 0.7)), lineWidth: max(0.8, 2.2 * (1.0 - p)))
+            }
+        }
+
+        // Ambient halo
+        let haloR = r * (1.42 + CGFloat(breathe * 0.10))
+        let haloRect = CGRect(x: center.x - haloR, y: center.y - haloR, width: haloR * 2, height: haloR * 2)
+        ctx.fill(
+            Path(ellipseIn: haloRect),
+            with: .radialGradient(
+                Gradient(colors: [primaryColor.opacity(active ? 0.36 : 0.16), .clear]),
+                center: center,
+                startRadius: r * 0.3,
+                endRadius: haloR
+            )
+        )
+
+        // 24-tick micro chronometer ring
+        let ticks = 24
+        let comet = (t * (phase.isBusy ? 3.0 : 0.7)).truncatingRemainder(dividingBy: 2.0 * .pi)
+        for i in 0 ..< ticks {
+            let angle = (Double(i) / Double(ticks)) * 2.0 * .pi - .pi / 2
+            let major = i % 6 == 0
+            let r0 = r + 4.0
+            let r1 = r + (major ? 7.2 : 5.8)
+            var d = (angle - comet).truncatingRemainder(dividingBy: 2.0 * .pi)
+            if d < 0 { d += 2.0 * .pi }
+            let boost = active ? exp(-d * 1.8) * (phase.isBusy ? 0.85 : 0.45 + activityLevel * 0.35) : 0
+            let alpha = (palette.isDark ? 0.18 : 0.15) + boost
+            var p = Path()
+            p.move(to: CGPoint(x: center.x + CGFloat(cos(angle)) * r0, y: center.y + CGFloat(sin(angle)) * r0))
+            p.addLine(to: CGPoint(x: center.x + CGFloat(cos(angle)) * r1, y: center.y + CGFloat(sin(angle)) * r1))
+            ctx.stroke(p, with: .color((active ? primaryColor : palette.ink).opacity(min(0.95, alpha))), lineWidth: major ? 1.15 : 0.8)
+        }
+
+        // Sculpted glass sphere
+        let sphereRect = CGRect(x: center.x - r, y: center.y - r, width: orbDiameter, height: orbDiameter)
+        let spherePath = Path(ellipseIn: sphereRect)
+
+        ctx.drawLayer { inner in
+            inner.clip(to: spherePath)
+            if active {
+                inner.fill(
+                    spherePath,
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            primaryColor.opacity(palette.isDark ? 0.82 : 0.94),
+                            secondaryColor.opacity(palette.isDark ? 0.70 : 0.88),
+                            Color(red: 0.04, green: 0.10, blue: 0.18).opacity(palette.isDark ? 0.96 : 0.82),
+                        ]),
+                        center: CGPoint(x: center.x - r * 0.2, y: center.y - r * 0.25),
+                        startRadius: 2,
+                        endRadius: r * 1.25
+                    )
+                )
+            } else if palette.isDark {
+                inner.fill(
+                    spherePath,
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            Color(red: 0.16, green: 0.20, blue: 0.30).opacity(0.92),
+                            Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.96),
+                        ]),
+                        center: CGPoint(x: center.x - r * 0.2, y: center.y - r * 0.25),
+                        startRadius: 2,
+                        endRadius: r * 1.15
+                    )
+                )
+            } else {
+                inner.fill(
+                    spherePath,
+                    with: .radialGradient(
+                        Gradient(colors: [
+                            Color.white.opacity(0.98),
+                            Color(red: 0.88, green: 0.92, blue: 0.98).opacity(0.94),
+                        ]),
+                        center: CGPoint(x: center.x - r * 0.2, y: center.y - r * 0.25),
+                        startRadius: 2,
+                        endRadius: r * 1.15
+                    )
+                )
+            }
+
+            // Orbiting caustic highlight
+            let cx = center.x + CGFloat(cos(t * (active ? 1.4 : 0.5))) * r * 0.35
+            let cy = center.y + CGFloat(sin(t * (active ? 1.6 : 0.55))) * r * 0.35
+            let br = r * 0.75
+            inner.fill(
+                Path(ellipseIn: CGRect(x: cx - br, y: cy - br, width: br * 2, height: br * 2)),
+                with: .radialGradient(
+                    Gradient(colors: [primaryColor.opacity(active ? 0.45 : 0.22), .clear]),
+                    center: CGPoint(x: cx, y: cy),
+                    startRadius: 1,
+                    endRadius: br
+                )
+            )
+
+            // Upper glass meniscus reflection
+            let cap = CGRect(x: center.x - r * 0.72, y: center.y - r * 0.88, width: r * 1.44, height: r * 0.72)
+            inner.fill(
+                Path(ellipseIn: cap),
+                with: .linearGradient(
+                    Gradient(colors: [Color.white.opacity(palette.isDark ? 0.46 : 0.82), .clear]),
+                    startPoint: CGPoint(x: center.x, y: cap.minY),
+                    endPoint: CGPoint(x: center.x, y: cap.maxY)
+                )
+            )
+        }
+
+        // Fresnel rim
+        ctx.stroke(
+            spherePath,
+            with: .linearGradient(
+                Gradient(colors: [Color.white.opacity(palette.isDark ? 0.72 : 0.96), primaryColor.opacity(active ? 0.55 : 0.26)]),
+                startPoint: CGPoint(x: center.x, y: center.y - r),
+                endPoint: CGPoint(x: center.x, y: center.y + r)
+            ),
+            lineWidth: 1.15
+        )
     }
 }

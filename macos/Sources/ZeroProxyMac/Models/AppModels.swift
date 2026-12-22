@@ -257,6 +257,15 @@ enum ByteFormatter {
         return String(format: "%.2f GB/s", v / 1_073_741_824.0)
     }
 
+    static func compactSpeed(_ bytesPerSec: Int64) -> String {
+        let v = Double(max(0, bytesPerSec))
+        if v < 1024 { return "0K" }
+        if v < 1_048_576 { return String(format: "%.0fK", v / 1024.0) }
+        if v < 10_485_760 { return String(format: "%.1fM", v / 1_048_576.0) }
+        if v < 1_073_741_824 { return String(format: "%.0fM", v / 1_048_576.0) }
+        return String(format: "%.1fG", v / 1_073_741_824.0)
+    }
+
     static func duration(_ since: Date?, now: Date = Date()) -> String {
         guard let since else { return "00:00" }
         let sec = max(0, Int(now.timeIntervalSince(since)))

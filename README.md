@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.2**（Mac 客户端一键下载升级为官方标准 **`.dmg` 磁盘映像安装包**：`scripts/build-macos-app.sh` 新增 `gen_dmg_bg.swift` 自动生成与主程序同源的 Retina 液态玻璃拖拽安装画布（`ZeroProxy.app → Applications`）及自定义卷图标、生成签名压缩 `UDZO` `.dmg`；`GET /api/mac-app/download` 默认输出 `ZeroProxy-macOS-arm64.dmg`（`application/x-apple-diskimage` + UDIF `koly` 尾签校验，兼容 `?format=zip`）；面板三处下载按钮与引导文案同步更新。上一版 v5.3.1（Mac 客户端一键下载入口 + Design System v5 同源双主题客户端打磨）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.3**（**ZeroProxy for Mac v1.2** 菜单栏全面重构为「macOS Control Center × ZeroProxy 迷你光学驾驶舱」：定制品牌原生矢量 `Z` 菜单栏模板图标（区分待机镂空/连接中虚框/已连接实心雕切+状态微点，并支持一键旁显实时网速）；318pt 弹窗对齐主程序 Design System v5 环境光网池与 24pt 微网格、内置 56pt 60fps 迷你液态玻璃光学球 Hero 开关卡、稳态高度实时吞吐波形/静谧待机卡、`matchedGeometryEffect` 物理弹簧滑行玻璃透镜分流条、Apple 控制中心双接管磁贴（无感智能代理 / 全局透明接管 TUN）与防误触底部玻璃工具坞，且同步支持径向昼夜扫光与柔焦双语切换。上一版 v5.3.2（官方标准 `.dmg` 液态玻璃拖拽安装包分发）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

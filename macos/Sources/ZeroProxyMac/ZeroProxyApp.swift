@@ -116,17 +116,15 @@ struct ZeroProxyMacApp: App {
                 AppCoordinator.shared.showMainWindow()
             }
         } label: {
-            Image(systemName: menuBarSymbol)
-                .symbolRenderingMode(.hierarchical)
+            HStack(spacing: 4) {
+                Image(nsImage: MenuBarIcon.image(for: controller.phase))
+                if controller.showMenuBarSpeed && controller.phase == .connected {
+                    Text(ByteFormatter.compactSpeed(controller.telemetry.downBytesPerSec + controller.telemetry.upBytesPerSec))
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                }
+            }
         }
         .menuBarExtraStyle(.window)
-    }
-
-    private var menuBarSymbol: String {
-        switch controller.phase {
-        case .connected: return "shield.lefthalf.filled"
-        case .connecting, .pairing, .reconnecting: return "dot.radiowaves.left.and.right"
-        default: return "shield"
-        }
     }
 }
