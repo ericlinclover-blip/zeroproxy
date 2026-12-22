@@ -38,7 +38,7 @@ from .config import paths
 #: 1.4.1: `zeroproxy doctor` 真机体检 + 规则计数器 (规则存在 ≠ 有流量经过)。
 #: 1.4.2: 内核起不来时**先顺着阶梯降级再 die** (旧版在这里直接死, 于是有 iptables
 #:        可走的老固件停在"没接管"); 探测报错只留第一行; 没接管时报出每一级的原因。
-#: 1.4.3: 内核与 zpcore 的"复用"都要对版本 —— 面板抬版本号, 已装好的路由器以前#:        永远换不了; zpcore 版本号只有一处 (构建时注入), 不再自报错的版本。  # noqa: E501
+#: 1.4.3: 内核与 zpcore 的"复用"都要对版本 —— 面板抬版本号, 已装好的路由器以前#:        永远换不了; zpcore 版本号只有一处 (构建时注入), 不再自报错的版本。
 #: 1.4.4: doctor 的 DNS 那一行改按"嗅探出域名的连接数"判断 —— 拿 DNS 计数当判据
 #:        方向是反的 (局域网设备查的是路由器自己的 dnsmasq, 计数为 0 本来就正常)。
 #: 1.4.5: CLI 里补上 ZP_API (它只定义在安装脚本里, CLI 是独立文件 —— 变量为空时
@@ -158,8 +158,8 @@ from .config import paths
 #: 1.4.39: 配置校验保留真实退出码; 心跳恢复 IPv6/MTU/卸载/原因/吞吐字段;
 #:         本地 API 就绪探测不再叠加 HTTP 重试; 校验超时快速返回; bench 带设备凭据。
 #: 1.4.40: 修复单服务器 drop 回滚死锁与 device.json 僵尸复活; CGI 如实汇报退出码; 路由页面动效与防重优化。
-#: 1.4.41: 修复高纯净度网站连接失败: GEOIP,CN 增加 no-resolve 杜绝国内 DNS 污染; 扩展落地风控域名; fake-ip-filter 移除 STUN 杜绝 WebRTC 泄漏。  # noqa: E501
-#: 1.4.42: 修复 VLESS Reality 与链式代理在 Clash Verge 等客户端超时: 补齐 packet-encoding: xudp, support-x25519mlkem768, fingerprint: chrome; 修复 Xray 顶层 DNS 与 UseIPv4 出站协同; 根除链式中转入站二次 Vision splice 冲突。  # noqa: E501
+#: 1.4.41: 修复高纯净度网站连接失败: GEOIP,CN 增加 no-resolve 杜绝国内 DNS 污染; 扩展落地风控域名; fake-ip-filter 移除 STUN 杜绝 WebRTC 泄漏。
+#: 1.4.42: 修复 VLESS Reality 与链式代理在 Clash Verge 等客户端超时: 补齐 packet-encoding: xudp, support-x25519mlkem768, fingerprint: chrome; 修复 Xray 顶层 DNS 与 UseIPv4 出站协同; 根除链式中转入站二次 Vision splice 冲突。
 #: 1.4.43: 公网入站禁用 TFO, 出站保留 TFO; 链式 Reality 全链路统一 flow=""。
 #: 1.4.44: 路由器有副作用动作只允许 POST, 页面同步改为 POST。
 #: 1.4.45: 供应链与鉴权收口 —— ① CLI 恢复证书校验 (只在证书错误时降级一次并告警);
@@ -167,9 +167,9 @@ from .config import paths
 #:         ③ 设备凭据优先走 `Authorization: Bearer` (?k= 只作旧面板回退);
 #:         ④ 更新的 install.sh、内核/性能内核/运行时件按面板下发的 sha256 校验后再落盘;
 #:         ⑤ zpcore 1.3.2: LuCI 会话校验 username=root (或 ACL)、安全响应头、PATH_INFO 动作。
-#: 1.4.46: 修复路由器端更新客户端时无法识别 servers/ 目录凭据导致接入账号失败的问题 (兼容 servers/*.json 与 device.json.migrated)。  # noqa: E501
-#: 1.4.47: 修复 Mihomo (Clash) 订阅节点中误传 fingerprint: chrome 导致配置校验失败 (proxy: fingerprint is used for TLS certificate pinning) 故障。  # noqa: E501
-#: 1.4.48: 路由器管理终端大版本重构升级 —— ① 全新现代 Apple HIG 玻璃拟态设计与 5 大模块化选项卡 (控制概览 / 节点路线 / 设备监控 / 网络体检 / 系统日志);  # noqa: E501
+#: 1.4.46: 修复路由器端更新客户端时无法识别 servers/ 目录凭据导致接入账号失败的问题 (兼容 servers/*.json 与 device.json.migrated)。
+#: 1.4.47: 修复 Mihomo (Clash) 订阅节点中误传 fingerprint: chrome 导致配置校验失败 (proxy: fingerprint is used for TLS certificate pinning) 故障。
+#: 1.4.48: 路由器管理终端大版本重构升级 —— ① 全新现代 Apple HIG 玻璃拟态设计与 5 大模块化选项卡 (控制概览 / 节点路线 / 设备监控 / 网络体检 / 系统日志);
 #:         ② 节点透视、一键全节点测速与免重启动态路线切换 (proxies / select-node / test-delay);
 #:         ③ 智能分流 (Rule) / 全局代理 (Global) / 全局直连 (Direct) 三档策略实时下发;
 #:         ④ 实时上下行带宽速率监控、数据包计数与总吞吐看板;

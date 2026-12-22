@@ -120,8 +120,8 @@ def build_hysteria_config(state: dict) -> str:
     }.items():
         conf = conf.replace(f"@{key}@", value)
     if device_credentials.active(state):
-        auth = yaml.safe_dump({"auth": {"type": "command", "command": os.path.join(paths()["hysteria_dir"], "auth.py")}}, sort_keys=False)  # noqa: E501, PTH118
-        conf = conf.replace('auth:\n  type: password\n  password: "' + state["hysteria_password"].replace("\\", "\\\\").replace('"', '\\"') + '"\n', auth)  # noqa: E501
+        auth = yaml.safe_dump({"auth": {"type": "command", "command": os.path.join(paths()["hysteria_dir"], "auth.py")}}, sort_keys=False)  # noqa: PTH118
+        conf = conf.replace('auth:\n  type: password\n  password: "' + state["hysteria_password"].replace("\\", "\\\\").replace('"', '\\"') + '"\n', auth)
     mode = state.get("hysteria_congestion") or "negotiated"
     if mode in BBR_PROFILES:
         conf += yaml.safe_dump({

@@ -260,7 +260,7 @@ def device_enable_credentials(device_id: str, request: Request) -> Any:  # noqa:
         device = devices.find(state, device_id) or {}
         if device is None:
             return _err("设备不存在", 404)
-        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") == device_credentials.revision(state):  # noqa: E501
+        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") == device_credentials.revision(state):
             return _dashboard_body(state, request)
         device_credentials.enable(device)
         config.audit(state, "device_credentials", f"{device_id}: 启用独立数据面凭据", actor=_client_ip(request))
@@ -285,7 +285,7 @@ def device_delete(device_id: str, request: Request) -> Any:  # noqa: ANN401
         body.update({
             "removed": device_id,
             "devices": devices.view(state),
-            "notice": ("独立数据面授权已移除，请核对配置应用结果；已有连接可能在内核重载时断开。曾持有共享凭据的设备仍需轮换共享凭据。" if independent else  # noqa: E501, RUF001
+            "notice": ("独立数据面授权已移除，请核对配置应用结果；已有连接可能在内核重载时断开。曾持有共享凭据的设备仍需轮换共享凭据。" if independent else  # noqa: RUF001
                        "设备管理凭据已吊销；缓存的共享代理配置仍可能可用，需要重置节点密码/UUID（轮换共享凭据）以撤销访问。"),  # noqa: RUF001
         })
         return body
@@ -339,7 +339,7 @@ def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "
         device = devices.find(state, id) or {}
         if not devices.check_secret(device, _device_secret(request, k)):
             return _err("设备凭据无效", 403)
-        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):  # noqa: E501
+        if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):
             return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)  # noqa: RUF001
         # 接口名只允许 [A-Za-z0-9._-]: 它会原样进配置文件, 不接受任何别的字符。
         ifaces = ",".join(
@@ -880,11 +880,11 @@ def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expe
     served_revision = devices.config_rev(effective)
     if expected_rev and expected_rev != served_revision:
         return _err("服务器仍在使用上次成功配置，请等待修复完成", 503)  # noqa: RUF001
-    if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):  # noqa: E501
+    if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):
         return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)  # noqa: RUF001
     return device, effective, served_revision
 
-def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rules: Any, prefix: Any, geo: Any, tproxy: Any, datapath: Any, ipv6: Any, mtu: Any, expected_rev: Any) -> Any:  # noqa: A002, ANN401, E501, PLR0913, PLR0917
+def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rules: Any, prefix: Any, geo: Any, tproxy: Any, datapath: Any, ipv6: Any, mtu: Any, expected_rev: Any) -> Any:  # noqa: A002, ANN401, PLR0913, PLR0917
     secret = _device_secret(request, k)
     with config.locked():
         snapshot = _router_subscription_snapshot(load_state(), device_id, secret, expected_rev)
@@ -976,7 +976,7 @@ def client_install_report(payload: DeviceInstallIn, request: Request) -> Any:  #
         if not devices.check_secret(device, _device_secret(request, payload.k)):
             return _err("设备凭据无效", 403)
         try:
-            changed = device_installation.accept(device, {key: getattr(payload, key) for key in ("id", "seq", "stage", "status", "error")})  # noqa: E501
+            changed = device_installation.accept(device, {key: getattr(payload, key) for key in ("id", "seq", "stage", "status", "error")})
         except ValueError as exc:
             return _err(str(exc), 400)
         if changed:

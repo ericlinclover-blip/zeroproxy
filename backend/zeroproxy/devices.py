@@ -249,7 +249,7 @@ def register(state: dict, info: dict) -> tuple[dict | None, str, str]:  # noqa: 
     _bucket(state)["items"].append(device)
     entry["used_by"] = device["id"]
     if request_id:
-        entry.update(request_hash=_hash(request_id), replay_until=min(int(entry["expires_at"]), now + PAIR_RECOVERY_TTL))  # noqa: E501
+        entry.update(request_hash=_hash(request_id), replay_until=min(int(entry["expires_at"]), now + PAIR_RECOVERY_TTL))
     return device, secret, ""
 
 
@@ -497,7 +497,7 @@ REV_FIELDS = (
 def config_rev(state: dict) -> str:
     """config_rev。."""
     payload = {key: state.get(key) for key in REV_FIELDS}
-    payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))  # noqa: E501
+    payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))
     payload["device_credentials"] = sorted((d.get("id", ""), (d.get("dataplane") or {}).get("uuid", ""))
                                            for d in items(state) if d.get("dataplane"))
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)

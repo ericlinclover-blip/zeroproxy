@@ -1002,8 +1002,8 @@ sleep() { printf 'DELAY=%s\\n' "$1"; [ "$ROUND" -lt 5 ] || exit 0; }
 
 
 @pytest.mark.parametrize("state, sockets, expected, inherited", [  # noqa: PT006
-    (None, 'tcp LISTEN 0 128 0.0.0.0:80 *:* users:(("nginx",pid=8,fd=3))\n'
-           'udp UNCONN 0 0 0.0.0.0:8443 *:*', 0, "32001/udp [public]"),
+    (None, ('tcp LISTEN 0 128 0.0.0.0:80 *:* users:(("nginx",pid=8,fd=3))\n'
+            'udp UNCONN 0 0 0.0.0.0:8443 *:*'), 0, "32001/udp [public]"),
     (None, 'tcp LISTEN 0 128 0.0.0.0:8443 *:* users:(("other",pid=8,fd=3))', 1, "other"),
     ({"nodes": {"vless-xhttp": False}, "ports": {"hysteria": 32000}, "hysteria_hopping": False},
      "", 0, "32000/udp [public]"),
@@ -1017,7 +1017,7 @@ def test_server_deployment_preflight_plan(tmp_path: Any, state: Any, sockets: An
         (tmp_path / "data" / "state.json").write_text(json.dumps(state))
     scripts = [_function(installer, name) for name in ("deployment_ports", "deployment_preflight")]
     result = subprocess.run(  # noqa: S603
-        ["bash", "-c", "\n".join(scripts) + """
+        ["/bin/bash", "-c", "\n".join(scripts) + """
         info() { printf '%s\\n' "$*"; }
         ss() { printf '%s\\n' "$SOCKETS"; }
         ufw() { [ "$1" = status ] || exit 125; printf '%s\\n' 'Status: active'; }

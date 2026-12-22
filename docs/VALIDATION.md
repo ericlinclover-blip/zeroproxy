@@ -254,3 +254,11 @@ AWG 需要匹配的工具与协议：
 - 仅升级面板，路由器保持v1.4.60。Android sing-box 1.14+需重新导入手机专用地址。原生App唤起、Android VPN权限和真实出网不在本机验收范围。
 
 详见 [CLIENT-PROFILES-2.16.1.md](CLIENT-PROFILES-2.16.1.md)。
+
+## v5.0.0 → v5.0.1：工程收敛与文档止血（2026-12-22）
+
+- 本机全量回归：pytest **887 passed / 16 skipped**（31 个测试文件，186 s）；ruff 全规则通过（存量 **66 条债一次清零**：58 条过期 `# noqa: E501` + 8 条 D301/D401/RUF001/ISC/S607）；mypy 全包 **0 错误**（37 个源文件，pyproject 里原记的 74 条存量债实测已清零）。
+- 文档止血：README **6578 → 1091 行**，版本横幅、§8.3–8.182 逐版本修复记录与 §17 界面改版全史移入 `docs/CHANGELOG.md`（5519 行，§8.3–8.183 升序重排）；修正过期声明（测试数 466 → 887、「暂不支持自定义分流」→ 已支持 `routing.custom_rules` 六类动作）；21 处文内交叉引用同步改指 CHANGELOG，0 悬空。
+- 前端性能：`sweep/` 引擎（约 231KB / 5155 行）改为按需动态 import（`theme.js`）——悬停预取、点击未就绪时先瞬间换主题后台加载；首屏不再无条件拉取。`focus-visible` 覆盖扩展到 `[tabindex]` 与 ARIA role 控件。
+- 工程卫生：删除 `config.py.bak` 遗留；`install.sh` / `upgrade.sh` 拷贝代码后清理 `*.bak`；修复 `test_panel` 双存储损坏用例的偶发 409（v4.0.0 起 SQLite 主存会掩盖 JSON 损坏——两份都 corrupt 并中和窗口期 `save_state`）。
+- **边界（如实）**：v5.0.0/v5.0.1 未在真实 VPS / OpenWrt / 流量层做端到端验收；真实内核（`ZP_XRAY_BIN` / `ZP_HYSTERIA2_BIN`）与真实浏览器检查（`browser_check.cjs` 等）沿用 v2.16.x 记录；theme.js 懒加载已通过 `node --check` 与 `test_ui_redesign` / `test_frontend_behavior` 断言，但未经真浏览器走查光波首点降级路径。

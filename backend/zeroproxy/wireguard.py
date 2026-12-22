@@ -162,7 +162,7 @@ def key_valid(value: str) -> bool:
 
 
 def clean_name(value: str, fallback: str = "设备") -> str:  # noqa: D301, RUF100
-    """设备名净化: 去掉控制字符 (含换行) 并限长。.
+    r"""设备名净化: 去掉控制字符 (含换行) 并限长。.
 
     设备名会原样写进 `wg0.conf` 的注释行 (`# <名字>`)。名字里带 `\n` 时, 后面那串
     内容就成了**配置文件的一行** —— 落在 `[Interface]` 段里就是 `PostUp = …`, 而
@@ -645,7 +645,7 @@ def client_mode(state: dict, peer: dict, awg: bool | None = None) -> bool:  # no
     """单接口协议由服务端决定，去掉导出字段不能把 AWG 变成标准 WG。."""
     server_awg = bool(bucket(state).get("awg_enabled"))
     if (awg is not None and bool(awg) != server_awg) or (server_awg and peer.get("compat")):
-        msg = "客户端协议与服务端不一致：AWG 混淆开启时请使用 AWG 配置；标准 WireGuard/GL.iNet 兼容模式需先关闭服务端混淆"  # noqa: E501, RUF001
+        msg = "客户端协议与服务端不一致：AWG 混淆开启时请使用 AWG 配置；标准 WireGuard/GL.iNet 兼容模式需先关闭服务端混淆"  # noqa: RUF001
         raise ValueError(msg)
     return server_awg
 
@@ -984,8 +984,8 @@ def userspace_up_script(state: dict) -> str:
         "  i=$((i+1))",
         "  sleep 0.1",
         "done",
-        'ip link show dev "$IFACE" >/dev/null 2>&1 || { '
-        'echo "用户态守护进程没有建立 wg0" >&2; exit 1; }',
+        ('ip link show dev "$IFACE" >/dev/null 2>&1 || { '
+         'echo "用户态守护进程没有建立 wg0" >&2; exit 1; }'),
     ]
     if awg:
         lines += [

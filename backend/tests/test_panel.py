@@ -4948,11 +4948,25 @@ def test_cross_origin_writes_are_rejected(client: Any, configured: Any) -> Any: 
     assert client.get("/api/status", headers={"origin": "https://evil.example.com"}).status_code == 200  # noqa: PLR2004, S101
 
 
-def test_corrupt_state_stops_the_panel_instead_of_reinitialising(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
-    """state.json 损坏 → 明确 503 维护态, 不回落 DEFAULTS (P2-4)。."""
+def test_corrupt_state_stops_the_panel_instead_of_reinitialising(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """状态损坏 → 明确 503 维护态, 不回落 DEFAULTS (P2-4)。.
+
+    v4.0.0 双存储 (SQLite 主存 + JSON 镜像, load_state 按 mtime 取新者): 只 corrupt
+    JSON 时, 若后台线程在用例窗口内 save_state, 健康的 DB 会把损坏掩盖掉, setup 走
+    「已完成配置」返回 409 而不是 503 (全套实测偶发)。因此两份都 corrupt, 并中和
+    save_state, 保证窗口内没有任何写入者能把健康状态写回来。
+    """
+    db_path = config.paths()["state_db"]
+    with open(db_path, "wb") as fh:  # noqa: PTH123
+        fh.write(b"zp-corrupt-not-a-sqlite-db")   # 先写 DB: 让随后的 JSON mtime 更新
     path = config.paths()["state"]
     with open(path, "w", encoding="utf-8") as fh:  # noqa: PTH123
         fh.write('{"configured": true, "domain": "proxy.exa')   # 截断的 JSON
+
+    def _no_write(state: Any) -> None:  # noqa: ANN401
+        """_no_write。."""
+
+    monkeypatch.setattr(config, "save_state", _no_write)
 
     with pytest.raises(config.StateError):
         config.load_state()

@@ -294,7 +294,7 @@ def chain_entry_add(payload: ChainEntryIn, request: Request) -> Any:  # noqa: AN
             """after_landing。."""
             return [
                 {
-                    "name": "强制添加链路 (出网未验证)" if payload.force and probe_ran and not probe.get("ok") else "链路测试 (真实出口往返)",  # noqa: E501
+                    "name": "强制添加链路 (出网未验证)" if payload.force and probe_ran and not probe.get("ok") else "链路测试 (真实出口往返)",
                     # An explicitly accepted probe failure is a warning, not a service-apply failure.
                     "ok": bool(probe.get("ok")) or not probe_ran or bool(payload.force),
                     "probe_observation": True,
@@ -469,7 +469,7 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
         if any(e is not entry and chain.same_target(e, target) for e in state["chain"]["entries"]):
             return _err("这个落地端已被其它操作添加，原条目保留", 409)  # noqa: RUF001
         if transport == "hysteria2":
-            others = {**state, "chain": {**state["chain"], "entries": [e for e in state["chain"]["entries"] if e is not entry]}}  # noqa: E501
+            others = {**state, "chain": {**state["chain"], "entries": [e for e in state["chain"]["entries"] if e is not entry]}}
             socks_port = int(entry.get("hy_socks_port") or 0)
             if not socks_port or socks_port in chain.used_ports(others) or socks_port == entry["local_port"]:
                 try:
@@ -487,7 +487,7 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
             "ms": probe.get("ms"), "tcp_ms": probe.get("tcp_ms"),
             "exit_ip": probe.get("exit_ip") or "", "detail": probe.get("detail") or "",
         }
-        config.audit(state, "chain_repair", f"更新配对参数 · {entry.get('label') or entry['host']}", actor=_client_ip(request))  # noqa: E501
+        config.audit(state, "chain_repair", f"更新配对参数 · {entry.get('label') or entry['host']}", actor=_client_ip(request))
         submitted = chain.probe_fingerprint(entry)
 
         def compensate(steps: list[dict], error: str) -> list[dict]:
@@ -498,9 +498,9 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
                 fresh = load_state()
                 current = _find_chain_entry(fresh, entry_id)
                 if current is None or chain.probe_fingerprint(current) != submitted:
-                    return [{"name": "恢复原配对参数", "ok": False, "detail": "条目已被其它操作修改，未覆盖并发更改，请核对实际配置", "ms": 0}]  # noqa: E501, RUF001
+                    return [{"name": "恢复原配对参数", "ok": False, "detail": "条目已被其它操作修改，未覆盖并发更改，请核对实际配置", "ms": 0}]  # noqa: RUF001
                 if any(e is not current and chain.same_target(e, original_pair) for e in fresh["chain"]["entries"]):
-                    return [{"name": "恢复原配对参数", "ok": False, "detail": "原落地已被其它条目使用，请核对实际配置", "ms": 0}]  # noqa: E501, RUF001
+                    return [{"name": "恢复原配对参数", "ok": False, "detail": "原落地已被其它条目使用，请核对实际配置", "ms": 0}]  # noqa: RUF001
                 for key in ("host", "port", "uuid", "pbk", "sid", "sni", "flow", "hy_port", "hy_pw",
                             "hy_sni", "hy_cert_sha256", "hy_socks_port", "last_probe"):
                     if key in original_pair:
@@ -558,7 +558,7 @@ def chain_entry_probe(entry_id: str, request: Request) -> Any:  # noqa: ANN401
             "exit_ip": probe.get("exit_ip") or "",
             "detail": probe.get("detail") or "",
         }
-        config.audit(state, "chain_probe", f"{label}: {'ok' if probe.get('ok') else 'failed'}", actor=_client_ip(request))  # noqa: E501
+        config.audit(state, "chain_probe", f"{label}: {'ok' if probe.get('ok') else 'failed'}", actor=_client_ip(request))
         save_state(state)
         body = _dashboard_body(state, request)
         probe_ran = bool(probe.get("probe_ok", True))

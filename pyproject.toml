@@ -50,7 +50,7 @@ known-first-party = ["zeroproxy"]
 
 [tool.mypy]
 # 全包门禁：CI 直接 `mypy backend/zeroproxy/`。
-# routes.py / xray_config.py / share_links.py 等 74 条存量债单独清。
+# 2026-12-22 实测: 37 个源文件 0 错误 (原记录的 74 条存量债已清零)。
 python_version = "3.10"
 ignore_missing_imports = true
 warn_unused_ignores = true

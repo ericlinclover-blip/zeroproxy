@@ -752,6 +752,8 @@ cp -r "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
 cp -r "$SRC_DIR/backend/static" "$ZP_HOME/static"
 cp "$SRC_DIR/backend/requirements.txt" "$ZP_HOME/requirements.txt"
 rm -rf "$ZP_HOME/zeroproxy/__pycache__" "$ZP_HOME/zeroproxy"/*/__pycache__
+# .bak 等遗留件不随代码上服务器 (cp -r 整目录会把包目录里的历史备份一并带走)
+find "$ZP_HOME/zeroproxy" -name '*.bak' -delete
 # systemd 单元目录可被 ZP_SYSTEMD_DIR 覆盖 (容器 / 演练环境用; 默认就是系统目录)。
 # ZP_HOME 不是 /opt/zeroproxy 时, install_units 会同步替换单元里的路径。
 if [ -d "$SYSTEMD_DIR" ]; then

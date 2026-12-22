@@ -1646,11 +1646,11 @@ def _endpoint_evidence(name: str, category: str, target: str, timeout: float) ->
         return result
     result["http_status"] = code
     if 200 <= code < 400:  # noqa: PLR2004
-        result.update(status="reachable", ok=True, detail=f"HTTP {code}：端点可达；不证明账号可用、播放权限或完整服务解锁")  # noqa: E501, RUF001
+        result.update(status="reachable", ok=True, detail=f"HTTP {code}：端点可达；不证明账号可用、播放权限或完整服务解锁")  # noqa: RUF001
     elif code == 401:  # noqa: PLR2004
         result.update(status="auth_required", ok=None, detail="HTTP 401：端点要求身份验证；未验证实际服务使用")  # noqa: RUF001
     elif code == 403:  # noqa: PLR2004
-        result.update(status="restricted", ok=False, detail="HTTP 403：访问被拒绝，可能涉及地区、权限或站点防护；不能单凭状态码确定原因")  # noqa: E501, RUF001
+        result.update(status="restricted", ok=False, detail="HTTP 403：访问被拒绝，可能涉及地区、权限或站点防护；不能单凭状态码确定原因")  # noqa: RUF001
     elif code == 429:  # noqa: PLR2004
         result.update(status="rate_limited", ok=None, detail="HTTP 429：请求受到限流，稍后重试")  # noqa: RUF001
     elif code >= 500:  # noqa: PLR2004
@@ -1677,11 +1677,11 @@ def unlock_probe(timeout: float = 4.0, force: bool = False) -> dict:  # noqa: FB
     else:
         from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
         with ThreadPoolExecutor(max_workers=6) as pool:
-            items = list(pool.map(lambda entry: _endpoint_evidence(entry[0], entry[1], entry[2], timeout), SERVICE_ENDPOINTS))  # noqa: E501
+            items = list(pool.map(lambda entry: _endpoint_evidence(entry[0], entry[1], entry[2], timeout), SERVICE_ENDPOINTS))
     count = sum(item["status"] == "reachable" for item in items)
     res = {"checked_at": int(now), "ip": "未知" if simulated else public_ip().get("ip") or "未知",
            "items": items, "location": "server-direct", "simulated": simulated,
-           "summary": "本地离线模式：未执行网络检查" if simulated else f"{count}/{len(items)} 个端点可达；仅服务器直连证据，不代表客户端路线或服务解锁"}  # noqa: E501, RUF001
+           "summary": "本地离线模式：未执行网络检查" if simulated else f"{count}/{len(items)} 个端点可达；仅服务器直连证据，不代表客户端路线或服务解锁"}  # noqa: RUF001
     with _UNLOCK_LOCK:
         _UNLOCK_CACHE.update(data=res, at=time.time())
     return res

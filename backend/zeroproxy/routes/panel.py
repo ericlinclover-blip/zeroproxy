@@ -47,7 +47,7 @@ def setup(payload: SetupIn, request: Request) -> Any:  # noqa: ANN401, C901, D40
                 return _err(
                     "这台面板已有初始化痕迹 ("
                     + ", ".join(traces[:3])
-                    + ")，但没有可用的引导令牌，拒绝重新初始化。"
+                    + "), 但没有可用的引导令牌, 拒绝重新初始化。"
                     "请修复/恢复 data/state.json 后重启面板; 确需重新初始化请先手动清空 "
                     "ZP_HOME 下的状态与配置并重启。",
                     403,
@@ -706,7 +706,7 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
         "configuration_revision": config.configuration_revision(state),
         "settings_revision": config.settings_revision(state),
         "pending_change": change_guard.view(state),
-        "runtime": {**(state.get("runtime") or {}), "can_restore": os.path.isfile(os.path.join(paths()["data_dir"], "runtime-last-good.json"))},  # noqa: E501
+        "runtime": {**(state.get("runtime") or {}), "can_restore": os.path.isfile(os.path.join(paths()["data_dir"], "runtime-last-good.json"))},
         "recent_jobs": _recent_jobs(request),
     }
 
@@ -816,7 +816,7 @@ def restore_last_good(request: Request) -> Any:  # noqa: ANN401
             for key in config.RUNTIME_FIELDS:
                 if key in good:
                     state[key] = copy.deepcopy(good[key])
-            config.audit(state, "runtime_restore", "恢复最近一次成功配置，保留账号、会话和设备注册", actor=_client_ip(request))  # noqa: E501, RUF001
+            config.audit(state, "runtime_restore", "恢复最近一次成功配置，保留账号、会话和设备注册", actor=_client_ip(request))  # noqa: RUF001
             save_state(state)
         steps = apply.reapply(state)
         with config.locked():
@@ -960,7 +960,7 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
 
         if payload.expected_settings_revision and payload.expected_settings_revision != config.settings_revision(state):
             return _err("分流或服务器配置已被其他操作修改，请重新分析后保存", 409)  # noqa: RUF001
-        congestion_changed = payload.hysteria_congestion is not None and payload.hysteria_congestion != state["hysteria_congestion"]  # noqa: E501
+        congestion_changed = payload.hysteria_congestion is not None and payload.hysteria_congestion != state["hysteria_congestion"]
         obfs_cur = bool((state.get("hysteria_obfs") or {}).get("enabled"))
         obfs_changed = payload.hysteria_obfs_enabled is not None and bool(payload.hysteria_obfs_enabled) != obfs_cur
         failover_cur = xray_config.chain_failover_mode(state)
@@ -1097,7 +1097,7 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
             changed.append(f"chain_failover={payload.chain_failover}")
 
         if xmode_changed or xxmux_changed or xpad_changed:
-            xcfg = state.setdefault("xhttp", {"path": config.XHTTP_PATH, "mode": "auto", "host": "", "xmux": "off", "padding": False})  # noqa: E501
+            xcfg = state.setdefault("xhttp", {"path": config.XHTTP_PATH, "mode": "auto", "host": "", "xmux": "off", "padding": False})
             if xmode_changed:
                 xcfg["mode"] = payload.xhttp_mode
                 changed.append(f"xhttp_mode={payload.xhttp_mode}")
@@ -1233,7 +1233,7 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
         callback = None
         if require_confirmation:
             identity = change_guard.begin(state, before, "settings",
-                ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing"],  # noqa: E501
+                ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing"],
                 payload.confirmation_timeout)
             def callback(steps: Any, error: Any) -> Any:  # noqa: ANN401, D401, RUF100
                 """callback。."""  # noqa: D401
@@ -1251,7 +1251,7 @@ def analyze_routing(payload: RuleAnalysisIn, request: Request) -> Any:  # noqa: 
     if not _require_auth(state, request):
         return _err("未登录", 401)
     try:
-        result = rule_analysis.analyze(payload.custom_rules, share_links.custom_rules_of(state), share_links.normalize_target)  # noqa: E501
+        result = rule_analysis.analyze(payload.custom_rules, share_links.custom_rules_of(state), share_links.normalize_target)
     except ValueError as exc:
         return _err(str(exc), 400)
     result["settings_revision"] = config.settings_revision(state)
@@ -1273,7 +1273,7 @@ def rollback_network_change(identity: str | None = None, force: bool = False) ->
             if pending.get("state") not in change_guard.ACTIVE | {"rollback_failed"}:
                 msg = "当前没有可回滚的临时变更"
                 raise ValueError(msg)
-            expected = (pending.get("restore_target") or pending.get("target")) if pending.get("state") in {"rolling_back", "rollback_failed"} else pending.get("target")  # noqa: E501
+            expected = (pending.get("restore_target") or pending.get("target")) if pending.get("state") in {"rolling_back", "rollback_failed"} else pending.get("target")
             actual = change_guard.fingerprint(state, pending["keys"])
             baseline = change_guard.fingerprint(pending["before"], pending["keys"])
             if expected and actual not in {expected, baseline}:
@@ -1299,7 +1299,7 @@ def rollback_network_change(identity: str | None = None, force: bool = False) ->
                 current.update(state="rollback_failed" if error else "rolled_back", error=error)
                 if not error:
                     current["before"] = {}
-                config.audit(fresh, "network_rollback_failed" if error else "network_rollback", f"{change_id}: " + (error or "已恢复并验证旧配置"))  # noqa: E501
+                config.audit(fresh, "network_rollback_failed" if error else "network_rollback", f"{change_id}: " + (error or "已恢复并验证旧配置"))
                 save_state(fresh)
         return steps + [{"name": "限时回滚", "ok": not error, "detail": error or "已恢复并验证旧配置"}]  # noqa: RUF005
 
@@ -1526,9 +1526,9 @@ def _diagnose(state: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
 
     def add(name: str, ok: bool, detail: str, fixable: bool = False) -> None:  # noqa: FBT001, FBT002
         """add。."""
-        stage = "configuration" if "配置" in name or "GeoIP" in name or "入站" in name else "tls" if "证书" in name else "ingress"  # noqa: E501
+        stage = "configuration" if "配置" in name or "GeoIP" in name or "入站" in name else "tls" if "证书" in name else "ingress"
         checks.append({"name": name, "ok": bool(ok), "detail": detail, "fixable": fixable,
-                       "stage": stage, "next_step": ("预览修复计划，应用后重新检查" if fixable else "核对目标地址、DNS 与防火墙后重试")})  # noqa: E501, RUF001
+                       "stage": stage, "next_step": ("预览修复计划，应用后重新检查" if fixable else "核对目标地址、DNS 与防火墙后重试")})  # noqa: RUF001
 
     prod = services.is_prod()
 
@@ -1610,7 +1610,7 @@ def _diagnose(state: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
         days = view["days_left"]
         exists = bool(cert["cert_file"]) and os.path.exists(cert["cert_file"])
         hint = " · ≤7 天: 低于预警线, 请立即续期" if days <= services.CERT_WARN_DAYS else (
-            " · ≤14 天: 后台自动续期将接管" if cert["type"] == "letsencrypt" and days <= services.CERT_AUTO_RENEW_DAYS else ""  # noqa: E501
+            " · ≤14 天: 后台自动续期将接管" if cert["type"] == "letsencrypt" and days <= services.CERT_AUTO_RENEW_DAYS else ""
         )
         add(
             "TLS 证书",
@@ -1729,7 +1729,7 @@ def diagnose_bundle(request: Request) -> Any:  # noqa: ANN401
         "configured": bool(state.get("configured")),
         "cert": _cert_view(state),
         "ports": state.get("ports") or {},
-        "nodes_enabled": sorted(k for k, v in (state.get("nodes") or {}).items() if isinstance(v, dict) and v.get("enabled")),  # noqa: E501
+        "nodes_enabled": sorted(k for k, v in (state.get("nodes") or {}).items() if isinstance(v, dict) and v.get("enabled")),
         "wireguard_enabled": bool((state.get("wireguard") or {}).get("enabled")),
         "chain_entries": len((state.get("chain") or {}).get("entries") or []),
         "checks": checks,
@@ -2673,7 +2673,7 @@ def _change_domain_impl(payload: DomainIn, request: Request) -> Any:  # noqa: AN
             return _err("预检期间域名已变化，请刷新后重试", 409)  # noqa: RUF001
         if payload.require_confirmation and not 30 <= payload.confirmation_timeout <= 300:  # noqa: PLR2004
             return _err("确认时限应在 30–300 秒之间", 400)  # noqa: RUF001
-        identity = change_guard.begin(state, state, "domain", ["domain", "cert"], payload.confirmation_timeout) if payload.require_confirmation else ""  # noqa: E501
+        identity = change_guard.begin(state, state, "domain", ["domain", "cert"], payload.confirmation_timeout) if payload.require_confirmation else ""
         handoff = _issue_handoff(state, request)
         config.audit(
             state, "domain_change", f"{current} → {new_domain}", actor=_client_ip(request),
@@ -2683,7 +2683,7 @@ def _change_domain_impl(payload: DomainIn, request: Request) -> Any:  # noqa: AN
     if not _apply_async_enabled():
         body = _domain_change_sync(new_domain, request, handoff)
         if identity:
-            change_guard.finish(identity, body.get("steps", []), "" if body.get("ok") else body.get("detail", "部署失败"))  # noqa: E501
+            change_guard.finish(identity, body.get("steps", []), "" if body.get("ok") else body.get("detail", "部署失败"))
             body["pending_change"] = change_guard.view(load_state())
         return body
 
