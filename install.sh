@@ -33,6 +33,45 @@
 # ============================================================
 set -Eeuo pipefail
 
+# 与 upgrade.sh 的 commit_sha / note_fetched_sha 同一条规则, 两边必须一起改:
+# commits API 的一行 JSON 里有几十个 sha, 贪心匹配会拿到最后一个文件 blob,
+# archive/<blob>.tar.gz 和 raw/<blob>/SHA256SUMS 都是 404, 安装会在校验清单处中止。
+commit_sha() {
+  local json="$1" sha=""
+  if [ "${ZP_COMMIT_SHA_GREP_ONLY:-0}" != "1" ] && command -v python3 >/dev/null 2>&1; then
+    sha="$(printf '%s' "$json" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw)
+except Exception:
+    data = None
+sha = data.get("sha") if isinstance(data, dict) else ""
+if isinstance(sha, str) and len(sha) == 40 and all(c in "0123456789abcdef" for c in sha):
+    sys.stdout.write(sha)
+' 2>/dev/null || true)"
+  fi
+  if [ -z "$sha" ]; then
+    sha="$(printf '%s' "$json" | grep -oE '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' \
+      | head -1 | grep -oE '[0-9a-f]{40}' || true)"
+  fi
+  printf '%s' "$sha"
+}
+
+note_fetched_sha() { # note_fetched_sha <实际下到的 url> <解析出的提交 sha>
+  ZP_TARBALL_SHA=""
+  [ -n "${2:-}" ] || return 0
+  case "$1" in
+    */archive/"$2".tar.gz|*/archive/"$2".tar.gz\?*) ZP_TARBALL_SHA="$2" ;;
+  esac
+}
+
+if [ "${ZP_PRINT_COMMIT_SHA:-0}" = "1" ]; then
+  commit_sha "$(cat)"
+  printf '\n'
+  exit 0
+fi
+
 # ---------------- 常量 ----------------
 # 安装目录统一读 $ZP_HOME (与 upgrade.sh / uninstall.sh 同一套变量); 默认 /opt/zeroproxy。
 # 自定义目录时, 落盘的 systemd 单元会同步替换里面的 /opt/zeroproxy (见 install_units)。
@@ -760,8 +799,7 @@ fetch_zp_tarball() {
   # 缓存住时会**装到上一个版本** (真机上遇到过"刚发版, 装完还是旧号"); 按 SHA 下的是
   # 不可变快照, 永远是我们要的那一份。拿不到 SHA (API 被挡) 就退回原来的三级兜底,
   # 并给分支/tag 的地址带上时间戳强制回源。
-  sha="$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ref" 2>/dev/null \
-        | sed -n 's/.*"sha": *"\([0-9a-f]\{40\}\)".*/\1/p' | head -1 || true)"
+  sha="$(commit_sha "$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ref" 2>/dev/null || true)")"
   bust="?t=$(date +%s)"
   # 每个反代前缀依次试 (自建的反代在前), 最后才是 GitHub 直连与 API tarball —— 与
   # upgrade.sh 的 fetch_tarball 同一套顺序。这两处一旦走偏, 就会出现"能升级却装不上"
@@ -782,7 +820,7 @@ fetch_zp_tarball() {
       wget -q --timeout=30 --tries=1 -O "$out" "$url" 2>"$err" || { rm -f "$out"; continue; }
     fi
     if tar -tzf "$out" >/dev/null 2>&1; then
-      ZP_TARBALL_SHA="$sha"
+      note_fetched_sha "$url" "$sha"
       rm -f "$err"
       return 0
     fi

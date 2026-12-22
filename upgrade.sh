@@ -42,6 +42,51 @@ if [ "${ZP_SELF_IN_MEMORY:-0}" != "1" ] && [ -f "$0" ] && [ "${BASH_SOURCE[0]:-}
   ZP_SELF_IN_MEMORY=1 exec bash -c "$(<"$0")" "$0" "$@"
 fi
 
+# commit_sha <json>: 取提交本身的 SHA, 不是文件 blob。
+# GitHub commits API 把整份 JSON 打成一行, 里面有几十个 "sha" (提交、树、父提交、
+# 每个改动文件的 blob)。贪心 sed `.*"sha"` 会命中最后一个文件 blob —— v5.0.0 这次
+# 提交改了 73 个文件, 实测最后一项是 scripts/bump_version.py 的 blob。按那个值去下
+# archive/<blob>.tar.gz 和 raw/<blob>/SHA256SUMS 都是 404, 升级在「取不到校验清单」
+# 处中止并回滚。commits 对象的第一个 sha 才是提交。
+commit_sha() {
+  local json="$1" sha=""
+  if [ "${ZP_COMMIT_SHA_GREP_ONLY:-0}" != "1" ] && command -v python3 >/dev/null 2>&1; then
+    sha="$(printf '%s' "$json" | python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    data = json.loads(raw)
+except Exception:
+    data = None
+sha = data.get("sha") if isinstance(data, dict) else ""
+if isinstance(sha, str) and len(sha) == 40 and all(c in "0123456789abcdef" for c in sha):
+    sys.stdout.write(sha)
+' 2>/dev/null || true)"
+  fi
+  if [ -z "$sha" ]; then
+    sha="$(printf '%s' "$json" | grep -oE '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]{40}"' \
+      | head -1 | grep -oE '[0-9a-f]{40}' || true)"
+  fi
+  printf '%s' "$sha"
+}
+
+# 只有真正下到「这个提交的不可变快照」时, 才把校验清单也钉在这个 SHA 上。
+# 退回分支 / tag / API tarball 时清单改跟 ref 走, 避免包和清单不是同一次提交。
+note_fetched_sha() { # note_fetched_sha <实际下到的 url> <解析出的提交 sha>
+  ZP_TARBALL_SHA=""
+  [ -n "${2:-}" ] || return 0
+  case "$1" in
+    */archive/"$2".tar.gz|*/archive/"$2".tar.gz\?*) ZP_TARBALL_SHA="$2" ;;
+  esac
+}
+
+# 回归入口: 只解析 stdin 里的 commits JSON, 不升级。ZP_PRINT_COMMIT_SHA=1 才进来。
+if [ "${ZP_PRINT_COMMIT_SHA:-0}" = "1" ]; then
+  commit_sha "$(cat)"
+  printf '\n'
+  exit 0
+fi
+
 ZP_HOME="${ZP_HOME:-/opt/zeroproxy}"
 ZP_REPO="${ZP_REPO:-ericlinclover-blip/zeroproxy}"
 ZP_REF="${ZP_REF:-main}"
@@ -77,7 +122,16 @@ STAMP="$(date +%Y%m%d-%H%M%S)-$$"
 info() { printf '\033[1;34m[ZeroProxy]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[ZeroProxy]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ZeroProxy]\033[0m %s\n' "$*"; }
-fail() { printf '\033[1;31m[ZeroProxy]\033[0m %s\n' "$*"; exit 1; }
+fail() {
+  # 面板内升级由 systemd-run 把标准输出和标准错误都丢进 /dev/null (update.py)。
+  # 原因只 printf 的话, 面板只能看到 on_exit 改写后的「升级中断 (退出码 1)」。
+  printf '\033[1;31m[ZeroProxy]\033[0m %s\n' "$*" >&2
+  FAIL_DETAIL="$(printf '%s' "$*" | tr '\n\r\t' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
+  if [ -n "${LOG_FILE:-}" ]; then
+    printf 'FAIL %s\n' "$FAIL_DETAIL" >> "$LOG_FILE" 2>/dev/null || true
+  fi
+  exit 1
+}
 
 # ---------- 供应链完整性 (P1-2) ----------
 # 期望摘要来自同一 ref 的**原始 raw 地址** (独立于 tarball; 镜像只承担传输), 逐文件比对。
@@ -208,6 +262,7 @@ PLAN=()
 CURRENT=""
 STATUS_STATE="running"
 STATUS_MSG="升级进行中"
+FAIL_DETAIL=""
 FROM_VERSION="unknown"
 TO_VERSION="unknown"
 STARTED_AT="$(date +%s)"
@@ -215,7 +270,21 @@ FINISHED_AT=0
 CODE_BACKUP=""
 ROLLED_BACK=0
 
-json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr -d '\000'; }
+json_escape() {
+  # 换行必须写成 \n。fail() 的说明是多行文本, 原样嵌进 update.json 会让整份进度
+  # 变成非法 JSON, 面板读回来是空对象, 失败原因等于被吞掉。
+  printf '%s' "$1" | awk '
+    BEGIN { ORS = "" }
+    {
+      gsub(/\\/, "\\\\")
+      gsub(/"/, "\\\"")
+      gsub(/\r/, "\\r")
+      gsub(/\t/, "\\t")
+      if (NR > 1) printf "\\n"
+      printf "%s", $0
+    }
+  '
+}
 
 steps_json() {
   local IFS=,
@@ -318,8 +387,14 @@ on_exit() {
   fi
   FINISHED_AT="$(date +%s)"
   STATUS_STATE="failed"
-  STATUS_MSG="升级中断 (退出码 $code), 已尝试回滚到升级前版本"
-  add_step false "升级中断" "退出码 $code; 详见 $LOG_FILE"
+  if [ -n "${FAIL_DETAIL:-}" ]; then
+    STATUS_MSG="$FAIL_DETAIL"
+    # 停在哪一步就记在哪一步 (下载 / 校验清单都还没 add_step, current 仍是这一步的名字)
+    add_step false "${CURRENT:-升级中断}" "$FAIL_DETAIL"
+  else
+    STATUS_MSG="升级中断 (退出码 $code), 已尝试回滚到升级前版本"
+    add_step false "升级中断" "退出码 $code; 详见 $LOG_FILE"
+  fi
   rollback
   write_status
   warn "升级失败, 详见 $LOG_FILE"
@@ -441,7 +516,7 @@ fi
 if [ "$ZP_CHECK_ONLY" = "1" ]; then
   SKIP_STATUS=1
   REMOTE_JSON="$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null || true)"
-  REMOTE_SHA="$(printf '%s' "$REMOTE_JSON" | sed -n 's/.*"sha": *"\([0-9a-f]\{7,\}\)".*/\1/p' | head -1)"
+  REMOTE_SHA="$(commit_sha "$REMOTE_JSON")"
   info "当前版本: v$FROM_VERSION"
   info "远端分支: $ZP_REPO@$ZP_REF ${REMOTE_SHA:+(${REMOTE_SHA:0:7})}"
   info "面板内也可直接查看: 仪表盘 → 程序更新"
@@ -495,8 +570,7 @@ fetch_tarball() { # fetch_tarball <输出文件>
   # 在推送后会被 CDN 缓存一小会儿, 刚发完版就升级会**装到上一个版本的代码**
   # (面板上显示成 "v2.6.28 → v2.6.28", 用户以为没升级)。SHA 是不可变快照, 没有这个问题;
   # 拿不到 SHA (API 被挡) 就退回原来的三级兜底, 并给分支/tag 地址带时间戳强制回源。
-  sha="$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null \
-        | sed -n 's/.*"sha": *"\([0-9a-f]\{40\}\)".*/\1/p' | head -1 || true)"
+  sha="$(commit_sha "$(curl -fsSL --max-time 20 "$GH_API/repos/$ZP_REPO/commits/$ZP_REF" 2>/dev/null || true)")"
   # 每个前缀 (直连 / gh-proxy / hk.gh-proxy) 依次试 SHA 快照与带时间戳的分支、tag:
   # 直连不通的机器靠反代照样能升级 —— 这是用户唯一的自救通道。
   local -a urls=() stamp
@@ -511,7 +585,7 @@ fetch_tarball() { # fetch_tarball <输出文件>
   urls+=("$GH_API/repos/$ZP_REPO/tarball/$ZP_REF")
   for url in "${urls[@]}"; do
     curl -fsSL --connect-timeout 10 --max-time 180 -o "$out" "$url" 2>"$err" || { rm -f "$out"; continue; }
-    if tar -tzf "$out" >/dev/null 2>&1; then ZP_TARBALL_SHA="$sha"; rm -f "$err"; return 0; fi
+    if tar -tzf "$out" >/dev/null 2>&1; then note_fetched_sha "$url" "$sha"; rm -f "$err"; return 0; fi
     rm -f "$out"
   done
   DL_ERR="$(tail -1 "$err" 2>/dev/null || true)"
