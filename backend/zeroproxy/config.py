@@ -16,6 +16,7 @@ import copy
 import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -33,6 +34,9 @@ except ImportError:  # pragma: no cover
 #: v9: 新增 hysteria_obfs (Salamander UDP 混淆) 与 chain.failover (多落地高可用切换)
 #: v10: 新增 xhttp.xmux / xhttp.padding 与全局 mptcp 多路径开关
 STATE_VERSION = 10
+#: SQLite 存储层 schema (v4.0.0): state.db 存整份 state JSON, state.json 仍写
+#: 镜像 (外部工具 / 人工编辑兼容), load_state 按 mtime 取新者。
+DB_SCHEMA_VERSION = 1
 
 
 class StateError(RuntimeError):
@@ -332,6 +336,7 @@ def paths() -> dict:
         "home": h,
         "data_dir": f"{h}/data",
         "state": f"{h}/data/state.json",
+        "state_db": f"{h}/data/state.db",
         "lock": f"{h}/data/state.lock",
         # install.sh 生成的一次性引导令牌 (0600): 只有拿到它的人能完成初始化
         "bootstrap_token": f"{h}/data/bootstrap_token",
@@ -563,25 +568,62 @@ def lock_held_here() -> bool:
     return int(getattr(_LOCK_DEPTH, "depth", 0) or 0) > 0
 
 
-def load_state() -> dict:
-    """读 state.json 并补齐默认结构。
+def _state_db_read(path: str):
+    """从 state.db 读整份 state; 库不存在/损坏/无行返回 None (调用方决定是否报错)。"""
+    if not os.path.exists(path):
+        return None
+    try:
+        with sqlite3.connect(path) as conn:
+            row = conn.execute("SELECT value FROM kv WHERE key = 'state'").fetchone()
+            if row is None:
+                return None
+            data = json.loads(row[0])
+    except (sqlite3.Error, json.JSONDecodeError, RecursionError, UnicodeDecodeError, OSError):
+        return None
+    return data if isinstance(data, dict) else None
 
-    **文件存在但读不出来时抛 StateError, 不回落 DEFAULTS** —— 静默回落会把
-    一台已初始化的面板伪装成"还没初始化", setup 的引导令牌门禁随之失效 (P2-4)。
-    文件不存在 (真正的第一次启动) 才返回 DEFAULTS。
+
+def _state_db_write(path: str, state: dict) -> None:
+    """事务写 state.db (schema v1): 单行 blob, synchronous=FULL 防断电半写。"""
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        conn.execute("INSERT OR REPLACE INTO kv VALUES ('state', ?)", (json.dumps(state, ensure_ascii=False),))
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('db_schema', ?)", (str(DB_SCHEMA_VERSION),))
+        conn.commit()
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
+def load_state() -> dict:
+    """读状态并补齐默认结构 (v4.0.0: SQLite 主存 + JSON 镜像, 按 mtime 取新者)。
+
+    save_state 先写 DB、再写 JSON 镜像, 故正常情况下 JSON 更新; 若进程在两写
+    之间崩溃, DB 更新而 JSON 陈旧 —— mtime 判定正好取 DB。人工改 JSON 则取 JSON
+    (mtime 更新)。**文件存在但读不出来时抛 StateError, 不回落 DEFAULTS** ——
+    静默回落会把已初始化的面板伪装成"还没初始化", setup 引导令牌门禁随之失效 (P2-4)。
+    两份都不存在 (真正的第一次启动) 才返回 DEFAULTS。
     """
     with LOCK:
         _ensure_dirs()
         state = copy.deepcopy(DEFAULTS)
         path = paths()["state"]
-        if os.path.exists(path):
+        db_path = paths()["state_db"]
+        data = None
+        use_json = os.path.exists(path) and (
+            not os.path.exists(db_path) or os.path.getmtime(path) >= os.path.getmtime(db_path)
+        )
+        if use_json:
             try:
                 with open(path, "r", encoding="utf-8") as fh:
                     data = json.load(fh)
             except (json.JSONDecodeError, OSError, UnicodeDecodeError, RecursionError) as exc:
-                # RecursionError: 上万个 `{"a":{"a":{…` 的嵌套会让 json 自己的递归
-                # 先炸掉。它和"JSON 语法坏了"一样属于"这个文件不能信", 必须走
-                # StateError → 503 维护态, 而不是让异常直穿到每个请求变 500。
                 raise StateError(
                     f"状态文件 {path} 无法读取 ({type(exc).__name__}: {exc})。"
                     "面板已进入维护态: 请先备份/修复该文件再重启面板, 不要删掉它重新初始化 "
@@ -592,10 +634,17 @@ def load_state() -> dict:
                     f"状态文件 {path} 的内容不是对象 ({type(data).__name__}), 已被外部改坏。"
                     "请恢复上一份可用备份后重启面板。"
                 )
+        else:
+            data = _state_db_read(db_path)
+            if data is None and os.path.exists(db_path):
+                raise StateError(
+                    f"状态库 {db_path} 无法读取, 已被外部改坏。"
+                    "请恢复上一份可用备份后重启面板。"
+                )
+        if data is not None:
             _merge(state, data)
-        # 结构升级: 缺失键由 _merge 自动补齐, 这里统一标注版本号
         state["version"] = STATE_VERSION
-        ensure_audit_ids(state)      # 老记录的 id 补齐后才能按游标分页
+        ensure_audit_ids(state)
         return state
 
 
@@ -616,6 +665,8 @@ def save_state(state: dict) -> None:
         _ensure_dirs()
         state["version"] = STATE_VERSION
         state["updated_at"] = int(time.time())
+        # 先写 DB (主存), 再写 JSON 镜像: 崩溃窗口里 mtime 判定会取更新的 DB。
+        _state_db_write(paths()["state_db"], state)
         path = paths()["state"]
         fd, tmp = tempfile.mkstemp(
             prefix=".state.", suffix=".tmp", dir=os.path.dirname(path)

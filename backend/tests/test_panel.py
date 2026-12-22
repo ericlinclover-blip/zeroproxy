@@ -1279,6 +1279,20 @@ def test_state_file_permissions_and_version(configured, home):
     assert "login_failures" in state and "audit" in state
 
 
+def test_state_db_imports_legacy_json_and_survives_json_delete(home):
+    """v4.0.0: 仅 state.json 时 load 导入并可用; 删 JSON 后仍从 state.db 读到。"""
+    from zeroproxy import config
+
+    (home / "data").mkdir(parents=True, exist_ok=True)
+    (home / "data" / "state.json").write_text(json.dumps({"version": 1, "configured": True, "domain": "db.example.com"}))
+    state = config.load_state()
+    assert state["domain"] == "db.example.com"
+    config.save_state(state)  # 写入 DB + JSON 镜像
+    assert (home / "data" / "state.db").exists()
+    os.remove(home / "data" / "state.json")
+    assert config.load_state()["domain"] == "db.example.com"
+
+
 def test_state_migrates_v1_layout(home):
     """v1 的 state.json (缺少 xhttp / masquerade / 统计字段) 必须能平滑升级。"""
     from zeroproxy import config
@@ -4721,6 +4735,7 @@ def test_corrupt_state_stops_the_panel_instead_of_reinitialising(client, configu
 def test_setup_refuses_without_token_when_initialization_traces_exist(client, configured):
     """令牌为空 + 已有初始化痕迹 → 拒绝 (防止删掉 state.json 后抢注管理员)。"""
     os.remove(config.paths()["state"])          # 模拟"状态文件被删"
+    os.remove(config.paths()["state_db"])       # v4.0.0: DB 主存也要删, 否则 load 读 DB
     response = client.post(
         "/api/setup",
         json={"domain": DOMAIN, "username": USERNAME, "password": PASSWORD, "token": ""},
