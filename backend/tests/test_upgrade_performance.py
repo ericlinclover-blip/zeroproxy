@@ -192,7 +192,10 @@ def test_disabled_router_stages_without_claiming_running_revision(tmp_path: Any)
     """test_disabled_router_stages_without_claiming_running_revision。."""
     home,reports=run_agent(tmp_path,running=False)
     assert all(not r.get("applied_rev") for r in reports)  # noqa: S101
-    assert reports[-1]["staged_rev"]=="bbbbbbbbbbbbbbbb"  # noqa: S101
+    # 按设备取, 不用 reports[-1]: server_files 的迭代顺序随文件系统而异
+    # (ext4 目录序 ≠ 字母序), 兄弟用例同样按 device 取。
+    b=[r for r in reports if r["device"]=="b"][-1]
+    assert b["staged_rev"]=="bbbbbbbbbbbbbbbb"  # noqa: S101
     assert not (home/"applied.rev").exists()  # noqa: S101
 
 

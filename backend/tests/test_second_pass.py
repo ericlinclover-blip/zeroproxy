@@ -292,7 +292,10 @@ def test_upgrade_script_is_staged_outside_private_tmp(home: Any) -> Any:  # noqa
     staged = update.stage_script(script)
     home_prefix = os.path.abspath(config.home()) + os.sep  # noqa: PTH100
     assert os.path.abspath(staged).startswith(home_prefix), staged  # noqa: PTH100, S101
-    assert not os.path.abspath(staged).startswith("/tmp/"), staged  # noqa: PTH100, S101, S108
+    # "不在 /tmp" 只在 macOS 私有 tmp (/var/folders) 环境里有判别力: Linux runner 的
+    # pytest home 本身就在 /tmp 下, home_prefix 那条断言已经表达了同一约束。
+    if not home_prefix.startswith("/tmp/"):  # noqa: S108
+        assert not os.path.abspath(staged).startswith("/tmp/"), staged  # noqa: PTH100, S101, S108
     assert staged.endswith("upgrade.sh") and os.path.isfile(staged)  # noqa: PT018, PTH113, S101
     # 副本而不是原地执行 (原文件会被新代码覆盖, 同 inode 会被 bash 读串)
     assert not os.path.samefile(staged, script)  # noqa: PTH121, S101
