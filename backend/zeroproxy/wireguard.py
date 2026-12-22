@@ -819,7 +819,7 @@ def reload_script(state: dict) -> str:
         f'want4="{v4}"',
         f'cur4="$(ip -4 addr show dev {INTERFACE} | awk \'/inet /{{print $2; exit}}\')"',
         'if [ "$cur4" != "$want4" ]; then',
-        f'  ip -4 addr flush dev {INTERFACE} scope global || true',
+        f"  ip -4 addr flush dev {INTERFACE} scope global || true",
         f'  ip -4 addr add "$want4" dev {INTERFACE}',
         "fi",
     ]
@@ -828,7 +828,7 @@ def reload_script(state: dict) -> str:
             f'want6="{v6}"',
             f'cur6="$(ip -6 addr show dev {INTERFACE} | awk \'/inet6 /{{print $2; exit}}\')"',
             'if [ "$cur6" != "$want6" ]; then',
-            f'  ip -6 addr flush dev {INTERFACE} scope global || true',
+            f"  ip -6 addr flush dev {INTERFACE} scope global || true",
             f'  ip -6 addr add "$want6" dev {INTERFACE}',
             "fi",
         ]
@@ -841,7 +841,7 @@ def reload_script(state: dict) -> str:
         lines += [
             f'cur6="$(ip -6 addr show dev {INTERFACE} | awk \'/inet6 /{{print $2; exit}}\')"',
             'if [ -n "$cur6" ]; then',
-            f'  ip -6 addr flush dev {INTERFACE} scope global || true',
+            f"  ip -6 addr flush dev {INTERFACE} scope global || true",
             "fi",
         ]
     lines += [
@@ -864,11 +864,11 @@ def start_script(state: dict) -> str:
     ]
     if awg:
         lines += [
-            'if command -v awg-quick >/dev/null 2>&1; then',
+            "if command -v awg-quick >/dev/null 2>&1; then",
             '  exec awg-quick up "$CONF"',
-            'fi',
+            "fi",
             'echo "AmneziaWG 需要 awg-quick，不能用 wg-quick 代替" >&2',
-            'exit 1',
+            "exit 1",
         ]
     else:
         lines += [
@@ -889,10 +889,10 @@ def stop_script(state: dict) -> str:
     ]
     if awg:
         lines += [
-            'if command -v awg-quick >/dev/null 2>&1; then',
+            "if command -v awg-quick >/dev/null 2>&1; then",
             '  awg-quick down "$CONF" || true',
-            '  exit 0',
-            'fi',
+            "  exit 0",
+            "fi",
         ]
     lines += [
         'wg-quick down "$CONF" || true',
@@ -912,11 +912,11 @@ def userspace_start_script(state: dict) -> str:
     ]
     if awg:
         lines += [
-            'if command -v amneziawg-go >/dev/null 2>&1; then',
+            "if command -v amneziawg-go >/dev/null 2>&1; then",
             '  exec amneziawg-go -f "$IFACE"',
-            'fi',
+            "fi",
             'echo "AmneziaWG 用户态需要 amneziawg-go" >&2',
-            'exit 1',
+            "exit 1",
         ]
     else:
         lines += [
@@ -959,7 +959,7 @@ def userspace_up_script(state: dict) -> str:
         f'want4="{v4}"',
         f'cur4="$(ip -4 addr show dev {INTERFACE} | awk \'/inet /{{print $2; exit}}\')"',
         'if [ "$cur4" != "$want4" ]; then',
-        f'  ip -4 addr flush dev {INTERFACE} scope global || true',
+        f"  ip -4 addr flush dev {INTERFACE} scope global || true",
         f'  ip -4 addr add "$want4" dev {INTERFACE}',
         "fi",
     ]
@@ -968,7 +968,7 @@ def userspace_up_script(state: dict) -> str:
             f'want6="{v6}"',
             f'cur6="$(ip -6 addr show dev {INTERFACE} | awk \'/inet6 /{{print $2; exit}}\')"',
             'if [ "$cur6" != "$want6" ]; then',
-            f'  ip -6 addr flush dev {INTERFACE} scope global || true',
+            f"  ip -6 addr flush dev {INTERFACE} scope global || true",
             f'  ip -6 addr add "$want6" dev {INTERFACE}',
             "fi",
         ]
@@ -977,7 +977,7 @@ def userspace_up_script(state: dict) -> str:
         lines += [
             f'cur6="$(ip -6 addr show dev {INTERFACE} | awk \'/inet6 /{{print $2; exit}}\')"',
             'if [ -n "$cur6" ]; then',
-            f'  ip -6 addr flush dev {INTERFACE} scope global || true',
+            f"  ip -6 addr flush dev {INTERFACE} scope global || true",
             "fi",
         ]
     lines += [

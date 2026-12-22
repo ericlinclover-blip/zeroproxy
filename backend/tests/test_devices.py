@@ -651,9 +651,9 @@ def test_ui_files_are_written_atomically_and_luci_has_a_builtin_fallback():
 
     # ① 直写重定向 (取失败就清空) 的写法不许再出现
     for risky in (
-        '> /usr/share/rpcd/acl.d/luci-app-zeroproxy.json 2>/dev/null || true',
-        '> /usr/share/luci/menu.d/luci-app-zeroproxy.json 2>/dev/null || true',
-        '> /www/luci-static/resources/view/zeroproxy/status.js 2>/dev/null || true',
+        "> /usr/share/rpcd/acl.d/luci-app-zeroproxy.json 2>/dev/null || true",
+        "> /usr/share/luci/menu.d/luci-app-zeroproxy.json 2>/dev/null || true",
+        "> /www/luci-static/resources/view/zeroproxy/status.js 2>/dev/null || true",
     ):
         assert risky not in code, f"这种写法会把好文件清空: {risky}"
     assert "ui_put()" in code and "ui_file_ok()" in code, "界面文件要走原子落盘那条辅助函数"
@@ -708,7 +708,7 @@ def test_install_script_builds_the_perf_mode_switch_the_honest_way():
     assert "ZP_INIT=/etc/init.d/zeroproxy" in code and "ZP_PERF_INIT=/etc/init.d/zeroproxy-perf" in code
     # "这条连通性是谁挣来的"这个判据必须以**进程**为准: 固件上的 `init running` 不可靠,
     # 而它一旦永远为真, 每次都会被判成"两个数据面同时在" —— 性能模式永远进不去 (真机 8.84)。
-    assert 'pidof mihomo' in code and 'pgrep -f "$ZP_DIR/mihomo"' in code, "mihomo 在不在要看进程"
+    assert "pidof mihomo" in code and 'pgrep -f "$ZP_DIR/mihomo"' in code, "mihomo 在不在要看进程"
     # 停不干净要自己补一刀 (TERM), 而"两个数据面同时在"必须与"流量出不去"分开说 ——
     # 前者拦下它的是标准模式, 探针那天其实是通的。
     assert "killall mihomo" in code and "标准模式没停下来" in code
@@ -1202,8 +1202,8 @@ def test_router_profile_degrades_when_panel_has_no_geo_data(client, configured):
     # 就是"国内网站、公众号、小程序都打不开或很慢"。
     assert "DOMAIN-SUFFIX,qq.com,🎯 全球直连" in rules
     assert "DOMAIN-SUFFIX,alipay.com,🎯 全球直连" in rules
-    assert all(not k.startswith('geosite:') for k in profile['dns']['nameserver-policy'])
-    assert '+.accounts.google.com' in profile['dns']['nameserver-policy']
+    assert all(not k.startswith("geosite:") for k in profile["dns"]["nameserver-policy"])
+    assert "+.accounts.google.com" in profile["dns"]["nameserver-policy"]
     assert profile["tun"]["enable"] is True
     # 多服务器模式 (骨架) 同样要能降级
     skeleton = yaml.safe_load(client.get(sub + "&format=skeleton&geo=0").text)
@@ -2006,7 +2006,7 @@ def test_local_override_lets_the_router_be_switched_without_the_panel():
 
     # ② 面板全不可达那条分支里也要执行它, 而且要排在 continue 之前
     offline = text.index("面板不可达 (第 $FAILS 次), 保持当前状态")
-    override_apply = text.index('本机覆盖=off (面板不可达), 停止内核')
+    override_apply = text.index("本机覆盖=off (面板不可达), 停止内核")
     assert override_apply < offline, "本机覆盖要在'保持现状'之前执行"
 
     # ③ 只有显式 local-auto 才交回面板; 面板答得上时顺手清掉 (那时面板就是真相源)
@@ -2064,7 +2064,7 @@ def test_one_click_update_is_wired_everywhere():
     text = _client_source()
     assert "update-log)" in text and "update)" in text
     assert "/c/install.sh" in text, "更新走的是面板的固定更新命令"
-    assert 'update.log' in text and "logger -t zeroproxy" in text
+    assert "update.log" in text and "logger -t zeroproxy" in text
     # 后台: 提交后立刻回话, 过程写文件
     assert ") &" in text.split("update)")[1].split("update-log)")[0]
     # 降级闸门: 面板比本机旧时**拦下**。按钮触发的更新会替换路由器上的全部客户端文件 ——
@@ -2176,7 +2176,7 @@ def test_install_ui_always_makes_a_token_and_prints_it():
     # **install_ui 内部**的顺序 (令牌先于 LuCI 分支无条件生成)。
     ui_at = text.index("install_ui() {")
     token_at = text.index('if [ ! -s "$ZP_DIR/ui.token" ]', ui_at)
-    luci_at = text.index('if [ -d /usr/share/luci/menu.d ]', ui_at)
+    luci_at = text.index("if [ -d /usr/share/luci/menu.d ]", ui_at)
     assert token_at < luci_at, "令牌要在 LuCI 分支之前无条件生成"
     assert 'UI_URL_K="$UI_URL?k=$(cat "$ZP_DIR/ui.token"' in text, "要拼出带令牌的地址"
     assert 'ok "浏览器打开: $UI_URL_K"' in text, "安装摘要要打印带令牌的地址"
@@ -2621,8 +2621,8 @@ def test_router_profile_has_router_only_blocks(client, configured):
     assert profile["tun"]["auto-route"] is True
     assert profile["dns"]["enhanced-mode"] == "fake-ip"
     # fake-IP 保留；需要真实解析的境外查询使用代理 DoH。
-    assert 'geosite:private,cn' in profile['dns']['nameserver-policy']
-    assert '+.accounts.google.com' in profile['dns']['nameserver-policy']
+    assert "geosite:private,cn" in profile["dns"]["nameserver-policy"]
+    assert "+.accounts.google.com" in profile["dns"]["nameserver-policy"]
     assert "dns.google" not in str(profile["dns"])
     assert profile["sniffer"]["enable"] is True
     assert profile["find-process-mode"] == "off"
@@ -2631,7 +2631,7 @@ def test_router_profile_has_router_only_blocks(client, configured):
     path = configured["subscription_url"].split("testserver")[-1]
     client_yaml = client.get(path + "?format=clash").text
     assert "tun:" not in client_yaml
-    assert yaml.safe_load(client_yaml)['dns']['listen'] == '127.0.0.1:7874'
+    assert yaml.safe_load(client_yaml)["dns"]["listen"] == "127.0.0.1:7874"
 
 
 def test_router_config_can_drop_auto_redirect_for_devices_that_cannot_use_it(client, configured):
@@ -2724,8 +2724,8 @@ def test_ipv6_is_taken_over_only_when_the_device_says_it_can(client, configured)
     assert on["dns"]["ipv6"] is True
     # v4 那一套不受影响
     assert on["dns"]["enhanced-mode"] == "fake-ip"
-    assert 'geosite:private,cn' in on['dns']['nameserver-policy']
-    assert on['dns']['listen'] == '[::]:7874'
+    assert "geosite:private,cn" in on["dns"]["nameserver-policy"]
+    assert on["dns"]["listen"] == "[::]:7874"
     assert on["tun"]["auto-route"] is True
 
     # 多服务器骨架同一条路
@@ -2761,8 +2761,8 @@ def test_install_script_ships_a_lan_only_redirect_datapath():
 
     # DNS 也要一并劫持 (fake-ip 才能按域名分流); 私有地址与代理端口自身先放行
     assert "--dport 53 -j REDIRECT" in text
-    assert '-d 198.18.0.0/16 -j RETURN' not in text
-    assert 'zp_udp_guard' in text and '-p udp -j REJECT' in text
+    assert "-d 198.18.0.0/16 -j RETURN" not in text
+    assert "zp_udp_guard" in text and "-p udp -j REJECT" in text
 
     # 拆卸只动自己的链 (别人的规则一条不碰) —— 停服务 / 卸载两处都要调用
     assert "-F zp_router" in text and "-X zp_router" in text

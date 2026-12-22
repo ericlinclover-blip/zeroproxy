@@ -337,7 +337,7 @@ def test_install_sh_release_digest_parser_and_hynetworks_repo():
     assert "HyNetworks/hysteria" in text
     assert "apernet/hysteria" not in text
     assert "parse_release_asset" in text
-    assert 'ZP_DIRECT' in text
+    assert "ZP_DIRECT" in text
 
     # Syntax check
     proc = subprocess.run(["bash", "-n", str(inst_path)], capture_output=True, text=True, check=False)

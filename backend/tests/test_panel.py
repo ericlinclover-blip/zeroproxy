@@ -440,8 +440,8 @@ def test_static_assets_are_versioned_and_never_heuristically_cached(client):
     from zeroproxy import __version__ as ver
 
     html = client.get("/").text
-    assert f'/static/v{ver}/app/main.js' in html, "模块入口必须带版本前缀"
-    assert f'/static/v{ver}/app/style/components.css' in html, "样式表必须带版本前缀"
+    assert f"/static/v{ver}/app/main.js" in html, "模块入口必须带版本前缀"
+    assert f"/static/v{ver}/app/style/components.css" in html, "样式表必须带版本前缀"
     assert 'src="/static/app/main.js"' not in html, "不该再有裸静态路径"
 
     versioned = client.get(f"/static/v{ver}/app/main.js")
@@ -2230,7 +2230,7 @@ def test_workspace_navigation_targets_existing_sections():
     assert [key for _, key in links] == ["network", "devices", "routing", "diagnostics", "maintenance"]
     sections = set(re.findall(r'<section[^>]*id="([\w-]+)"', html)) - {"view-setup", "view-login", "view-dash"}
     workspace = (static / "app" / "views" / "workspace.js").read_text(encoding="utf-8")
-    owners = re.findall(r'ids: \[([^\]]+)\]', workspace)
+    owners = re.findall(r"ids: \[([^\]]+)\]", workspace)
     assigned = [id_ for owner in owners for id_ in re.findall(r'"([\w-]+)"', owner)]
     assert len(assigned) == len(set(assigned)), "A section belongs to multiple workspaces"
     assert set(assigned) == sections, "A section is unreachable from the workspace navigation"
@@ -4412,7 +4412,7 @@ def test_install_sh_waits_for_the_panel_and_self_checks_the_first_hop():
 
     # ② 打印链接前: 等面板回话 + 自检那两条入口
     assert "for _try in $(seq 1 30); do" in text, "要先等面板进程就绪"
-    assert '$BIND_PORT/api/info' in text
+    assert "$BIND_PORT/api/info" in text
     assert '-H "Host: $SERVER_IP" "http://127.0.0.1/api/info"' in text, "要按用户那一跳自检"
     assert _bash_syntax_ok(path)
 

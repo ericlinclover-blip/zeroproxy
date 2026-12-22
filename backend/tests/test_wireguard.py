@@ -471,7 +471,7 @@ def test_awg_api_settings_and_peer_export(client, configured):
     # 标准格式必须与服务端协议一致。
     conf_std = client.get(f"/api/wireguard/peers/{peer_id}/config?awg=0")
     assert conf_std.status_code == 409
-    assert client.post('/api/wireguard/settings', json={'awg_enabled': False}).status_code == 200
+    assert client.post("/api/wireguard/settings", json={"awg_enabled": False}).status_code == 200
     conf_std = client.get(f"/api/wireguard/peers/{peer_id}/config?awg=0")
     assert conf_std.status_code == 200
     assert 'filename="zeroproxy-wg-' in conf_std.headers.get("content-disposition", "")

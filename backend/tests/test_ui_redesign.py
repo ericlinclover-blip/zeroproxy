@@ -150,8 +150,8 @@ def test_actionable_command_palette_and_strict_csp():
     assert '<a href="#' in workspace_js
 
     # Zero inline style= or onclick= attributes in index.html or JS templates
-    assert not re.search(r'\bstyle\s*=', html)
-    assert not re.search(r'\bonclick\s*=', html, re.IGNORECASE)
+    assert not re.search(r"\bstyle\s*=", html)
+    assert not re.search(r"\bonclick\s*=", html, re.IGNORECASE)
     for js_text in (triage_js, workspace_js, glass_js):
         assert 'style="' not in js_text
         assert 'onclick="' not in js_text

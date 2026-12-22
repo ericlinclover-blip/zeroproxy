@@ -23,7 +23,7 @@ _wireguard = _importlib.import_module(".wireguard", __package__)
 # 收集各子模块顶层名字, 供 routes.<name> 兼容访问
 import sys as _sys  # noqa: E402
 
-for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith('__')] + [n for n in dir(_chain_routes) if not n.startswith('__')] + [n for n in dir(_wireguard) if not n.startswith('__')] + [n for n in dir(_clients) if not n.startswith('__')]:
+for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith("__")] + [n for n in dir(_chain_routes) if not n.startswith("__")] + [n for n in dir(_wireguard) if not n.startswith("__")] + [n for n in dir(_clients) if not n.startswith("__")]:
     for _src in (_panel, _chain_routes, _wireguard, _clients, common):
         if hasattr(_src, _name):
             globals()[_name] = getattr(_src, _name)

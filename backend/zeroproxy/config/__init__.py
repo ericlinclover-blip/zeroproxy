@@ -15,12 +15,12 @@ from .defaults import *  # noqa: F401,F403
 from .store import *  # noqa: F401,F403
 
 for _mod in (_defaults, _store, _audit):
-    for _name in getattr(_mod, '__all__', []):
+    for _name in getattr(_mod, "__all__", []):
         if _name not in globals():
             globals()[_name] = getattr(_mod, _name)
     # 私有顶层函数 (_archive_audit 等) 不在 __all__ 里, 测试/外部仍按
     # `config._archive_audit` 访问, 补导出 (与 routes 包的兼容层同理)。
     for _name in dir(_mod):
-        if _name.startswith('_') and not _name.startswith('__') and _name not in globals():
+        if _name.startswith("_") and not _name.startswith("__") and _name not in globals():
             globals()[_name] = getattr(_mod, _name)
 del _mod, _name, _sys

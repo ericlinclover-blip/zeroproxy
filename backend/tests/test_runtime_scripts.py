@@ -882,13 +882,13 @@ def test_luci_upgrade_refreshes_offline_wrapper_without_losing_previous_file(tmp
 def _control_loop_script(tmp_path):
     """Run the shipped loop with network/data-plane adapters replaced by fixtures."""
     source = _read(AGENT)
-    servers = tmp_path / 'servers'
+    servers = tmp_path / "servers"
     servers.mkdir()
-    for name in ('one', 'two'):
-        (servers / f'{name}.json').write_text(json.dumps({'base': f'https://{name}', 'id': name, 'secret': 'secret'}))
-    functions = '\n'.join(_function(source, n) for n in (
-        'field_of', 'key_of', 'server_files', 'count_servers', 'remember_control',
-        'json_get', 'json_get_bool', 'retry_delay', 'diagnostic_payload', 'accept_diagnostic', 'installation_payload', 'installation_ack',
+    for name in ("one", "two"):
+        (servers / f"{name}.json").write_text(json.dumps({"base": f"https://{name}", "id": name, "secret": "secret"}))
+    functions = "\n".join(_function(source, n) for n in (
+        "field_of", "key_of", "server_files", "count_servers", "remember_control",
+        "json_get", "json_get_bool", "retry_delay", "diagnostic_payload", "accept_diagnostic", "installation_payload", "installation_ack",
     ))
     prelude = f'''
 ZP_DIR={str(tmp_path)!r}
@@ -922,7 +922,7 @@ wait_runtime() {{ return 0; }}
 revision_commit() {{ :; }}
 apply_config() {{ return 0; }}
 '''
-    return prelude, source[source.index('while true; do'):]
+    return prelude, source[source.index("while true; do"):]
 
 
 def test_agent_outage_backoff_counts_failed_rounds(tmp_path):
@@ -931,11 +931,11 @@ def test_agent_outage_backoff_counts_failed_rounds(tmp_path):
 exchange_panels() { :; }
 sleep() { printf 'DELAY=%s\\n' "$1"; [ "$ROUND" -lt 4 ] || exit 0; }
 '''
-    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
+    result = subprocess.run(["sh", "-c", prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
-    assert re.findall(r'DELAY=(\d+)', result.stdout) == ['5', '10', '20', '30']
-    assert result.stdout.count('第 1 次') == 1
-    assert 'SWITCH=' not in result.stdout
+    assert re.findall(r"DELAY=(\d+)", result.stdout) == ["5", "10", "20", "30"]
+    assert result.stdout.count("第 1 次") == 1
+    assert "SWITCH=" not in result.stdout
 
 
 def test_agent_partial_outage_preserves_other_panels_off_intent(tmp_path):
@@ -947,9 +947,9 @@ exchange_panels() {
 }
 sleep() { exit 0; }
 '''
-    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
+    result = subprocess.run(["sh", "-c", prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
-    assert 'SWITCH=on' not in result.stdout
+    assert "SWITCH=on" not in result.stdout
 
 
 def test_agent_resumes_after_offline_panel_explicitly_releases_off(tmp_path):
@@ -964,10 +964,10 @@ exchange_panels() {
 }
 sleep() { [ "$ROUND" -lt 2 ] || exit 0; }
 '''
-    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
+    result = subprocess.run(["sh", "-c", prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.count('SWITCH=on') == 1
-    assert (tmp_path / 'revisions' / 'two.control').read_text().strip() == 'true'
+    assert result.stdout.count("SWITCH=on") == 1
+    assert (tmp_path / "revisions" / "two.control").read_text().strip() == "true"
 
 
 def test_agent_recovery_resets_outage_backoff(tmp_path):
@@ -980,9 +980,9 @@ exchange_panels() {
 }
 sleep() { printf 'DELAY=%s\\n' "$1"; [ "$ROUND" -lt 5 ] || exit 0; }
 '''
-    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
+    result = subprocess.run(["sh", "-c", prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
-    assert re.findall(r'DELAY=(\d+)', result.stdout) == ['5', '10', '5', '5', '10']
+    assert re.findall(r"DELAY=(\d+)", result.stdout) == ["5", "10", "5", "5", "10"]
 
 
 @pytest.mark.parametrize("state, sockets, expected, inherited", [

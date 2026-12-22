@@ -290,9 +290,9 @@ def test_changed_frontend_modules_parse_as_es_modules():
 def test_device_toggle_reconciles_an_unknown_save_without_false_success(tmp_path):
     """A lost POST response must be read back; old matching actual is insufficient."""
     from pathlib import Path
-    source = (Path(__file__).parents[1] / 'static/app/views/clients.js').read_text()
-    function = source[source.index('async function toggleDevice('):source.index('\nfunction renameDevice(')]
-    script = tmp_path / 'toggle.mjs'
+    source = (Path(__file__).parents[1] / "static/app/views/clients.js").read_text()
+    function = source[source.index("async function toggleDevice("):source.index("\nfunction renameDevice(")]
+    script = tmp_path / "toggle.mjs"
     script.write_text('''
 import assert from 'node:assert/strict';
 let syncTimers = {}, syncGenerations = {}, callbacks = [];
@@ -317,5 +317,5 @@ assert.equal(callbacks.length, 0, 'fresh matching target did not finish');
 assert.equal(pendingToggles.size, 0);
 assert.match(messages[0], /正在确认/);
 ''')
-    result = subprocess.run([shutil.which('node') or 'node', str(script)], capture_output=True, text=True, timeout=10, check=False)
+    result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
