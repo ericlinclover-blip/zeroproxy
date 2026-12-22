@@ -117,30 +117,33 @@ def _state_db_read(path: str) -> Any:  # noqa: ANN401
     """从 state.db 读整份 state; 库不存在/损坏/无行返回 None (调用方决定是否报错)。."""
     if not os.path.exists(path):
         return None
+    conn = sqlite3.connect(path)
     try:
-        with sqlite3.connect(path) as conn:
-            row = conn.execute("SELECT value FROM kv WHERE key = 'state'").fetchone()
-            if row is None:
-                return None
-            data = json.loads(row[0])
+        row = conn.execute("SELECT value FROM kv WHERE key = 'state'").fetchone()
+        data = json.loads(row[0]) if row is not None else None
     except (sqlite3.Error, json.JSONDecodeError, RecursionError, UnicodeDecodeError, OSError):
         return None
+    finally:
+        conn.close()  # 显式 close: 不留滞留连接, 避免 GC 延迟的 checkpoint 改写主库 mtime
     return data if isinstance(data, dict) else None
 
 def _state_db_write(path: str, state: dict) -> None:
     """事务写 state.db (schema v1): 单行 blob, synchronous=FULL 防断电半写。."""
-    with sqlite3.connect(path) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=FULL")
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        )
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-        )
-        conn.execute("INSERT OR REPLACE INTO kv VALUES ('state', ?)", (json.dumps(state, ensure_ascii=False),))
-        conn.execute("INSERT OR REPLACE INTO meta VALUES ('db_schema', ?)", (str(DB_SCHEMA_VERSION),))
-        conn.commit()
+    conn = sqlite3.connect(path)
+    try:
+        with conn:  # __exit__ 自动 commit; 显式 close 触发 checkpoint, 不留滞留连接
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            )
+            conn.execute("INSERT OR REPLACE INTO kv VALUES ('state', ?)", (json.dumps(state, ensure_ascii=False),))
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('db_schema', ?)", (str(DB_SCHEMA_VERSION),))
+    finally:
+        conn.close()
     with contextlib.suppress(OSError):
         os.chmod(path, 0o600)
 
