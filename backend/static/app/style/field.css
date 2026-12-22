@@ -521,8 +521,6 @@ kbd {
 /* ---------- Liquid Glass Stage Cards & Pill Buttons ---------- */
 .card {
   background: var(--card);
-  backdrop-filter: blur(24px) saturate(185%);
-  -webkit-backdrop-filter: blur(24px) saturate(185%);
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
   padding: 22px 24px;
@@ -628,8 +626,6 @@ input, select, textarea {
 /* ---------- Nodes Table Liquid Glass Stage ---------- */
 #sec-nodes {
   background: var(--card);
-  backdrop-filter: blur(24px) saturate(185%);
-  -webkit-backdrop-filter: blur(24px) saturate(185%);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 22px 24px;
@@ -1173,4 +1169,23 @@ dialog.modal-mask:not([open]) { display: none; }
   :focus-visible { outline: 2px solid Highlight; }
   .field-dot { background: CanvasText; }
   .field-wires path { stroke: CanvasText; }
+}
+
+/* First-device 3-step onboarding card (v5.1.0, static, zero new motion) */
+.first-device-card { grid-column: 1 / -1; order: 2; }
+.first-device-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.first-device-head h2 { margin: 0; font-size: var(--fs-lg); }
+.first-device-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.first-device-tile {
+  display: flex; flex-direction: column; justify-content: space-between; gap: 10px;
+  padding: 14px; border-radius: var(--radius); background: var(--card-2); border: 1px solid var(--border-soft);
+}
+.first-device-tile h3 { margin: 0; font-size: var(--fs-md); }
+.first-device-tile p { margin: 0; font-size: var(--fs-xs); color: var(--sub); line-height: 1.55; }
+.first-device-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.first-device-actions .btn { min-height: 44px; }
+.first-device-reopen { grid-column: 1 / -1; order: 2; display: flex; justify-content: flex-end; }
+@media (max-width: 600px) {
+  .first-device-grid { grid-template-columns: minmax(0, 1fr); }
+  .first-device-actions .btn { width: 100%; justify-content: center; }
 }

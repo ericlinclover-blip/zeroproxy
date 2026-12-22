@@ -4,7 +4,7 @@
 
 ## 版本横幅 (原 README 顶部)
 
-当前面板版本：**v5.0.2**（2026-12-22，方案 B 收敛：`routes/panel.py` 按业务域拆分瘦身 52%、明文 HTTP 初始化告警与 ≥12 位强密码实时提示、AWG 开关兼容风险显式提示、专家参数默认折叠）。上一版 v5.0.1（工程收敛与文档止血：README 6578→1091 行、ruff 66 条存量债清零、flaky 测试修复、sweep 引擎按需动态 import ~231KB、focus-visible 扩展、删除 config.py.bak、统一 500 兜底异常处理器）。
+当前面板版本：**v5.1.0**（2026-12-22，无域名 IP 直连首通、首页首台设备 3 步引导卡、OpenWrt 4 段静态进度条与失败白话提示、亮色模式对比度拉稳、`meta.db_schema` 读钩子）。上一版 v5.0.2（`routes/panel.py` 按业务域拆分瘦身 52%、明文 HTTP 初始化告警与 ≥12 位强密码实时提示、AWG 开关兼容风险显式提示、专家参数默认折叠）。
 
 上一版（v3.4.0 / v3.3.0 / v3.2.0）：受 Apple Liquid Glass 启发打造悬浮液态玻璃胶囊导航舱（居中 5-Tab 弹簧滑行拉伸玻璃透镜）、`1460px` 建筑感细线舞台框架、原生交互物理引擎 [`glass.js`](backend/static/app/lib/glass.js)（3D 玻璃微倾与镜面焦散高光、磁吸回弹、液滴形变开关、点击液态涟漪、KPI 光学滚动跳字、工作区景深拉焦入场）、对称 2×2 面板设置与 6+6 等高诊断 Bento 布局、iOS 26 悬浮液态玻璃底部导航栏。详见 [控制台重构说明](docs/UI-REDESIGN-3.0.0.md)。
 
@@ -5525,5 +5525,15 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **专家参数默认折叠**: `views/traffic.js` 启动时收起 `#adv-expert-details`，保留全部 DOM ID 与表单事件。
 - **安全兜底**: 衔接 v5.0.1 提交 `174baf7` 中新增的 `main.py` 统一 500 异常处理器（客户端仅收脱敏 JSON，服务端仅记路径与异常类型）。
 - 版本 5.0.1 → 5.0.2。
+
+### 8.185 v5.1.0: 无域名首通、首连引导与 OpenWrt 进度可视化 (2026-12-22)
+
+- **无域名首通（IP 直连）**: `routes/panel.py` 允许 `setup` 留空域名并自动回填公网 IP（探测失败返回清晰引导）；`nginx_config.py` / `apply.py` 在 IP 模式下不启用 443 正式证书与 `vless-ws`，保留 `https://IP:8899` 面板与 Reality / Hysteria2 自签 / WireGuard；`routes/system_routes.py` 补填真实域名后自动恢复 `vless-ws` 与 443 入口。
+- **首页「连接第一台设备」3 步引导卡**: 新增 `#first-device-card`（`index.html` + `dashboard.js` + `workspace.js` + `field.css`），桌面 3 列 / 移动端单列直达手机扫码、电脑导入、OpenWrt 一行命令；接入设备或手动收起后隐藏，保留重开入口。
+- **初始化页域名可选引导**: 移除 `#in-domain` 的 `required`，改为「填域名 vs 先留空」两行对比说明。
+- **OpenWrt 4 段进度条与失败白话提示**: `views/clients.js` 新增静态 4 段进度条（待执行 → 安装中 → 体检中 → 已全屋变绿）及 4 类失败态大白话原因 + 主操作按钮。
+- **亮色对比度拉稳与 GPU 减负**: `tokens.css` 提升 `--card` 不透明度至 `0.92`、加深 `--sub` 至 `#475569`；普通内容卡片撤掉 `backdrop-filter`，仅保留顶栏、底部胶囊与弹窗毛玻璃。
+- **持久化与卫生**: `config/store.py` 新增 `meta.db_schema` 只读比对钩子；`.gitignore` 加入 `.venv-ci/` 并清理 96MB 未跟踪目录；新增 3 个空域名回归用例。
+- 版本 5.0.2 → 5.1.0。
 
 ---

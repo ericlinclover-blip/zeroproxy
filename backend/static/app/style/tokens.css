@@ -7,7 +7,7 @@
   color-scheme: light;
   --bg: #eff3fa;
   --bg-soft: rgba(15, 23, 42, 0.055);
-  --card: rgba(255, 255, 255, 0.76);
+  --card: rgba(255, 255, 255, 0.92);
   --card-solid: #ffffff;
   --card-2: rgba(248, 250, 255, 0.72);
   --glass-bg: rgba(255, 255, 255, 0.68);
@@ -18,7 +18,7 @@
   --glass-rim-soft: rgba(255, 255, 255, 0.45);
   --hover: rgba(15, 23, 42, 0.045);
   --text: #0b1120;
-  --sub: #5b677d;
+  --sub: #475569;
   --border: rgba(15, 23, 42, 0.09);
   --border-soft: rgba(15, 23, 42, 0.055);
   --border-hover: rgba(0, 122, 255, 0.34);

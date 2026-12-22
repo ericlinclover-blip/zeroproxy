@@ -1,4 +1,5 @@
 import contextlib  # noqa: D100, I001
+import logging
 
 from .defaults import *  # noqa: F403
 from typing import Any
@@ -113,6 +114,18 @@ def lock_held_here() -> bool:
     """
     return int(getattr(_LOCK_DEPTH, "depth", 0) or 0) > 0
 
+def _db_schema_note(conn: sqlite3.Connection) -> str:
+    """轻量读钩子: 比对 meta.db_schema 与程序 DB_SCHEMA_VERSION, 不一致时返回说明 (只记录, 不做自动迁移)。."""
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'db_schema'").fetchone()
+    except sqlite3.Error:
+        return ""
+    stored = str(row[0]) if row is not None and row[0] else ""
+    if not stored or stored == str(DB_SCHEMA_VERSION):
+        return ""
+    return f"state.db 结构版本 {stored} 与程序版本 {DB_SCHEMA_VERSION} 不一致 (仅记录, 暂无自动迁移)"
+
+
 def _state_db_read(path: str) -> Any:  # noqa: ANN401
     """从 state.db 读整份 state; 库不存在/损坏/无行返回 None (调用方决定是否报错)。."""
     if not os.path.exists(path):
@@ -121,6 +134,9 @@ def _state_db_read(path: str) -> Any:  # noqa: ANN401
     try:
         row = conn.execute("SELECT value FROM kv WHERE key = 'state'").fetchone()
         data = json.loads(row[0]) if row is not None else None
+        note = _db_schema_note(conn)
+        if note:
+            logging.getLogger(__name__).warning("%s", note)
     except (sqlite3.Error, json.JSONDecodeError, RecursionError, UnicodeDecodeError, OSError):
         return None
     finally:

@@ -54,6 +54,82 @@ def test_setup_validation(client: Any, token: Any) -> Any:  # noqa: ANN401
     assert client.post("/api/setup", json={**base, "domain": DOMAIN, "username": "a"}).status_code == 400  # noqa: PLR2004, S101
 
 
+def test_setup_empty_domain_falls_back_to_public_ip(client: Any, token: Any, home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """v5.1.0 无域名首通: domain 留空自动回填公网 IP; 443 不开, 免域名节点照常可用."""
+    from zeroproxy import apply, nginx_config, services  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        services, "public_ip", lambda: {"ip": "203.0.113.5", "ok": True, "detail": "probe", "at": 1},
+    )
+    body = client.post(
+        "/api/setup",
+        json={"domain": "   ", "username": USERNAME, "password": PASSWORD, "token": token},
+    ).json()
+    assert body["ok"] is True, body  # noqa: S101
+
+    state = config.load_state()
+    assert state["domain"] == "203.0.113.5"  # noqa: S101
+    assert state["cert"]["type"] == "selfsigned"  # noqa: S101
+    assert state["nodes"]["vless-ws"] is False  # noqa: S101
+
+    conf = nginx_config.build_nginx_conf(state)
+    assert "listen 443 ssl" not in conf  # noqa: S101
+    assert all(port != 443 for port, _proto, _name in apply._wanted_ports(state))  # noqa: S101, SLF001, PLR2004
+    # 面板 8899 入口还在 (IP + 自签证书): 用户靠它进面板
+    assert f"listen {config.PANEL_PORT} ssl;" in conf  # noqa: S101
+
+    nodes = {n["id"]: n for n in body["nodes"]}
+    assert nodes["vless-ws"]["enabled"] is False  # noqa: S101
+    usable = [nid for nid, n in nodes.items() if n["enabled"]]
+    assert len(usable) >= 3, usable  # noqa: S101, PLR2004
+    for nid in ("vless-reality", "vless-xhttp", "hysteria2"):
+        assert nid in usable, usable  # noqa: S101
+
+
+def test_setup_empty_domain_without_public_ip_errors(client: Any, token: Any, monkeypatch: Any) -> Any:  # noqa: ANN401
+    """留空域名且探测不到公网 IP: 400 + 大白话引导手动填 IP 或域名."""
+    from zeroproxy import services  # noqa: PLC0415
+
+    monkeypatch.setattr(services, "public_ip", lambda: {"ip": "", "ok": False, "detail": ""})
+    monkeypatch.setattr(
+        services, "refresh_public_ip", lambda timeout=5.0: {"ip": "", "ok": False, "detail": "offline"},  # noqa: ARG005
+    )
+    r = client.post(
+        "/api/setup",
+        json={"domain": "", "username": USERNAME, "password": PASSWORD, "token": token},
+    )
+    assert r.status_code == 400  # noqa: PLR2004, S101
+    error = r.json()["error"]
+    assert "手动填写" in error, error  # noqa: S101
+    assert "203.0.113.5" in error, error  # noqa: S101
+
+
+def test_ip_mode_domain_change_restores_443_and_ws_node(client: Any, token: Any, home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """IP 直连后补填真实域名: 443 入口块与 vless-ws 节点自动恢复 (换域名流程闭环)."""
+    from zeroproxy import nginx_config, services  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        services, "public_ip", lambda: {"ip": "203.0.113.5", "ok": True, "detail": "probe", "at": 1},
+    )
+    body = client.post(
+        "/api/setup",
+        json={"domain": "", "username": USERNAME, "password": PASSWORD, "token": token},
+    ).json()
+    assert body["ok"] is True, body  # noqa: S101
+
+    # 预检要求新域名解析到本机; 部署阶段没有 certbot, 非生产环境自签证书即继续
+    monkeypatch.setattr(services, "resolve_host", lambda host: {"203.0.113.5"})  # noqa: ARG005
+    r = client.post("/api/domain", json={"domain": "later.example.com"})
+    body2 = r.json()
+    assert r.status_code == 200, body2  # noqa: S101, PLR2004
+    assert not body2.get("error"), body2  # noqa: S101
+
+    state = config.load_state()
+    assert state["domain"] == "later.example.com"  # noqa: S101
+    assert state["nodes"]["vless-ws"] is True  # noqa: S101
+    assert "listen 443 ssl" in nginx_config.build_nginx_conf(state)  # noqa: S101
+
+
 def test_setup_certificate_wait_keeps_requests_and_bootstrap_entrypoint_alive(client: Any, token: Any, home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401
     """证书申请期间不能持全局锁, 也不能提前把 IP 初始化入口改成 finished 配置。.
 
