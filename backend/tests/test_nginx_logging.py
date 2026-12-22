@@ -69,6 +69,16 @@ def test_finished_conf_sends_hsts_on_https_entries(home: Any) -> Any:  # noqa: A
     assert conf.count('add_header Strict-Transport-Security "max-age=31536000" always;') >= 2  # noqa: PLR2004, S101
 
 
+def test_domain_tls_block_does_not_emit_a_literal_backslash(home: Any) -> Any:  # noqa: ANN401
+    """域名 443 块前面不能留下单独的反斜杠, 否则 nginx -t 会把下一行 server 判成未知指令。."""
+    conf = _conf(home)
+    lines = conf.splitlines()
+    assert "\\" not in lines  # noqa: S101
+    assert "listen 443 ssl;" in conf  # noqa: S101
+    tls_at = next(i for i, line in enumerate(lines) if line.strip() == "listen 443 ssl;")
+    assert lines[tls_at - 1].strip() == "server {"  # noqa: S101
+
+
 def test_setup_conf_is_also_redacted(home: Any) -> Any:  # noqa: ANN401, ARG001
     """test_setup_conf_is_also_redacted。."""
     from zeroproxy import config, nginx_config  # noqa: PLC0415

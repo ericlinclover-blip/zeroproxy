@@ -117,7 +117,7 @@ _PANEL_PROXY = """\
 
 # 域名命中时的 443 入口块: 没有域名时**整块不生成** —— 否则会拼出 `server_name ;`
 # (nginx -t 直接语法错) 和一份指向不存在证书的 ssl 配置。  # noqa: E501, RUF100
-_TLS_DOMAIN_BLOCK = r"""\
+_TLS_DOMAIN_BLOCK = """\
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
