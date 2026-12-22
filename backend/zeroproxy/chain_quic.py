@@ -731,7 +731,7 @@ def wait_socks(port: int, timeout: float = 6.0, proc: subprocess.Popen | None = 
     return "内层 QUIC 客户端的 SOCKS 端口没就绪"
 
 
-def start_temp_client(entry: dict, socks_port: int, state: dict | None = None) -> tuple[subprocess.Popen | None, str, str]:  # noqa: E501
+def start_temp_client(entry: dict, socks_port: int, state: dict | None = None) -> tuple[subprocess.Popen | None, str, str]:
     """起一个临时 hysteria 客户端 (测速 / 添加条目时的真实握手)。.
 
     F04 修复: 透传 state 以计算证书 SHA256。.

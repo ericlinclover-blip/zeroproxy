@@ -237,16 +237,16 @@ def geo_rules(state: dict) -> list[dict]:
 
     if geo.get("block_ads", True):
         # 商业广告与开屏广告拦截
-        ad_domains = (["geosite:category-ads-all"] if usable else []) + [f"domain:{d}" for d in share_links.COMMERCIAL_ADS_DOMAINS]  # noqa: E501
+        ad_domains = (["geosite:category-ads-all"] if usable else []) + [f"domain:{d}" for d in share_links.COMMERCIAL_ADS_DOMAINS]
         rules.append({"type": "field", "outboundTag": "block", "domain": ad_domains})
 
     if geo.get("block_tracking", True):
         # 隐私遥测与数据防追踪
-        rules.append({"type": "field", "outboundTag": "block", "domain": [f"domain:{d}" for d in share_links.TRACKING_DOMAINS]})  # noqa: E501
+        rules.append({"type": "field", "outboundTag": "block", "domain": [f"domain:{d}" for d in share_links.TRACKING_DOMAINS]})
 
     if geo.get("block_malicious", True):
         # 恶意挖矿与钓鱼威胁拦截
-        rules.append({"type": "field", "outboundTag": "block", "domain": [f"domain:{d}" for d in share_links.MALICIOUS_DOMAINS]})  # noqa: E501
+        rules.append({"type": "field", "outboundTag": "block", "domain": [f"domain:{d}" for d in share_links.MALICIOUS_DOMAINS]})
 
     return rules
 

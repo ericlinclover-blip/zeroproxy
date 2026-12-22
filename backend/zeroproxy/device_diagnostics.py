@@ -47,7 +47,7 @@ def accept(device: dict, payload: dict | None, now: float | None = None) -> bool
     if not isinstance(evidence, dict):
         return False
     item = device["diagnostic"]
-    item["stages"] = {key: evidence.get(key) if isinstance(evidence.get(key), str) and evidence[key] in STATUSES else "unknown" for key in STAGES}  # noqa: E501
+    item["stages"] = {key: evidence.get(key) if isinstance(evidence.get(key), str) and evidence[key] in STATUSES else "unknown" for key in STAGES}
     item["state"], item["checked_at"] = "completed", now
     item["scope"] = "router-proxy"  # A router-local probe does not prove the LAN client path.
     for key in ("packets", "dns_packets", "http_status"):

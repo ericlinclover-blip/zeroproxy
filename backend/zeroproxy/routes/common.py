@@ -202,7 +202,7 @@ def _login_rate_limit_key(request: Request) -> str:
     return _client_ip(request)
 
 def _bearer_secret(request: Request) -> str:  # noqa: D401, RUF100
-    """``Authorization: Bearer <设备 secret>``。.
+    """读取 ``Authorization: Bearer <设备 secret>``。.
 
     新客户端 (路由器 1.4.45+) 把设备凭据放在头里: URL 不进 nginx access log、
     不进 shell 历史。``?k=`` 作为旧面板/旧路由器兼容路径继续保留 (P2-6)。.
@@ -450,7 +450,7 @@ def _recover_jobs_locked() -> None:
             continue
         record.update(home=home, token="")
         if record.get("state") in {"running", "queued"}:
-            record.update(state="interrupted", error="面板进程已重启，任务结果待确认；请核对实际状态，不会自动重复执行", finished_at=time.time())  # noqa: E501, RUF001
+            record.update(state="interrupted", error="面板进程已重启，任务结果待确认；请核对实际状态，不会自动重复执行", finished_at=time.time())  # noqa: RUF001
             changed = True
         _APPLY_JOBS[record["id"]] = record
     if changed:

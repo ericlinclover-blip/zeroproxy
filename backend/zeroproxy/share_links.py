@@ -2011,9 +2011,9 @@ def singbox_android_profile(state: dict, template: str | None = None) -> str:
         dns_rules.append({"rule_set": [tag for tag, _ in CN_RULE_SETS], "server": "local-dns"})
     profile["dns"] = {
         "servers": [{"type": "local", "tag": "local-dns"},
-                    {"type": "https", "tag": "proxy-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_SELECT},  # noqa: E501
+                    {"type": "https", "tag": "proxy-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_SELECT},
                     {"type": "https", "tag": "ai-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_AI},
-                    {"type": "https", "tag": "landing-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_LANDING}],  # noqa: E501
+                    {"type": "https", "tag": "landing-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_LANDING}],
         "rules": dns_rules,
         "final": "local-dns" if template_of(state, template) == "direct" else "proxy-dns",
         "strategy": "prefer_ipv4",

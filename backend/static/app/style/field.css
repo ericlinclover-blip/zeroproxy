@@ -617,7 +617,7 @@ a.btn, a.btn:hover { text-decoration: none; }
 .switch.droplet-flip .slider::before { width: 25px; }
 .bigswitch.droplet-flip .knob { width: 32px; }
 
-:where(a, button, input, select, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:where(a, button, input, select, textarea, [tabindex], [role="button"], [role="tab"], [role="switch"], [role="menuitem"]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 input, select, textarea {
   border-radius: var(--radius-sm);
   background-color: var(--glass-pill);

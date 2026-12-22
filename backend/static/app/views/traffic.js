@@ -12,6 +12,12 @@ import { S, rateHist, redrawDash, reloadDash } from "../lib/state.js";
 import { awaitJob, settleApply, applyAction, reportDroppedChange } from "../lib/jobs.js";
 import { openConfirm } from "../lib/dialog.js";
 
+/* 默认折叠专家参数面板，降低普通用户首屏认知负担（保留所有 DOM ID 与交互） */
+(function collapseExpertDetailsByDefault() {
+  const el = $("#adv-expert-details");
+  if (el && el.hasAttribute("open")) el.removeAttribute("open");
+})();
+
 /* ---------------- 流量可视化 ----------------
  * 三块:
  *   1. 双弧圆环 (上/下行占比, stroke-dasharray 驱动, 值变化时 CSS 自己补间)

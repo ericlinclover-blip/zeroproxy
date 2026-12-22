@@ -922,14 +922,14 @@ def record_runtime(state: dict, steps: list[dict], rollback_state: str = "not-ne
     revision = config.configuration_revision(state)
     runtime = copy.deepcopy(state.get("runtime") or {})
     if not failures(steps):
-        runtime.update(applied_revision=revision, credentials_revision=device_credentials.revision(state), status="applied", rollback_state="not-needed", error="", checked_at=int(time.time()))  # noqa: E501
+        runtime.update(applied_revision=revision, credentials_revision=device_credentials.revision(state), status="applied", rollback_state="not-needed", error="", checked_at=int(time.time()))
         # This snapshot is intentionally separate from desired state and contains
         # credentials. It is local-only, atomic and mode 0600.
         good = {key: copy.deepcopy(state.get(key)) for key in config.RUNTIME_FIELDS}
         config.atomic_write_text(os.path.join(paths()["data_dir"], "runtime-last-good.json"),  # noqa: PTH118
                                  json.dumps(good, ensure_ascii=False), mode=0o600)
     else:
-        runtime.update(status="failed", rollback_state=rollback_state, error=failures(steps)[0].get("detail", "应用失败"),  # noqa: E501
+        runtime.update(status="failed", rollback_state=rollback_state, error=failures(steps)[0].get("detail", "应用失败"),
                        checked_at=int(time.time()))
     runtime["verification"] = "server" if services.is_prod() else "dry-run"
     state["runtime"] = runtime

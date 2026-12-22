@@ -226,7 +226,7 @@ async def lifespan(app: FastAPI) -> Any:  # noqa: ANN401
     app.state.client_subscriptions = CapacityLimiter(4)
     app.state.router_subscriptions = CapacityLimiter(4)
     stop = threading.Event()
-    guard = threading.Thread(target=_change_guard_loop, args=(stop, config.paths()["home"]), daemon=True, name="zp-change-guard")  # noqa: E501
+    guard = threading.Thread(target=_change_guard_loop, args=(stop, config.paths()["home"]), daemon=True, name="zp-change-guard")
     guard.start()
     worker = threading.Thread(target=_geodata_loop, args=(stop,), daemon=True, name="zp-geodata")
     worker.start()
@@ -476,6 +476,14 @@ def create_app() -> FastAPI:  # noqa: C901
             {"error": str(exc), "maintenance": True, "state_error": True},
             status_code=503,
         )
+
+    @app.exception_handler(Exception)
+    async def unhandled_error_handler(request: Request, exc: Exception) -> Any:  # noqa: ANN401
+        """兜底 500: 不向客户端暴露堆栈或内部实现细节, 服务端仅记路径与异常类型。."""
+        sys.stderr.write(
+            f"[zeroproxy] unhandled {type(exc).__name__} on {request.method} {request.url.path}\n",
+        )
+        return JSONResponse({"error": "服务器内部错误, 请稍后重试"}, status_code=500)
 
     return app
 

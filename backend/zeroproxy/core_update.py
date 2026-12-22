@@ -254,7 +254,7 @@ def start(core: str, version: str) -> tuple[bool, str]:
     started = time.time()
     job_id = str(time.time_ns())
     job = {"state": "queued", "core_name": core, "from": current, "to": version, "trigger": "panel",
-           "job_id": job_id, "started_at": int(started), "finished_at": 0, "rolled_back": False, "plan": PLAN, "steps": []}  # noqa: E501
+           "job_id": job_id, "started_at": int(started), "finished_at": 0, "rolled_back": False, "plan": PLAN, "steps": []}
     update._write_status(job)  # noqa: SLF001
     cmd = [runner, "--no-block", "--collect", f"--unit=zeroproxy-core-update-{job_id}",
            "--property=Type=oneshot", f"--working-directory={home}", f"--setenv=ZP_HOME={home}",

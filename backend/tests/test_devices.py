@@ -2011,14 +2011,14 @@ def test_doctor_answers_whether_traffic_actually_flows() -> Any:  # noqa: ANN401
     assert "是正常的" in text and "nft" in text  # 解释里要讲清为什么 0 是正常的  # noqa: PT018, S101
 
 
-def test_panel_version_is_bumped_when_the_readme_says_so() -> Any:  # noqa: ANN401
-    """README 最后一段标着的版本号必须等于面板的 `__version__`。.
+def test_panel_version_is_bumped_when_the_changelog_says_so() -> Any:  # noqa: ANN401
+    """CHANGELOG 最后一条标着的版本号必须等于面板的 `__version__`。.
 
     为什么值得一条测试 —— 这是一个**只有用户会碰到**的失败: 改了面板代码却没动
     `__version__`, 面板的「检查更新」就会一直显示"已是最新"、按钮也不去拉代码 (升级检查
     读的是远端仓库里那一行, 和本地比较)。开发者本地怎么测都是好的, 用户却卡住。
 
-    把"README 里写的最新版本"和"代码里的版本"绑在一起: 写完一段新的变更记录却忘了改版本号,
+    把"变更记录里写的最新版本"和"代码里的版本"绑在一起: 写完一段新的变更记录却忘了改版本号,
     这里就会红。.
     .
     """
@@ -2027,18 +2027,18 @@ def test_panel_version_is_bumped_when_the_readme_says_so() -> Any:  # noqa: ANN4
     from zeroproxy import __version__, router_client  # noqa: PLC0415
 
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(router_client.__file__))))  # noqa: PTH100, PTH120
-    readme = open(os.path.join(repo, "README.md"), encoding="utf-8").read()  # noqa: PTH118, PTH123
-    sections = re.findall(r"^### 8\.\d+ v([0-9][0-9.]*)[^\n]*$", readme, re.M)  # noqa: FURB167
-    assert sections, "README 的变更记录里应当带版本号"  # noqa: S101
+    changelog = open(os.path.join(repo, "docs", "CHANGELOG.md"), encoding="utf-8").read()  # noqa: PTH118, PTH123
+    sections = re.findall(r"^### 8\.\d+ v([0-9][0-9.]*)[^\n]*$", changelog, re.M)  # noqa: FURB167
+    assert sections, "CHANGELOG 的变更记录里应当带版本号"  # noqa: S101
     assert sections[-1] == __version__, (  # noqa: S101
-        f"README 最后一段写的是 v{sections[-1]}, 而 __version__ 是 {__version__} —— "
+        f"CHANGELOG 最后一条写的是 v{sections[-1]}, 而 __version__ 是 {__version__} —— "
         "改了面板代码就要动版本号, 否则用户点「检查更新」永远显示已是最新"
     )
     # 客户端版本动了, **面板版本也必须动** —— 因为客户端脚本也是面板分发的:
     # 面板发 `/c/<配对码>` 与 `/c/install.sh` 用的就是仓库里那份 client/router-install.sh。
     # 只抬客户端版本会造出一个谁也说不清的状态: 面板跑的是新代码、报着旧版本号, 而
     # 「检查更新」还说"已是最新" —— 用户无从判断该不该点 (真机上就这么卡过一次)。
-    pairs = re.findall(r"^### 8\.\d+ v([0-9][0-9.]*) \(客户端 v([0-9][0-9.]*)\)", readme, re.M)  # noqa: FURB167
+    pairs = re.findall(r"^### 8\.\d+ v([0-9][0-9.]*) \(客户端 v([0-9][0-9.]*)\)", changelog, re.M)  # noqa: FURB167
     assert len(pairs) >= 2, "变更记录里应当带「(客户端 v…)」"  # noqa: PLR2004, S101
     prev_panel, prev_client = pairs[-2]
     last_panel, last_client = pairs[-1]
@@ -2472,7 +2472,7 @@ def test_local_httpd_init_script_only_binds_the_lan_address(tmp_path: Any) -> An
 
 
 def test_install_script_parses_booleans_on_any_sed() -> Any:  # noqa: ANN401, D301, RUF100
-    """能力位与开关位都靠 json_get_bool 读。原来的写法用 `\\(true\\|false\\)`, 而 `\\|` 是.
+    r"""能力位与开关位都靠 json_get_bool 读。原来的写法用 `\(true\|false\)`, 而 `\|` 是.
     GNU 扩展 —— BSD sed (macOS 演练环境 / 没有 jsonfilter 的固件) 会**静默取空**, 于是
     "面板说不支持分流数据"被读成"没这个字段", 该拦下的旧面板就漏过去了。.
 

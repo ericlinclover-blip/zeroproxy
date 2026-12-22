@@ -903,6 +903,8 @@ cp -r "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
 cp -r "$SRC_DIR/backend/static" "$ZP_HOME/static"
 cp "$SRC_DIR/backend/requirements.txt" "$ZP_HOME/requirements.txt"
 rm -rf "$ZP_HOME/zeroproxy/__pycache__" "$ZP_HOME/zeroproxy"/*/__pycache__
+# .bak 等遗留件不随代码上服务器 (cp -r 整目录会把包目录里的历史备份一并带走)
+find "$ZP_HOME/zeroproxy" -name '*.bak' -delete
 # systemd 单元: 自定义 ZP_HOME 时同步替换单元里的 /opt/zeroproxy (见 install_units)
 mkdir -p "$SYSTEMD_DIR"
 install_units "$SRC_DIR"
