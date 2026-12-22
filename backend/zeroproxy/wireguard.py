@@ -24,6 +24,7 @@ import secrets
 import shutil
 import threading
 import time
+from typing import Any
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
@@ -250,7 +251,7 @@ def validate_mode(value: str) -> str:
     return mode
 
 
-def validate_awg_int(value: any, name: str, min_val: int, max_val: int) -> int:
+def validate_awg_int(value: Any, name: str, min_val: int, max_val: int) -> int:
     try:
         val = int(value)
     except (TypeError, ValueError):
@@ -1499,8 +1500,8 @@ def view(state: dict, now: int | None = None) -> dict:
         )
     tools = awg_tools_available() if wg.get("awg_enabled") else tools_available()
     running = interface_exists() if is_enabled else False
-    active = active_service() if is_enabled else ""
-    service = active or ("inactive" if prod else "dry-run")
+    svc_active: Any = active_service() if is_enabled else ""
+    service: str = svc_active or ("inactive" if prod else "dry-run")
     try:
         mode_pref = validate_mode(wg.get("mode") or "auto")
     except ValueError:

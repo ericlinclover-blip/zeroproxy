@@ -20,7 +20,9 @@ def path_of(url):
 @pytest.mark.parametrize('template',['smart','precision','global','direct'])
 def test_android_profile_has_vpn_dns_and_independent_bootstrap(client,configured,template):
     with config.locked():
-        state=config.load_state();state['routing']['template']=template;config.save_state(state)
+        state=config.load_state()
+        state['routing']['template']=template
+        config.save_state(state)
     url=configured['subscription_formats']['singbox_android']
     response=client.get(path_of(url))
     assert response.status_code==200
@@ -87,9 +89,11 @@ def test_profiles_with_real_singbox(client,configured,tmp_path,template,kind):
     import os
     import subprocess
     binary=os.environ.get('ZP_SINGBOX_BIN')
-    if not binary:pytest.skip('需要真实 sing-box 二进制 (ZP_SINGBOX_BIN)')
+    if not binary:
+        pytest.skip('需要真实 sing-box 二进制 (ZP_SINGBOX_BIN)')
     state=config.load_state()
     text=share_links.singbox_android_profile(state,template) if kind=='android' else share_links.singbox_profile(state,template)
-    candidate=tmp_path/f'{template}-{kind}.json';candidate.write_text(text)
+    candidate=tmp_path/f'{template}-{kind}.json'
+    candidate.write_text(text)
     result=subprocess.run([binary,'check','-c',str(candidate)],text=True,capture_output=True,timeout=20)
     assert result.returncode==0,(result.stdout+result.stderr)[-1600:]

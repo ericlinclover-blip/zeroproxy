@@ -112,7 +112,7 @@ def _wg_sync_and_persist(
     ]
     if not ok:
         steps[0]["runtime_rolled_back"] = restored
-        steps[0]["detail"] += (" · 运行配置已恢复" if restored else
+        steps[0]["detail"] = str(steps[0].get("detail") or "") + (" · 运行配置已恢复" if restored else
                                f" · 运行配置恢复失败，请执行修复: {rollback_detail[:180]}")
     with config.locked():
         fresh = load_state()

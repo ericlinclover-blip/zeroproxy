@@ -68,7 +68,9 @@ def test_rollback_failure_can_retry_but_preserves_external_drift(client, configu
     monkeypatch.setattr(apply, 'reapply', lambda state: [{'ok':True}])
     assert client.post(f'/api/changes/{identity}/rollback').json()['ok']
     identity = arm(config.load_state())
-    state = config.load_state(); state['ports']['reality'] += 2; config.save_state(state)
+    state = config.load_state()
+    state['ports']['reality'] += 2
+    config.save_state(state)
     assert not client.post(f'/api/changes/{identity}/rollback').json()['ok']
     assert config.load_state()['ports'] == state['ports']
 
@@ -107,9 +109,12 @@ def test_analysis_bounds_output_and_rejects_unknown_groups():
     result = analyze({'block':['example.com'] * 25})
     assert result['total_conflicts'] == 300 and len(result['conflicts']) == 200
     assert result['details_truncated']
-    with pytest.raises(ValueError): analyze({'unknown':['example.com']})
-    with pytest.raises(ValueError): analyze({'block':['bad host']})
-    with pytest.raises(ValueError): analyze({'block':['example.com'] * 2049})
+    with pytest.raises(ValueError):
+        analyze({'unknown':['example.com']})
+    with pytest.raises(ValueError):
+        analyze({'block':['bad host']})
+    with pytest.raises(ValueError):
+        analyze({'block':['example.com'] * 2049})
 
 
 def test_device_diagnostics_never_accepts_stale_replayed_or_arbitrary_evidence():
@@ -126,7 +131,8 @@ def test_device_diagnostics_never_accepts_stale_replayed_or_arbitrary_evidence()
     pending = diagnostics.start(device, 501)
     assert not diagnostics.accept(device, {'id':pending['id'], 'evidence':{}}, 622)
     assert diagnostics.view(device, 622)['state'] == 'expired'
-    with pytest.raises(ValueError): diagnostics.start({'report':{}})
+    with pytest.raises(ValueError):
+        diagnostics.start({'report':{}})
 
 
 def test_device_heartbeat_request_and_result_roundtrip(client, configured):
@@ -149,10 +155,15 @@ def test_real_cli_structured_probe_uses_fixed_bounded_targets(tmp_path, mode, ht
     source = (Path(__file__).resolve().parents[1] / 'zeroproxy/client/runtime/cli').read_text()
     # Exercise the real function in isolation, with deterministic local commands.
     function = source[source.index('doctor_json() {'):source.index('case "${1:-status}" in')]
-    data = tmp_path/'data'; data.mkdir(); (data/'caps').write_text('chosen='+mode+'\n')
-    bin_dir = tmp_path/'bin'; bin_dir.mkdir()
+    data = tmp_path/'data'
+    data.mkdir()
+    (data/'caps').write_text('chosen='+mode+'\n')
+    bin_dir = tmp_path/'bin'
+    bin_dir.mkdir()
     for name, body in {'curl':f'printf "%s" "{http}"\n','timeout':'exit 0\n','nslookup':'exit 0\n'}.items():
-        path = bin_dir/name;path.write_text('#!/bin/sh\n'+body);path.chmod(0o700)
+        path = bin_dir/name
+        path.write_text('#!/bin/sh\n'+body)
+        path.chmod(0o700)
     script = f'ZP_DIR="{data}"; ZP_MIXED=7890\nzp_live_mode() {{ echo {mode}; }}\nrunning() {{ echo yes; }}\ndatapath_packets() {{ echo "12 3"; }}\nentry_endpoints() {{ echo "example.com:443"; }}\ntcp_once() {{ echo ok; }}\n'+function+'\ndoctor_json\n'
     result = subprocess.run(['sh','-c',script], env={**os.environ,'PATH':str(bin_dir)+':/usr/bin:/bin'}, capture_output=True, text=True, timeout=5)
     assert result.returncode == 0, result.stderr
@@ -167,7 +178,9 @@ def test_watchdog_expires_without_browser_and_never_holds_config_lock(client, co
     from zeroproxy import main
     monkeypatch.setenv('ZP_CHANGE_GUARD_AUTO', '1')
     identity = arm(config.load_state())
-    state = config.load_state(); state['pending_change']['deadline'] = time.time() - 1; config.save_state(state)
+    state = config.load_state()
+    state['pending_change']['deadline'] = time.time() - 1
+    config.save_state(state)
     done = threading.Event()
     def reapply(state):
         assert not config.lock_held_here()
@@ -180,7 +193,8 @@ def test_watchdog_expires_without_browser_and_never_holds_config_lock(client, co
     try:
         assert done.wait(4)
     finally:
-        stop.set();worker.join(3)
+        stop.set()
+        worker.join(3)
     assert config.load_state()['pending_change']['state'] == 'rolled_back'
     assert client.post(f'/api/changes/{identity}/confirm').status_code == 409
 
@@ -206,8 +220,11 @@ BODY="$BODY$(diagnostic_payload "$_b")"',"report":'"$(report_fields_json)"'}'
 RESP="$(http_post "$_b/c/report" "$BODY" "$_k")"
 accept_diagnostic "$_b" "$RESP"
 '''
-    bin_dir=tmp_path/'bin';bin_dir.mkdir()
-    command=bin_dir/'zeroproxy';command.write_text('#!/bin/sh\necho run >> "$ZP_DIR/invocations"\nprintf \'{"device":"passed"}\'\n');command.chmod(0o700)
+    bin_dir=tmp_path/'bin'
+    bin_dir.mkdir()
+    command=bin_dir/'zeroproxy'
+    command.write_text('#!/bin/sh\necho run >> "$ZP_DIR/invocations"\nprintf \'{"device":"passed"}\'\n')
+    command.chmod(0o700)
     helper='''
 key_of() { printf 'panel'; }
 json_get() { printf '%s' "$1" | sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p'; }
@@ -254,7 +271,9 @@ def test_async_task_start_failure_arms_immediate_recovery(client, configured, mo
 def test_tcp_diagnostic_formats_ipv6_without_changing_tcp_scope(tmp_path):
     source=(Path(__file__).resolve().parents[1]/'zeroproxy/client/runtime/cli').read_text()
     function=source[source.index('tcp_once() {'):source.index('entry_probe() {')]
-    command=tmp_path/'curl';command.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PROBE_ARGS"\nprintf "0.03"\n');command.chmod(0o700)
+    command=tmp_path/'curl'
+    command.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PROBE_ARGS"\nprintf "0.03"\n')
+    command.chmod(0o700)
     result=subprocess.run(['sh','-c',function+'\ntcp_once 2001:db8::1 443\n'],env={**os.environ,'PATH':str(tmp_path)+':/usr/bin:/bin','PROBE_ARGS':str(tmp_path/'args')},text=True,capture_output=True,timeout=5)
     assert result.stdout == 'ok'
     args=(tmp_path/'args').read_text().splitlines()

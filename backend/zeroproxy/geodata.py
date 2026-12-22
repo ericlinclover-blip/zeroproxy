@@ -547,10 +547,12 @@ def update(
     geo["last_error"] = ""
 
     # ---- 第 0 步: 核对上游 (不下载数据本体) ----
-    remote = {"files": {}, "up_to_date": None, "checked_at": int(time.time())}
+    remote: dict = {"files": {}, "up_to_date": None, "checked_at": int(time.time())}
     if not force:
         remote = check_remote(deadline=time.time() + CHECK_DEADLINE)
-    expected = {name: str(e.get("expected") or "") for name, e in remote["files"].items()}
+    _raw_files = remote.get("files")
+    _remote_files = _raw_files if isinstance(_raw_files, dict) else {}
+    expected = {name: str(e.get("expected") or "") for name, e in _remote_files.items()}
     geo["checked_at"] = int(remote["checked_at"])
     geo["up_to_date"] = remote.get("up_to_date")
     geo["expected"] = expected

@@ -377,7 +377,7 @@ def is_domain(host: str) -> bool:
 def resolve_host(host: str) -> set[str]:
     """把主机名解析成地址集合 (解析失败返回空集, 不抛)。"""
     try:
-        return {info[4][0] for info in socket.getaddrinfo(host, None)}
+        return {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
     except OSError:
         return set()
 
@@ -390,7 +390,7 @@ def local_addresses() -> set[str]:
     """
     addrs = {"127.0.0.1", "::1"}
     try:
-        addrs |= {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)}
+        addrs |= {str(info[4][0]) for info in socket.getaddrinfo(socket.gethostname(), None)}
     except OSError:
         pass
     return addrs
@@ -404,7 +404,7 @@ def generate_self_signed(
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         if is_domain(host):
             name_attr = x509.NameAttribute(NameOID.COMMON_NAME, host)
-            san = [x509.DNSName(host)]
+            san: list = [x509.DNSName(host)]
         else:
             name_attr = x509.NameAttribute(NameOID.COMMON_NAME, host)
             san = [x509.IPAddress(ipaddress.ip_address(host))]
@@ -1654,7 +1654,7 @@ def unlock_probe(timeout: float = 4.0, force: bool = False) -> dict:
     else:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=6) as pool:
-            items = list(pool.map(lambda entry: _endpoint_evidence(*entry, timeout), SERVICE_ENDPOINTS))
+            items = list(pool.map(lambda entry: _endpoint_evidence(entry[0], entry[1], entry[2], timeout), SERVICE_ENDPOINTS))
     count = sum(item["status"] == "reachable" for item in items)
     res = {"checked_at": int(now), "ip": "未知" if simulated else public_ip().get("ip") or "未知",
            "items": items, "location": "server-direct", "simulated": simulated,

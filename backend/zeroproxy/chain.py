@@ -239,7 +239,7 @@ def parse_code(text: str) -> dict:
     sid = str(reality.get("s") or "").strip().lower()
     flow = str(reality.get("f") or "")
     try:
-        port = int(reality.get("p"))
+        port = int(reality.get("p") or 0)
     except (TypeError, ValueError):
         raise CodeError("配对码里的端口不合法") from None
 
@@ -285,7 +285,7 @@ def parse_code(text: str) -> dict:
         hy_sni = str(hy.get("n") or sni).strip().lower()
         hy_cert_sha256 = str(hy.get("c") or "").strip().lower()
         try:
-            hy_port = int(hy.get("p"))
+            hy_port = int(hy.get("p") or 0)
         except (TypeError, ValueError):
             raise CodeError("配对码里的 QUIC 端口不合法") from None
         if not 1 <= hy_port <= 65535:

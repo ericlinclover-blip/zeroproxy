@@ -25,9 +25,11 @@ def shell(text, timeout=10):
 def test_router_apply_checks_runtime_and_restores_previous_file(tmp_path, restart_rc, ready, expected):
     (tmp_path/'config.yaml').write_text('proxy-groups: [old]\n')
     validator = tmp_path/'mihomo'
-    validator.write_text('#!/bin/sh\nexit 0\n'); validator.chmod(0o755)
+    validator.write_text('#!/bin/sh\nexit 0\n')
+    validator.chmod(0o755)
     init = tmp_path/'init'
-    init.write_text(f'#!/bin/sh\nexit {restart_rc}\n'); init.chmod(0o755)
+    init.write_text(f'#!/bin/sh\nexit {restart_rc}\n')
+    init.chmod(0o755)
     source = functions('reload_safe','activate_config','apply_config').replace('/etc/zeroproxy/mihomo',str(validator)).replace('/etc/init.d/zeroproxy',str(init))
     # The real candidate, validation, commit and compensation path; only OS effects are replaced.
     out = shell(f'''ZP_DIR={str(tmp_path)!r}
@@ -95,26 +97,36 @@ def test_dashboard_slow_collection_does_not_block_state_writes(client, configure
     monkeypatch.setattr(routes,'_dashboard_body',slow)
     response=[]
     reader=threading.Thread(target=lambda:response.append(client.get('/api/dashboard')))
-    reader.start(); assert entered.wait(3)
+    reader.start()
+    assert entered.wait(3)
     def write():
-        with config.locked(): acquired.set()
-    writer=threading.Thread(target=write); writer.start()
+        with config.locked():
+            acquired.set()
+    writer=threading.Thread(target=write)
+    writer.start()
     try:
         assert acquired.wait(.5),'dashboard holds the configuration lock during slow collection'
     finally:
-        release.set(); reader.join(5); writer.join(5)
+        release.set()
+        reader.join(5)
+        writer.join(5)
     assert response[0].status_code==200
 
 
 def run_agent(tmp_path, *, running=True, secondary_change=False):
     import json
     import shlex
-    home=tmp_path/'router'; (home/'servers').mkdir(parents=True)
+    home=tmp_path/'router'
+    (home/'servers').mkdir(parents=True)
     for name in ('a','b'):
         (home/'servers'/f'{name}.json').write_text(json.dumps({'base':f'https://{name}.example','id':name,'secret':'test-secret'}))
     (home/'config.yaml').write_text('proxy-groups: [old]\n')
-    init=tmp_path/'init'; init.write_text('#!/bin/sh\nexit 0\n'); init.chmod(0o755)
-    validator=home/'mihomo'; validator.write_text('#!/bin/sh\nexit 0\n'); validator.chmod(0o755)
+    init=tmp_path/'init'
+    init.write_text('#!/bin/sh\nexit 0\n')
+    init.chmod(0o755)
+    validator=home/'mihomo'
+    validator.write_text('#!/bin/sh\nexit 0\n')
+    validator.chmod(0o755)
     (tmp_path/'b.rev').write_text('bbbbbbbbbbbbbbbb')
     source=AGENT.read_text().replace('ZP_DIR=/etc/zeroproxy',f'ZP_DIR={shlex.quote(str(home))}')
     source=source.replace('/etc/zeroproxy/mihomo',str(validator)).replace('/etc/init.d/zeroproxy',str(init))
@@ -146,7 +158,8 @@ sleep() {
 }
 '''
     source=source.replace('\nwhile true; do',hook+'\nwhile true; do',1)
-    script=tmp_path/'agent';script.write_text(source)
+    script=tmp_path/'agent'
+    script.write_text(source)
     proc=subprocess.run(['sh',str(script)],capture_output=True,text=True,timeout=15)
     assert proc.returncode==0,proc.stdout+proc.stderr
     reports=[json.loads(row) for row in (tmp_path/'reports').read_text().splitlines()]
@@ -182,7 +195,9 @@ def test_actual_router_request_follows_global_template(client,configured,templat
     code=pair['code']
     device=client.post('/c/pair',json={'code':code,'kind':'router'}).json()
     with config.locked():
-        state=config.load_state();state['routing']['template']=template;config.save_state(state)
+        state=config.load_state()
+        state['routing']['template']=template
+        config.save_state(state)
     response=client.get(f"/c/sub/{device['id']}",params={'k':device['secret'],'geo':0})
     assert response.status_code==200,response.text
     from zeroproxy import share_links
@@ -211,7 +226,8 @@ def test_collection_reload_preserves_listener_and_datapath_boundary(tmp_path,cha
 
 def test_failed_reload_falls_back_to_restart_and_readiness(tmp_path):
     init=tmp_path/'init'
-    init.write_text(f'#!/bin/sh\necho restart >> {str(tmp_path/"calls")!r}\nexit 0\n');init.chmod(0o755)
+    init.write_text(f'#!/bin/sh\necho restart >> {str(tmp_path/"calls")!r}\nexit 0\n')
+    init.chmod(0o755)
     source=functions('activate_config').replace('/etc/init.d/zeroproxy',str(init))
     out=shell('reload_safe() { return 0; }\nreload_running_config() { return 1; }\nwait_runtime() { return 0; }\n'+source+'\nactivate_config\necho "rc=$?"')
     assert 'rc=0' in out and (tmp_path/'calls').read_text().strip()=='restart'
@@ -227,7 +243,9 @@ def test_mihomo_short_id_is_explicit_string_in_profiles_and_providers(home):
     import uuid
 
     from zeroproxy import config, crypto, share_links
-    state=config.load_state();state['domain']='test.example';state['uuid']=str(uuid.uuid4())
+    state=config.load_state()
+    state['domain']='test.example'
+    state['uuid']=str(uuid.uuid4())
     private,public,_=crypto.new_reality_keys()
     state['reality'].update(private_key=private,public_key=public,short_id='12345e67')
     for text in (share_links.clash_profile(state,geo=False),share_links.provider_profile(state)):
@@ -240,12 +258,19 @@ def test_stats_single_flight_and_failure_cache(home,monkeypatch):
     calls=[]
     monkeypatch.setattr(services,'bin_path',lambda name:'/test/xray')
     def probe(*a,**kw):
-        calls.append(1);entered.set();assert release.wait(2);return False
+        calls.append(1)
+        entered.set()
+        assert release.wait(2)
+        return False
     monkeypatch.setattr(services,'_tcp_reachable',probe)
     state=config.load_state()
-    reader=threading.Thread(target=lambda:services.xray_stats(state));reader.start()
+    reader=threading.Thread(target=lambda:services.xray_stats(state))
+    reader.start()
     assert entered.wait(2)
-    try:assert services.xray_stats(state) is None
-    finally:release.set();reader.join(3)
+    try:
+        assert services.xray_stats(state) is None
+    finally:
+        release.set()
+    reader.join(3)
     assert services.xray_stats(state) is None
     assert len(calls)==1,'a failed probe must not be repeated by each page request'

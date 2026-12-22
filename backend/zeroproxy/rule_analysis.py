@@ -12,7 +12,7 @@ def parse_draft(raw: dict, normalize) -> tuple[dict, list]:
     if set(raw) - set(ORDER):
         raise ValueError("存在未知的规则分组")
     rows = []
-    cleaned = {key: [] for key in ORDER}
+    cleaned: dict[str, list] = {key: [] for key in ORDER}
     for group in ORDER:
         values = raw.get(group, [])
         if not isinstance(values, list):
@@ -46,7 +46,8 @@ def analyze(raw: dict, current: dict, normalize) -> dict:
         except ValueError:
             return target
 
-    details, counts = [], {'duplicate': 0, 'shadowed': 0, 'overlap': 0}
+    details: list = []
+    counts = {'duplicate': 0, 'shadowed': 0, 'overlap': 0}
     for i, later in enumerate(rows):
         for earlier in rows[:i]:
             left, right = earlier['_network'], later['_network']
@@ -64,7 +65,8 @@ def analyze(raw: dict, current: dict, normalize) -> dict:
             relation = 'duplicate' if earlier['target'] == later['target'] else 'shadowed' if covers else 'overlap'
             counts[relation] += 1
             if len(details) < MAX_DETAILS:
-                public = lambda item: {key: item[key] for key in ('group', 'target', 'index')}
+                def public(item):
+                    return {key: item[key] for key in ('group', 'target', 'index')}
                 details.append({'kind': relation, 'earlier': public(earlier), 'later': public(later),
                                 'different_actions': earlier['group'] != later['group'],
                                 'fully_shadowed': covers})

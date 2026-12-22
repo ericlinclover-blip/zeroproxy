@@ -115,7 +115,7 @@ def setup(payload: SetupIn, request: Request):
         _add_step(steps, "重载 Nginx", _reload_nginx, state, timeout=60)
         bootstrap_ready = all(step["ok"] for step in steps[2:6])
         if not bootstrap_ready:
-            failed = apply.failures(steps)[0]
+            failed: dict = apply.failures(steps)[0]
             return abort(f"初始化入口未就绪: {failed['name']} — {failed['detail']}")
 
         _add_step(steps, "申请 SSL 证书", _install_cert, state, timeout=360)
@@ -150,11 +150,11 @@ def setup(payload: SetupIn, request: Request):
         _add_step(steps, "验证端口监听", apply.verify_listeners, state, timeout=12)
 
         _clean_sessions(state)
-        failed = apply.failures(steps)
+        failed_all = apply.failures(steps)
         config.audit(
             state,
             "setup",
-            f"domain={domain}" + (f" · {len(failed)} 步失败: {failed[0]['name']}" if failed else ""),
+            f"domain={domain}" + (f" · {len(failed_all)} 步失败: {failed_all[0]['name']}" if failed_all else ""),
             actor=username,
         )
         state["steps"] = steps
@@ -163,9 +163,9 @@ def setup(payload: SetupIn, request: Request):
         body = _dashboard_body(state, request)
         body["steps"] = steps
         # 步骤结果不回吞: 前端据此显示红色告警, 而不是"全绿但节点不通"
-        body["ok"] = not failed
+        body["ok"] = not failed_all
         body["warning"] = (
-            f"{failed[0]['name']}: {failed[0]['detail']}" if failed else ""
+            f"{failed_all[0]['name']}: {failed_all[0]['detail']}" if failed_all else ""
         )
         # 初始化是在 IP 页面 (自签证书) 上做的: 真证书到手且域名可达时, 前端会把
         # 用户直接送到域名面板, 而不是让他继续对着"不安全"的地址用
@@ -319,7 +319,7 @@ def _port_for(state: dict, node_id: str) -> int:
     except (TypeError, ValueError):
         return 0
 
-def _node_view(state: dict, traffic: dict | None, states: dict | None = None) -> dict:
+def _node_view(state: dict, traffic: dict | None, states: dict | None = None) -> list[dict]:
     nodes = state.get("nodes", {})
     links = share_links.share_links(state)
     if states is None:
@@ -564,7 +564,8 @@ def _dash_fingerprint(state: dict) -> str:
     # `geodata.downloaded` 根本不存在 → 恒 False, geo 数据更新后指纹不变, 前端就停在
     # "安静期"不刷新。这里用"每份数据的 sha256 前 12 位 + 更新时间 + 开关"做签名。
     geo = state.get("geodata") or {}
-    geo_files = geo.get("files") if isinstance(geo.get("files"), dict) else {}
+    _geo_files_raw = geo.get("files")
+    geo_files = _geo_files_raw if isinstance(_geo_files_raw, dict) else {}
     geo_sig = ",".join(
         f"{name}:{str((geo_files.get(name) or {}).get('sha256') or '')[:12]}"
         for name in sorted(geo_files)
@@ -949,7 +950,7 @@ def update_settings(payload: SettingsIn, request: Request):
         if congestion_changed:
             mode = payload.hysteria_congestion
             version = services.service_version("hysteria2") if mode != "negotiated" and services.is_prod() else None
-            error = hysteria_config.congestion_error(mode, version)
+            error = hysteria_config.congestion_error(str(mode or ""), version)
             if error:
                 return _err(error)
         if failover_changed and payload.chain_failover not in xray_config.CHAIN_FAILOVER_MODES:
@@ -1363,7 +1364,7 @@ def routing_preview(request: Request, payload: RoutingPreviewIn):
             config_state, template = profiles[side]
             return share_links.simulate_match(target, config_state, template, base=base, rules=compiled[side])
 
-    rows = []
+    rows: list[dict] = []
     for raw in targets:
         target = share_links.normalize_target(raw)
         if not target or "/" in target:
@@ -1845,7 +1846,7 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = ""):
                 return _err("未登录", 401)
             if selected_revision(current) != tested_revision:
                 return _err("检查期间配置已变化，结果已丢弃，请重新检查", 409)
-        body = {"checked_at": int(time.time()), "chain_revision": chain.routing_fingerprint(state),
+        body: dict = {"checked_at": int(time.time()), "chain_revision": chain.routing_fingerprint(state),
                 "nodes": [result], "deep": want_deep, "scope": node}
     else:
         body = services.probe_all(state, deep=want_deep)
@@ -2077,7 +2078,7 @@ def _restore_validate(state: dict) -> str:
         return "备份里的 ports 不合法 (应为对象)"
     for key in _PORT_KEYS:
         try:
-            port = int(ports.get(key))
+            port = int(ports.get(key) or 0)
         except (TypeError, ValueError):
             return f"备份里的端口 {key} 不是整数"
         if not 1 <= port <= 65535:

@@ -582,6 +582,6 @@ def chain_entry_delete(entry_id: str, request: Request):
         state["chain"]["entries"] = [
             e for e in state["chain"]["entries"] if e.get("id") != entry_id
         ]
-        config.audit(state, "chain_delete", label, actor=_client_ip(request))
+        config.audit(state, "chain_delete", str(label or ""), actor=_client_ip(request))
         return _landing_body(state, request)
 

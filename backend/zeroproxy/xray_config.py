@@ -409,7 +409,7 @@ def default_chain_entry(state: dict) -> dict | None:
 
 
 def build_xray_config(state: dict) -> dict:
-    cfg = {
+    cfg: dict = {
         "log": {"loglevel": "warning"},
         "stats": {},
         "api": {"tag": "api", "services": ["StatsService"]},
@@ -503,7 +503,7 @@ def build_xray_config(state: dict) -> dict:
             {
                 "tag": "chain-balancer",
                 "selector": ["chain-out-"],
-                "fallbackTag": f"chain-out-{default_entry['id']}",
+                "fallbackTag": f"chain-out-{(default_entry or {}).get('id')}",
                 "strategy": {"type": failover},
             }
         ]

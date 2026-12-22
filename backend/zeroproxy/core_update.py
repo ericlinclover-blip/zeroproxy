@@ -89,7 +89,7 @@ def status() -> dict:
             release = _release(core)
             item["latest"] = release["version"]
             if current:
-                item["available"] = update.is_newer(item["latest"], current)
+                item["available"] = update.is_newer(str(item["latest"]), current)
             else:
                 item["error"] = "未能识别已安装版本"
         except (OSError, ValueError) as exc:

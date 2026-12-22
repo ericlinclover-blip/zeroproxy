@@ -1,0 +1,67 @@
+name: Checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: python -m pip install -r backend/requirements-dev.txt
+      - run: python -m pytest backend/tests -q -rs
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # 3.9.0: ruff F/I/E 门禁 + mypy 全包 (34 文件) + lockfile 与
+      # SHA256SUMS 一致性 (后者由 test_second_pass 兜底, 这里防 lock 漂移)。
+      - run: pip install 'ruff==0.17.*' 'mypy==2.5.*' uv
+      - run: ruff check backend/zeroproxy backend/tests scripts/bump_version.py
+      - run: mypy backend/zeroproxy/
+      - run: |
+          uv pip compile --no-header --python-version 3.10 --universal \
+            backend/requirements.txt backend/requirements-dev.txt \
+            -o /tmp/requirements.lock
+          diff -u backend/requirements.lock /tmp/requirements.lock
+
+  router:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.x'
+          cache: false
+      - run: go test ./...
+        working-directory: backend/zeroproxy/client/agent
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check browser and LuCI JavaScript syntax
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess
+          files = list(pathlib.Path('backend/static').rglob('*.js'))
+          files += list(pathlib.Path('backend/zeroproxy/client/luci').glob('*.js'))
+          for path in files:
+              source = path.read_text()
+              if path.name == 'status.js' and 'luci' in path.parts:
+                  source = 'function luciModule(view, E) {\n' + source + '\n}'
+              subprocess.run(['node', '--input-type=module', '--check'], input=source,
+                             text=True, check=True)
+          PY

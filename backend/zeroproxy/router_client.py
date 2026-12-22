@@ -2190,7 +2190,7 @@ def runtime_bundle(*, include_ui: bool = False) -> bytes | None:
             tar.addfile(info, io.BytesIO(raw))
         if include_ui:
             for name in UI_FILES:
-                got = ui_file(name)
+                got = ui_file(name)  # type: ignore[assignment]
                 if got is None:
                     return None
                 raw = got[0].encode("utf-8")

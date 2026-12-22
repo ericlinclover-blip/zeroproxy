@@ -1485,7 +1485,7 @@ def test_reality_keys_match_real_xray(home, monkeypatch):
         [binary, "x25519", "-i", private_key], capture_output=True, text=True, timeout=30
     )
     assert proc.returncode == 0, proc.stderr
-    line = next(l for l in proc.stdout.splitlines() if "PublicKey" in l)
+    line = next(ln for ln in proc.stdout.splitlines() if "PublicKey" in ln)
     assert line.split(":", 1)[1].strip() == public_key
 
 

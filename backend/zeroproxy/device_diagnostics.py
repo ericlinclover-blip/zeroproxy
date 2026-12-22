@@ -31,7 +31,7 @@ def start(device: dict, now: float | None = None) -> dict:
         return current
     device['diagnostic'] = {'id': uuid.uuid4().hex, 'state': 'queued', 'requested_at': now,
                             'expires_at': now + TTL, 'checked_at': 0, 'stages': {}}
-    return view(device, now)
+    return view(device, now) or {}
 
 
 def accept(device: dict, payload: dict | None, now: float | None = None) -> bool:

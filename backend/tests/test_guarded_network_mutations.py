@@ -69,7 +69,9 @@ def test_node_mutation_arms_and_rollback_restores_only_changed_bucket(client,con
     assert config.load_state()['pending_change']['keys'] == ['nodes']
     assert 'before' not in result['pending_change']
     assert client.post('/api/chain/exit', json={}).status_code == 409
-    state = config.load_state();state['routing']['template']='global';config.save_state(state)
+    state = config.load_state()
+    state['routing']['template']='global'
+    config.save_state(state)
     rollback(client)
     assert config.load_state()['nodes'] == before['nodes']
     assert config.load_state()['routing']['template'] == 'global'
@@ -96,7 +98,8 @@ def test_async_node_completion_starts_confirmation_only_after_apply(client,confi
     entered,release = threading.Event(),threading.Event()
     def reapply(state,**kwargs):
         assert not config.lock_held_here()
-        entered.set();assert release.wait(3)
+        entered.set()
+        assert release.wait(3)
         return [{'ok':True,'name':'test'}]
     monkeypatch.setattr(apply,'reapply',reapply)
     body=post(client,'/api/nodes/vless-reality/enabled',{'enabled':False})
@@ -104,9 +107,11 @@ def test_async_node_completion_starts_confirmation_only_after_apply(client,confi
         assert entered.wait(2)
         assert body['pending_change']['state'] == 'applying'
         assert not body['pending_change']['deadline']
-    finally: release.set()
+    finally:
+        release.set()
     until=time.time()+3
-    while time.time()<until and config.load_state()['pending_change']['state']=='applying': time.sleep(.02)
+    while time.time()<until and config.load_state()['pending_change']['state']=='applying':
+        time.sleep(.02)
     assert config.load_state()['pending_change']['state']=='awaiting_confirmation'
     confirm(client)
 
@@ -116,13 +121,15 @@ def test_chain_exit_generation_rotation_disable_and_rollback(client,configured):
     post(client,'/api/chain/exit',{'action':'generate'})
     rollback(client)
     assert config.load_state()['chain']==before
-    post(client,'/api/chain/exit',{'action':'generate'});confirm(client)
+    post(client,'/api/chain/exit',{'action':'generate'})
+    confirm(client)
     original=copy.deepcopy(config.load_state()['chain'])
     post(client,'/api/chain/exit',{'action':'rotate'})
     assert config.load_state()['chain']['exit']['uuid'] != original['exit']['uuid']
     rollback(client)
     assert config.load_state()['chain']==original
-    post(client,'/api/chain/exit',{'action':'disable'});rollback(client)
+    post(client,'/api/chain/exit',{'action':'disable'})
+    rollback(client)
     assert config.load_state()['chain']['exit']['enabled']
 
 
@@ -133,12 +140,15 @@ def test_chain_add_update_pair_delete_and_compensating_rollback(client,configure
     identity=body['chain']['entries'][0]['id']
     rollback(client)
     assert config.load_state()['chain']==before
-    body=post(client,'/api/chain/entries',{'code':code()});confirm(client)
+    body=post(client,'/api/chain/entries',{'code':code()})
+    confirm(client)
     identity=body['chain']['entries'][0]['id']
     original=copy.deepcopy(config.load_state()['chain'])
-    post(client,f'/api/chain/entries/{identity}',{'default_out':True});rollback(client)
+    post(client,f'/api/chain/entries/{identity}',{'default_out':True})
+    rollback(client)
     assert config.load_state()['chain']==original
-    post(client,f'/api/chain/entries/{identity}/pair',{'code':code('203.0.113.29')});rollback(client)
+    post(client,f'/api/chain/entries/{identity}/pair',{'code':code('203.0.113.29')})
+    rollback(client)
     assert config.load_state()['chain']==original
     response=client.delete(f'/api/chain/entries/{identity}',headers=GUARD)
     assert response.status_code==200,response.text
@@ -149,7 +159,9 @@ def test_chain_add_update_pair_delete_and_compensating_rollback(client,configure
 def test_chain_probe_concurrency_uses_commit_time_revision_check(client,configured,monkeypatch):
     revision=config.configuration_revision(config.load_state())
     def probe(*a,**kw):
-        state=config.load_state();state['nodes']['vless-reality']=False;config.save_state(state)
+        state=config.load_state()
+        state['nodes']['vless-reality']=False
+        config.save_state(state)
         return {'ok':True,'probe_ok':True,'detail':'local test','ms':1}
     monkeypatch.setattr(chain,'probe_target',probe)
     response=client.post('/api/chain/entries',json={'code':code()},headers={**GUARD,'X-ZP-Revision':revision})
@@ -160,7 +172,8 @@ def test_chain_probe_concurrency_uses_commit_time_revision_check(client,configur
 
 def test_hopping_uses_same_confirmation_and_restores_range(client,configured):
     before=config.load_state()
-    post(client,'/api/hysteria/hopping');rollback(client)
+    post(client,'/api/hysteria/hopping')
+    rollback(client)
     state=config.load_state()
     assert state['hysteria_hopping']==before['hysteria_hopping']
     assert state['hysteria_ports']==before['hysteria_ports']
@@ -172,9 +185,11 @@ def test_wireguard_enable_and_settings_restored_by_common_apply(client,configure
     assert body['pending_change']['state']=='awaiting_confirmation'
     rollback(client)
     assert config.load_state()['wireguard']['enabled']==before['enabled']
-    post(client,'/api/wireguard/settings',{'enabled':True});confirm(client)
+    post(client,'/api/wireguard/settings',{'enabled':True})
+    confirm(client)
     before=copy.deepcopy(config.load_state()['wireguard'])
-    post(client,'/api/wireguard/settings',{'mtu':1320});rollback(client)
+    post(client,'/api/wireguard/settings',{'mtu':1320})
+    rollback(client)
     assert config.load_state()['wireguard']['mtu']==before['mtu']
 
 
@@ -184,9 +199,12 @@ def test_wireguard_peer_changes_restore_authorization_and_identity(client,config
     initial=client.post('/api/wireguard/peers',json={'name':'original'}).json()
     peer_id=initial['peer_id']
     before=copy.deepcopy(config.load_state()['wireguard']['peers'])
-    if action=='add': result=post(client,'/api/wireguard/peers',{'name':'temporary'})
-    elif action=='update': result=post(client,f'/api/wireguard/peers/{peer_id}',{'enabled':False})
-    elif action=='rotate': result=post(client,f'/api/wireguard/peers/{peer_id}/rotate')
+    if action=='add':
+        result=post(client,'/api/wireguard/peers',{'name':'temporary'})
+    elif action=='update':
+        result=post(client,f'/api/wireguard/peers/{peer_id}',{'enabled':False})
+    elif action=='rotate':
+        result=post(client,f'/api/wireguard/peers/{peer_id}/rotate')
     else:
         response=client.delete(f'/api/wireguard/peers/{peer_id}',headers=GUARD)
         assert response.status_code==200,response.text
@@ -215,16 +233,22 @@ def test_rollback_waits_for_wireguard_transaction_before_touching_state(client,c
     before=copy.deepcopy(config.load_state())
     entered,release=threading.Event(),threading.Event()
     def hold():
-        with wireguard.operation(): entered.set();assert release.wait(3)
-    worker=threading.Thread(target=hold);worker.start()
+        with wireguard.operation():
+            entered.set()
+            assert release.wait(3)
+    worker=threading.Thread(target=hold)
+    worker.start()
     try:
         assert entered.wait(2)
-        with pytest.raises(wireguard.OperationBusy): routes.rollback_network_change(force=True)
+        with pytest.raises(wireguard.OperationBusy):
+            routes.rollback_network_change(force=True)
         assert config.load_state()['wireguard']==before['wireguard']
         assert config.load_state()['pending_change']['state']=='awaiting_confirmation'
         response=client.post(f'/api/changes/{before["pending_change"]["id"]}/rollback')
         assert response.status_code==409,response.text
-    finally: release.set();worker.join(2)
+    finally:
+        release.set()
+    worker.join(2)
     rollback(client)
 
 
@@ -232,7 +256,9 @@ def test_pending_wireguard_guard_defers_expiry_bookkeeping(client,configured):
     from zeroproxy import main
     client.post('/api/wireguard/settings',json={'enabled':True})
     peer_id=client.post('/api/wireguard/peers',json={'name':'expired'}).json()['peer_id']
-    state=config.load_state();wireguard.find_peer(state,peer_id)['expires_at']=1;config.save_state(state)
+    state=config.load_state()
+    wireguard.find_peer(state,peer_id)['expires_at']=1
+    config.save_state(state)
     post(client,'/api/wireguard/settings',{'mtu':1320})
     before=copy.deepcopy(config.load_state()['wireguard'])
     main._wireguard_once()
@@ -281,7 +307,9 @@ def test_explicit_force_keeps_failed_probe_as_warning_not_automatic_revert(clien
 
 def test_repeated_rollback_attempts_never_override_external_configuration(client,configured):
     post(client,'/api/nodes/vless-reality/enabled',{'enabled':False})
-    state=config.load_state();state['nodes']['trojan']=False;config.save_state(state)
+    state=config.load_state()
+    state['nodes']['trojan']=False
+    config.save_state(state)
     identity=state['pending_change']['id']
     for _ in range(2):
         response=client.post(f'/api/changes/{identity}/rollback')

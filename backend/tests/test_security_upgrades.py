@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import subprocess
 from pathlib import Path
@@ -25,8 +26,6 @@ DOMAIN = "sec.example.com"
 USERNAME = "admin"
 PASSWORD = "StrongPassword!2026"
 
-
-import contextlib
 
 
 @contextlib.contextmanager

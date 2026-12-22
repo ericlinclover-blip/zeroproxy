@@ -196,7 +196,7 @@ def register(state: dict, info: dict) -> tuple[dict | None, str, str]:
         return None, "", "安装请求标识无效"
     previous = recoverable_pair(state, code)
     if previous and request_id and hmac.compare_digest(previous["request_hash"], _hash(request_id)):
-        device = find(state, previous["used_by"])
+        device = find(state, previous["used_by"]) or {}
         secret = _pair_secret(code, request_id, device["id"])
         if check_secret(device, secret):
             return device, secret, ""

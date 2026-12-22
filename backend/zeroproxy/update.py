@@ -291,6 +291,7 @@ def status(force: bool = False, timeout: int = 8) -> dict:
         _CACHE["body"] = cached
         _CACHE["at"] = now
 
+    cached = cached or {}
     current = current_version()
     latest = str(cached.get("latest") or "")
     script = upgrade_script()

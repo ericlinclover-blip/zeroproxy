@@ -490,7 +490,7 @@ def _spawn(key: str, mode: str, cfg_path: str, fingerprint: str) -> subprocess.P
     # Popen 会自己复制一份 fd, 所以 with 块结束就把句柄关掉 (子进程照写不误)。
     with open(_log_path(key), "a", encoding="utf-8") as log:
         proc = subprocess.Popen(
-            [binary_path, mode, "-c", cfg_path, "--disable-update-check"],
+            [binary_path or "", mode, "-c", cfg_path, "--disable-update-check"],
             stdout=log,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -733,7 +733,7 @@ def start_temp_client(entry: dict, socks_port: int, state: dict | None = None) -
         pass
     with open(os.path.join(base, "probe.log"), "a", encoding="utf-8") as probe_log:
         proc = subprocess.Popen(
-            [binary(), "client", "-c", cfg_path, "--disable-update-check"],
+            [str(binary() or ""), "client", "-c", cfg_path, "--disable-update-check"],
             stdout=probe_log,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,

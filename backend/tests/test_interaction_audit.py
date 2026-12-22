@@ -41,8 +41,10 @@ def test_domain_failure_and_concurrent_apply_finish_without_lock_inversion(clien
         routes._run_apply_job('audit-no-job')
 
     workers = [threading.Thread(target=fn, daemon=True) for fn in (domain, ordinary)]
-    for worker in workers: worker.start()
-    for worker in workers: worker.join(4)
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(4)
     assert not any(worker.is_alive() for worker in workers)
     assert results and '已回滚' in results[0][1]
     assert config.load_state()['domain'] == 'proxy.example.com'

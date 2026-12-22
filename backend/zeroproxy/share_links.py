@@ -32,6 +32,9 @@ from urllib.parse import quote, urlsplit
 
 import yaml
 
+from . import config
+from .config import WS_PATH, XHTTP_PATH
+
 
 class _ClashDumper(yaml.SafeDumper):
     def represent_mapping(self, tag, mapping, flow_style=None):
@@ -42,9 +45,6 @@ class _ClashDumper(yaml.SafeDumper):
             if key.value == "short-id":
                 value.style = "'"
         return node
-
-from . import config
-from .config import WS_PATH, XHTTP_PATH
 
 #: 客户端分流数据库镜像 (mihomo geox-url)。GitHub Release 在受限网络下不可达,
 #: 客户端首次导入订阅若拉不到 geoip.metadb 会直接报配置失败, 因此换成可用镜像。
@@ -783,7 +783,12 @@ def template_of(state: dict, override: str | None = None) -> str:
 
 def _dedup(items: list[str]) -> list[str]:
     seen: set[str] = set()
-    return [x for x in items if not (x in seen or seen.add(x))]
+    out = []
+    for x in items:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
 
 #: 各客户端对 XHTTP 传输的支持情况 — 已用真实二进制验证:
 #: mihomo v1.19.31 接受 network: xhttp + xhttp-opts, sing-box 1.14.2 接受
@@ -970,7 +975,8 @@ def share_links(state: dict) -> dict[str, str]:
     # "Port could not be cast to integer", 最终整份订阅导入失败。
     # 跳跃列表统一走 mport; 客户端不支持跳跃时仍可连接主端口, 兼容性更好。
     hop_ports = _hysteria_hop_span(state)
-    hy_obfs = state.get("hysteria_obfs") if isinstance(state.get("hysteria_obfs"), dict) else {}
+    _raw_obfs = state.get("hysteria_obfs")
+    hy_obfs = _raw_obfs if isinstance(_raw_obfs, dict) else {}
     obfs_pw = str(hy_obfs.get("password") or "").strip() if hy_obfs.get("enabled") else ""
     obfs_q = f"&obfs=salamander&obfs-password={_q(obfs_pw)}" if obfs_pw else ""
     links["hysteria2"] = (
@@ -1153,7 +1159,8 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:
             proxy["hop-interval"] = 30
         else:
             proxy["port"] = int(hop)
-        hy_obfs = state.get("hysteria_obfs") if isinstance(state.get("hysteria_obfs"), dict) else {}
+        _raw_obfs = state.get("hysteria_obfs")
+        hy_obfs = _raw_obfs if isinstance(_raw_obfs, dict) else {}
         if hy_obfs.get("enabled") and str(hy_obfs.get("password") or "").strip():
             proxy["obfs"] = "salamander"
             proxy["obfs-password"] = str(hy_obfs["password"]).strip()
@@ -1388,7 +1395,7 @@ def clash_profile(
     # 用"空结构"而不是自定义标记, 是为了让骨架本身就一份合法的 mihomo 配置:
     # 出问题时能直接拿它去跑, 不用先做文本替换。
     if skeleton:
-        groups = [
+        groups: list[dict] = [
             {
                 "name": G_AUTO, "type": "url-test", "url": HEALTH_URL,
                 "interval": 60, "lazy": False, "tolerance": 50, "use": [],
@@ -1496,7 +1503,7 @@ def clash_profile(
             "tun": router_tun(tproxy, mtu),
             "geox-url": geox,
             # 多服务器模式: 节点由路由器挂成 proxy-providers, 这里留一个空 map 当锚点
-            **({"proxy-providers": {}} if skeleton else {"proxies": proxies}),
+            **({"proxy-providers": {}} if skeleton else {"proxies": proxies}),  # type: ignore[dict-item]
             "proxy-groups": groups,
             "rules": rules,
         }
@@ -1705,7 +1712,8 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:
         else:
             out["server_ports"] = [f"{p}:{p}" for p in ports_list]
             out["hop_interval"] = "30s"
-        hy_obfs = state.get("hysteria_obfs") if isinstance(state.get("hysteria_obfs"), dict) else {}
+        _raw_obfs = state.get("hysteria_obfs")
+        hy_obfs = _raw_obfs if isinstance(_raw_obfs, dict) else {}
         if hy_obfs.get("enabled") and str(hy_obfs.get("password") or "").strip():
             out["obfs"] = {"type": "salamander", "password": str(hy_obfs["password"]).strip()}
         return out

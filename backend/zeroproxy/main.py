@@ -201,7 +201,7 @@ def _change_guard_loop(stop: threading.Event, home: str) -> None:
             return
         try:
             if change_guard.due(config.load_state()):
-                routes.rollback_network_change()
+                routes.rollback_network_change()  # type: ignore[attr-defined]
         except Exception:
             # A transient disk/service error must not disable the watchdog.
             continue

@@ -22,19 +22,20 @@ version = { attr = "zeroproxy.__version__" }
 where = ["backend"]
 
 [tool.ruff]
-# 3.6.0 只锁 F（pyflakes）+ I（import 排序）：存量 399 条里其余规则
-# （PLW1510 / SIM115 / E702 分号风格等）先记录、不一次算进来，
-# 否则 --fix 会把 30k 行 diff 淹没在风格噪声里。
+# 3.9.0: F/I + E（pycodestyle，忽略 E501 长行：大量中文注释/字符串）。
+# 其余规则（PLW1510 / SIM115 等）仍记录、不一次算进来。
 target-version = "py310"
 line-length = 120
 src = ["backend"]
 
 [tool.ruff.lint]
-select = ["F", "I"]
+select = ["F", "I", "E"]
+ignore = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["zeroproxy"]
 
+# mypy: 全包门禁（显式 __all__ 后 star import 可解析）。
 # routes 包用 `from .common import *` 共享 helper, F405 必然误报;
 # 各子模块真正用到的名字由 pytest 兜底。
 [tool.ruff.lint.per-file-ignores]
@@ -43,8 +44,7 @@ known-first-party = ["zeroproxy"]
 "backend/zeroproxy/routes/common.py" = ["F401"]
 
 [tool.mypy]
-# 只对已干净的 14 个文件设门禁：CI 用显式文件列表调用 mypy，
-# 不能用 files= —— 它会跟随 import 把 29 个文件全带进来。
+# 全包门禁：CI 直接 `mypy backend/zeroproxy/`。
 # routes.py / xray_config.py / share_links.py 等 74 条存量债单独清。
 python_version = "3.10"
 ignore_missing_imports = true

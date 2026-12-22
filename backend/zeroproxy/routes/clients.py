@@ -200,7 +200,7 @@ def device_proxy(device_id: str, payload: DeviceProxyIn, request: Request):
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-        device = devices.find(state, device_id)
+        device = devices.find(state, device_id) or {}
         if device is None:
             return _err("设备不存在 (可能已被移除)", 404)
         device["desired"] = bool(payload.on)
@@ -217,7 +217,7 @@ def device_update(device_id: str, payload: DevicePatchIn, request: Request):
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-        device = devices.find(state, device_id)
+        device = devices.find(state, device_id) or {}
         if device is None:
             return _err("设备不存在 (可能已被移除)", 404)
         notes: list[str] = []
@@ -248,7 +248,7 @@ def device_enable_credentials(device_id: str, request: Request):
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-        device = devices.find(state, device_id)
+        device = devices.find(state, device_id) or {}
         if device is None:
             return _err("设备不存在", 404)
         if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") == device_credentials.revision(state):
@@ -325,7 +325,7 @@ def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "
         state = load_state()
         if not state["configured"]:
             return _err("面板尚未初始化", 409)
-        device = devices.find(state, id)
+        device = devices.find(state, id) or {}
         if not devices.check_secret(device, _device_secret(request, k)):
             return _err("设备凭据无效", 403)
         if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") != device_credentials.revision(state):
@@ -577,7 +577,7 @@ def client_bench(mb: int, request: Request, id: str = "", k: str = ""):
         state = load_state()
         if not state["configured"]:
             return _err("面板尚未初始化", 409)
-        device = devices.find(state, id)
+        device = devices.find(state, id) or {}
         if not devices.check_secret(device, _device_secret(request, k)):
             return _err("设备凭据无效", 403)
     # 注意不是 `mb or 4`: 那个写法会把 0 当成"没给"(Python 里 0 是假值), 于是
@@ -841,7 +841,7 @@ async def client_subscription(
 def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expected_rev: str):
     if not state["configured"]:
         return _err("面板尚未初始化", 409)
-    device = devices.find(state, device_id)
+    device = devices.find(state, device_id) or {}
     if not devices.check_secret(device, secret):
         return _err("设备凭据无效", 403)
     if expected_rev and expected_rev != devices.config_rev(state):
@@ -916,7 +916,7 @@ def diagnose_device(device_id: str, request: Request):
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-        device = devices.find(state, device_id)
+        device = devices.find(state, device_id) or {}
         if device is None:
             return _err("设备不存在", 404)
         try:
@@ -940,7 +940,7 @@ def client_install_report(payload: DeviceInstallIn, request: Request):
     from .. import device_installation
     with config.locked():
         state = load_state()
-        device = devices.find(state, payload.device)
+        device = devices.find(state, payload.device) or {}
         if not devices.check_secret(device, _device_secret(request, payload.k)):
             return _err("设备凭据无效", 403)
         try:
@@ -958,7 +958,7 @@ def client_report(payload: DeviceReportIn, request: Request):
         state = load_state()
         if not state["configured"]:
             return _err("面板尚未初始化", 409)
-        device = devices.find(state, payload.device)
+        device = devices.find(state, payload.device) or {}
         if not devices.check_secret(device, _device_secret(request, payload.k)):
             return _err("设备凭据无效", 403)
         assert device is not None  # check_secret 已保证
@@ -973,7 +973,7 @@ def client_report(payload: DeviceReportIn, request: Request):
                 actor="device",
             )
             changed = True
-        info = {
+        info: dict = {
             "ip": _client_ip(request),
             "version": payload.version,
             "arch": payload.arch,

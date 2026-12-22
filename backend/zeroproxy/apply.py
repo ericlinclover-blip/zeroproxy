@@ -698,7 +698,7 @@ def _snapshot_generated_files() -> dict[str, tuple[str, int] | None]:
     names = {p[key] for key in ("xray_config", "hysteria_config", "nginx_home", "nginx_etc")}
     names.update(value for key, value in p.items() if key.startswith("wireguard_") and key != "wireguard_dir")
     names.update(os.path.join(p["hysteria_dir"], name) for name in ("auth.py", "auth.json"))
-    snapshot = {}
+    snapshot: dict[str, tuple[str, int] | None] = {}
     for name in names:
         try:
             with open(name, encoding="utf-8") as fh:
