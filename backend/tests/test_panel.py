@@ -1497,7 +1497,7 @@ def test_reality_keys_match_real_xray(home, monkeypatch):
     private_key, public_key, _ = crypto.new_reality_keys()
     proc = subprocess.run(
         [binary, "x25519", "-i", private_key], capture_output=True, text=True, timeout=30,
-    )
+    check=False)
     assert proc.returncode == 0, proc.stderr
     line = next(ln for ln in proc.stdout.splitlines() if "PublicKey" in ln)
     assert line.split(":", 1)[1].strip() == public_key
@@ -2387,7 +2387,7 @@ def test_installed_z_command_actually_runs(home, tmp_path, monkeypatch):
     for name in ("z", "zeroproxy"):
         text = (bin_dir / name).read_text(encoding="utf-8")
         assert cli.WRAPPER_MARK in text and str(home) in text
-    done = subprocess.run([str(bin_dir / "z"), "status"], capture_output=True, text=True)
+    done = subprocess.run([str(bin_dir / "z"), "status"], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
     assert "ARGS:-m zeroproxy.cli status" in done.stdout      # 参数原样透传
     assert f"ZPHOME:{home}" in done.stdout                    # ZP_HOME 已注入
@@ -4252,7 +4252,7 @@ def _bash_syntax_ok(path: str) -> bool:
 
     if not shutil.which("bash"):
         return True
-    return subprocess.run(["bash", "-n", path], capture_output=True).returncode == 0
+    return subprocess.run(["bash", "-n", path], capture_output=True, check=False).returncode == 0
 
 
 def test_upgrade_script_shipped_and_valid():
@@ -4473,7 +4473,7 @@ def test_install_sh_hands_a_dropping_ssh_session_off_to_a_detached_run(tmp_path)
         }
         return subprocess.run(
             ["bash", str(harness)], env=env, capture_output=True, text=True, timeout=60,
-        )
+        check=False)
 
     # (a) SSH 会话里: 交给独立会话, 子进程的输出落在日志里, 本进程到此为止
     done = run(SSH_CONNECTION="1.2.3.4 5000 5.6.7.8 22")

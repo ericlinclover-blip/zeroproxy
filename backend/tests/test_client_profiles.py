@@ -95,5 +95,5 @@ def test_profiles_with_real_singbox(client,configured,tmp_path,template,kind):
     text=share_links.singbox_android_profile(state,template) if kind=='android' else share_links.singbox_profile(state,template)
     candidate=tmp_path/f'{template}-{kind}.json'
     candidate.write_text(text)
-    result=subprocess.run([binary,'check','-c',str(candidate)],text=True,capture_output=True,timeout=20)
+    result=subprocess.run([binary,'check','-c',str(candidate)],text=True,capture_output=True,timeout=20, check=False)
     assert result.returncode==0,(result.stdout+result.stderr)[-1600:]

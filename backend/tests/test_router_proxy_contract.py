@@ -75,7 +75,7 @@ async function reply(body, code, status = 200) {
     result = subprocess.run(
         ['node', '-e', script, str(root / 'backend/zeroproxy/client/luci/app.js')],
         capture_output=True, text=True, timeout=15,
-    )
+    check=False)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -99,7 +99,7 @@ def test_router_cli_encodes_node_names_without_switching_another_group(tmp_path)
     for action, name in [('select-node', '🚀 节点选择'), ('test-delay', 'ZeroProxy Hysteria 2'),
                          ('test-delay', '节点/+?#%\\名字\n')]:
         args = [name, 'ZeroProxy Trojan'] if action == 'select-node' else [name]
-        result = subprocess.run(['sh', str(script), action, *args], env=env, capture_output=True, text=True)
+        result = subprocess.run(['sh', str(script), action, *args], env=env, capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
         url = calls.read_text().splitlines()[-1].split()[-1]
         from urllib.parse import unquote
@@ -107,6 +107,6 @@ def test_router_cli_encodes_node_names_without_switching_another_group(tmp_path)
         assert unquote(path) == name, (name, path)
     calls.write_text('')
     result = subprocess.run(['sh', str(script), 'select-node', '🚀 节点选择', 'ZeroProxy Trojan'],
-                            env={**env, 'HTTP_CODE': '404'}, capture_output=True, text=True)
+                            env={**env, 'HTTP_CODE': '404'}, capture_output=True, text=True, check=False)
     assert result.returncode != 0
     assert len(calls.read_text().splitlines()) == 1, 'failed selection must not change GLOBAL instead'

@@ -79,7 +79,7 @@ def test_tproxy_installs_routes_before_capture_and_rolls_back(tmp_path, fail, ip
                             env={**os.environ, 'PATH': str(bindir) + ':' + os.environ['PATH'],
                                  'ZP_DIR': str(home), 'TRACE': str(log), 'FAIL': fail,
                                  'CAPTURE': str(tmp_path / 'loaded.nft')},
-                            capture_output=True, text=True, timeout=5)
+                            capture_output=True, text=True, timeout=5, check=False)
     assert result.returncode == (1 if fail else 0), result.stderr
     commands = log.read_text()
     if not fail:
@@ -123,7 +123,7 @@ def test_redirect_blocks_public_udp_without_blocking_lan(tmp_path, fail):
     result = subprocess.run(['/bin/sh', '-c', source + '\nzp_redirect_apply'],
                             env={**os.environ, 'PATH': str(bindir) + ':' + os.environ['PATH'],
                                  'TRACE': str(log), 'FAIL': fail, 'ZP_DIR': str(tmp_path)},
-                            capture_output=True, text=True, timeout=5)
+                            capture_output=True, text=True, timeout=5, check=False)
     assert result.returncode == (1 if fail == 'guard' else 0), result.stderr
     commands = log.read_text().splitlines()
     if fail == 'guard':

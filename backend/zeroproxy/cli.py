@@ -95,7 +95,7 @@ def _service_state() -> str:
         proc = subprocess.run(
             ["systemctl", "is-active", "zeroproxy"],
             capture_output=True, text=True, timeout=5,
-        )
+        check=False)
     except (OSError, subprocess.SubprocessError):
         return "无法判断"
     return {"active": "运行中", "inactive": "已停止", "failed": "启动失败"}.get(

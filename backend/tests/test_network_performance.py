@@ -246,7 +246,7 @@ def test_state_v8_to_v9_migration_and_kernel_tuning_scripts():
         assert "bbr3" in text
         assert "HyNetworks/hysteria" in text
         assert "apernet/hysteria" not in text
-        proc = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+        proc = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stderr
 
 

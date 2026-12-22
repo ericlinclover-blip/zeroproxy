@@ -16,7 +16,7 @@ def functions(*names):
 
 
 def shell(text, timeout=10):
-    result = subprocess.run(['sh', '-c', text], text=True, capture_output=True, timeout=timeout)
+    result = subprocess.run(['sh', '-c', text], text=True, capture_output=True, timeout=timeout, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
 
@@ -160,7 +160,7 @@ sleep() {
     source=source.replace('\nwhile true; do',hook+'\nwhile true; do',1)
     script=tmp_path/'agent'
     script.write_text(source)
-    proc=subprocess.run(['sh',str(script)],capture_output=True,text=True,timeout=15)
+    proc=subprocess.run(['sh',str(script)],capture_output=True,text=True,timeout=15, check=False)
     assert proc.returncode==0,proc.stdout+proc.stderr
     reports=[json.loads(row) for row in (tmp_path/'reports').read_text().splitlines()]
     return home,reports

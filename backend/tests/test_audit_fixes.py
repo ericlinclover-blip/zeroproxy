@@ -231,7 +231,7 @@ def test_wireguard_lock_covers_separate_apply_process(home):
     )
     with wireguard.operation():
         result = subprocess.run([sys.executable, '-c', script], env=os.environ.copy(),
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=5, check=False)
     assert result.returncode != 0
     assert 'OperationBusy' in result.stderr
     # 失败的获取不能泄漏锁，同线程也支持嵌套。

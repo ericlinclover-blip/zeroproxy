@@ -428,7 +428,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
             timeout=timeout,
             env=runner_env,
             start_new_session=False,
-        )
+        check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         _write_status(
             {

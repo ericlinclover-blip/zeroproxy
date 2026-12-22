@@ -165,7 +165,7 @@ def test_real_cli_structured_probe_uses_fixed_bounded_targets(tmp_path, mode, ht
         path.write_text('#!/bin/sh\n'+body)
         path.chmod(0o700)
     script = f'ZP_DIR="{data}"; ZP_MIXED=7890\nzp_live_mode() {{ echo {mode}; }}\nrunning() {{ echo yes; }}\ndatapath_packets() {{ echo "12 3"; }}\nentry_endpoints() {{ echo "example.com:443"; }}\ntcp_once() {{ echo ok; }}\n'+function+'\ndoctor_json\n'
-    result = subprocess.run(['sh','-c',script], env={**os.environ,'PATH':str(bin_dir)+':/usr/bin:/bin'}, capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['sh','-c',script], env={**os.environ,'PATH':str(bin_dir)+':/usr/bin:/bin'}, capture_output=True, text=True, timeout=5, check=False)
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report['target'] == expected and report['takeover'] == 'observed'
@@ -235,7 +235,7 @@ for REQUEST in aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 BODY='{"device":"test"'
 '''
     script='export ZP_DIR="'+str(tmp_path)+'"\n'+functions+'\n'+helper+segment+'\ndone\n'
-    result=subprocess.run(['sh','-c',script],env={**os.environ,'PATH':str(bin_dir)+':/usr/bin:/bin'},text=True,capture_output=True,timeout=5)
+    result=subprocess.run(['sh','-c',script],env={**os.environ,'PATH':str(bin_dir)+':/usr/bin:/bin'},text=True,capture_output=True,timeout=5, check=False)
     assert result.returncode == 0, result.stderr
     assert (tmp_path/'invocations').read_text().splitlines() == ['run','run']
     bodies=[json.loads(line) for line in (tmp_path/'bodies').read_text().splitlines()]
@@ -274,7 +274,7 @@ def test_tcp_diagnostic_formats_ipv6_without_changing_tcp_scope(tmp_path):
     command=tmp_path/'curl'
     command.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PROBE_ARGS"\nprintf "0.03"\n')
     command.chmod(0o700)
-    result=subprocess.run(['sh','-c',function+'\ntcp_once 2001:db8::1 443\n'],env={**os.environ,'PATH':str(tmp_path)+':/usr/bin:/bin','PROBE_ARGS':str(tmp_path/'args')},text=True,capture_output=True,timeout=5)
+    result=subprocess.run(['sh','-c',function+'\ntcp_once 2001:db8::1 443\n'],env={**os.environ,'PATH':str(tmp_path)+':/usr/bin:/bin','PROBE_ARGS':str(tmp_path/'args')},text=True,capture_output=True,timeout=5, check=False)
     assert result.stdout == 'ok'
     args=(tmp_path/'args').read_text().splitlines()
     assert 'https://[2001:db8::1]:443/' in args

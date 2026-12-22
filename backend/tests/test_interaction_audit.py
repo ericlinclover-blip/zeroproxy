@@ -210,7 +210,7 @@ def test_independent_credentials_render_and_revoke_without_panel_process(client,
     assert auth_config['type'] == 'command'
     auth_script = auth_config['command']
     def authenticate(secret):
-        return subprocess.run([auth_script, '127.0.0.1:1234', secret, '1'], capture_output=True, text=True)
+        return subprocess.run([auth_script, '127.0.0.1:1234', secret, '1'], capture_output=True, text=True, check=False)
     assert authenticate(master).stdout.strip() == 'main'
     assert authenticate(credentials['hysteria_password']).stdout.strip() == device['id']
     invalid = authenticate('$(touch /tmp/never-execute-this)')

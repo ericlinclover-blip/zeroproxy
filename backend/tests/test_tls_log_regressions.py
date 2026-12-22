@@ -19,7 +19,7 @@ def function(path, name):
 
 def run(script, env=None):
     return subprocess.run(['sh', '-c', script], text=True, capture_output=True,
-                          timeout=10, env={**os.environ, **(env or {})})
+                          timeout=10, env={**os.environ, **(env or {})}, check=False)
 
 
 @pytest.mark.parametrize('script,name', [

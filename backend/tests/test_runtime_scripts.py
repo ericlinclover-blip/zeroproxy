@@ -110,7 +110,7 @@ curl() {{
 }}
 zp_perf_prepare
 """
-    result = subprocess.run(["sh", "-c", client], capture_output=True, text=True, timeout=10)
+    result = subprocess.run(["sh", "-c", client], capture_output=True, text=True, timeout=10, check=False)
     installed = (root / "perf" / "dae").exists()
     assert expected in result.stdout, result.stdout + result.stderr
     assert (result.returncode == 0) == installed == (payload in {"delayed", "interrupted"})
@@ -159,7 +159,7 @@ printf 'rc=%s\\n' "$?"
         text=True,
         env={**os.environ, "PATH": str(bindir)},
         timeout=20,
-    )
+    check=False)
     assert "rc=1" in proc.stdout, proc.stdout + proc.stderr
     assert old_config.read_text(encoding="utf-8") == "proxy-groups:\n  - name: old\n"
 
@@ -191,7 +191,7 @@ def test_luci_cgi_rejects_get_for_state_changing_actions(tmp_path):
             "HTTP_COOKIE": "",
         },
         timeout=10,
-    )
+    check=False)
     assert "Status: 405" in proc.stdout
     assert not called.exists()
 
@@ -238,7 +238,7 @@ def _run_cgi(tmp_path, *, query: str, method: str, cookies: str, ubus_body: str 
         text=True,
         env=env,
         timeout=15,
-    )
+    check=False)
     invoked = called.read_text(encoding="utf-8") if called.exists() else ""
     return proc.stdout, invoked
 
@@ -380,7 +380,7 @@ printf 'rc=%s\\n' "$?"
         text=True,
         env={**os.environ, "PATH": str(bindir)},
         timeout=20,
-    )
+    check=False)
     assert "rc=0" in proc.stdout, proc.stdout + proc.stderr
     called = log.read_text(encoding="utf-8")
     assert "Authorization: Bearer sec" in called, called
@@ -473,7 +473,7 @@ printf 'rc=%s\\n' "${{rrc:-0}}"
             text=True,
             env={**os.environ, "PATH": str(bindir)},
             timeout=20,
-        )
+        check=False)
         called = log.read_text(encoding="utf-8")
         assert ("-fsSk" in called) is want_second, (rc, called)
         if rc != 60:
@@ -513,7 +513,7 @@ http_post_out https://panel.example/c/report 15 '{{"k":"sec"}}' sec
         text=True,
         env={**os.environ, "PATH": str(bindir)},
         timeout=20,
-    )
+    check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     called = log.read_text(encoding="utf-8")
     assert "Authorization: Bearer sec" in called, called
@@ -572,7 +572,7 @@ printf 'tls=%s\\n' "$TLS_OPTS"
             text=True,
             env={**os.environ, "PATH": str(bindir)},
             timeout=20,
-        )
+        check=False)
         assert f"tls={want}" in proc.stdout, (name, proc.stdout, proc.stderr)
 
 
@@ -608,7 +608,7 @@ printf 'rc=%s\\n' "${{rc:-0}}"
         text=True,
         env={**os.environ, "PATH": str(bindir)},
         timeout=20,
-    )
+    check=False)
     assert "rc=1" in proc.stdout, (proc.stdout, proc.stderr)
     hdr.write_text("X-ZP-Sha256: " + digest + "\r\n", encoding="utf-8")
     proc = subprocess.run(
@@ -617,7 +617,7 @@ printf 'rc=%s\\n' "${{rc:-0}}"
         text=True,
         env={**os.environ, "PATH": str(bindir)},
         timeout=20,
-    )
+    check=False)
     assert "rc=0" in proc.stdout, (proc.stdout, proc.stderr)
 
 
@@ -712,7 +712,7 @@ OVERRIDE=off
 {funcs}
 report_fields_json
 """
-    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10)
+    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10, check=False)
     assert proc.returncode == 0, proc.stderr
     report = json.loads(proc.stdout)
     assert report["ipv6"] == "0"
@@ -745,7 +745,7 @@ OVERRIDE=
 {funcs}
 report_fields_json
 """
-    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10)
+    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10, check=False)
     assert proc.returncode == 0, proc.stderr
     report = json.loads(proc.stdout)
     assert report["why"] == "tun: no tun · tproxy: no nft · redirect: no ipt"
@@ -771,7 +771,7 @@ flush_dns() {{ :; }}
 switch_core on
 printf 'rc=%s\\n' "$?"
 """
-    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10)
+    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10, check=False)
     assert "rc=1" in proc.stdout, proc.stdout + proc.stderr
     assert not (tmp_path / "core.up").exists()
 
@@ -791,7 +791,7 @@ http_probe_once() {{ calls=$((calls + 1)); return 0; }}
 wait_core_api
 printf 'rc=%s calls=%s\\n' "$?" "$calls"
 """
-    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10)
+    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10, check=False)
     assert "rc=0 calls=1" in proc.stdout, proc.stdout + proc.stderr
 
 
@@ -807,7 +807,7 @@ printf 'ok=%s\\n' "$?"
 run_with_timeout 30 /bin/sh -c 'exit 7'
 printf 'bad=%s\\n' "$?"
 """
-    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10)
+    proc = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=10, check=False)
     assert "ok=0" in proc.stdout, proc.stdout + proc.stderr
     assert "bad=7" in proc.stdout, proc.stdout + proc.stderr
 
@@ -836,7 +836,7 @@ def test_router_cgi_reports_actual_wan_directions_and_unknowns(tmp_path):
     script = tmp_path / "cgi"
     script.write_text(source)
     def read_status():
-        result = subprocess.run(["/bin/sh", str(script)], env={**os.environ,"QUERY_STRING":"a=status&k=counter-test","REQUEST_METHOD":"GET"},capture_output=True,text=True,timeout=10)
+        result = subprocess.run(["/bin/sh", str(script)], env={**os.environ,"QUERY_STRING":"a=status&k=counter-test","REQUEST_METHOD":"GET"},capture_output=True,text=True,timeout=10, check=False)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout.split("\n\n",1)[1])
     result = read_status()
@@ -871,7 +871,7 @@ def test_luci_upgrade_refreshes_offline_wrapper_without_losing_previous_file(tmp
         ["/bin/sh", "-c", _function(source, "ui_file_ok") + "\n" + builtin + "\n" + cache + "\nluci_builtin_cache"],
         env={**os.environ, "PATH": str(bindir), "ZP_DIR": str(tmp_path)},
         capture_output=True, text=True, timeout=10,
-    )
+    check=False)
     assert result.returncode == 0, result.stderr
     expected = old if fail_move else _read(os.path.join(os.path.dirname(CGI), "status.js"))
     assert (cached / "status.js").read_text(encoding="utf-8") == expected
@@ -931,7 +931,7 @@ def test_agent_outage_backoff_counts_failed_rounds(tmp_path):
 exchange_panels() { :; }
 sleep() { printf 'DELAY=%s\\n' "$1"; [ "$ROUND" -lt 4 ] || exit 0; }
 '''
-    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10)
+    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
     assert re.findall(r'DELAY=(\d+)', result.stdout) == ['5', '10', '20', '30']
     assert result.stdout.count('第 1 次') == 1
@@ -947,7 +947,7 @@ exchange_panels() {
 }
 sleep() { exit 0; }
 '''
-    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10)
+    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
     assert 'SWITCH=on' not in result.stdout
 
@@ -964,7 +964,7 @@ exchange_panels() {
 }
 sleep() { [ "$ROUND" -lt 2 ] || exit 0; }
 '''
-    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10)
+    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.count('SWITCH=on') == 1
     assert (tmp_path / 'revisions' / 'two.control').read_text().strip() == 'true'
@@ -980,7 +980,7 @@ exchange_panels() {
 }
 sleep() { printf 'DELAY=%s\\n' "$1"; [ "$ROUND" -lt 5 ] || exit 0; }
 '''
-    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10)
+    result = subprocess.run(['sh', '-c', prelude + adapters + loop], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
     assert re.findall(r'DELAY=(\d+)', result.stdout) == ['5', '10', '5', '5', '10']
 
@@ -1009,7 +1009,7 @@ def test_server_deployment_preflight_plan(tmp_path, state, sockets, expected, in
         env={**os.environ, "ZP_HOME": str(tmp_path), "PANEL_PORT": "8899",
              "BIND_PORT": "9900", "SOCKETS": sockets},
         capture_output=True, text=True, timeout=10,
-    )
+    check=False)
     assert result.returncode == expected, result.stdout + result.stderr
     assert inherited in result.stdout
     assert "云安全组: 未检查" in result.stdout

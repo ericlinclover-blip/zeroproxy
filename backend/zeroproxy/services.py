@@ -248,10 +248,11 @@ def server_info() -> dict:
     info["panel_home"] = paths()["home"]
     if sys.platform.startswith("linux") and os.path.exists("/etc/os-release"):
         try:
-            for line in open("/etc/os-release", encoding="utf-8"):
-                if line.startswith("PRETTY_NAME="):
-                    info["os"] = line.split("=", 1)[1].strip().strip('"')
-                    break
+            with open("/etc/os-release", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("PRETTY_NAME="):
+                        info["os"] = line.split("=", 1)[1].strip().strip('"')
+                        break
         except OSError:
             pass
     if sys.platform.startswith("linux"):

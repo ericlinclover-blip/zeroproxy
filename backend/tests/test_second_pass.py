@@ -52,7 +52,7 @@ def test_wireguard_scripts_are_shell_valid(home, tmp_path):
     ):
         path = tmp_path / name
         path.write_text(text, encoding="utf-8")
-        result = subprocess.run(["sh", "-n", str(path)], capture_output=True, text=True)
+        result = subprocess.run(["sh", "-n", str(path)], capture_output=True, text=True, check=False)
         assert result.returncode == 0, f"{name} 语法错误: {result.stderr}"
 
 

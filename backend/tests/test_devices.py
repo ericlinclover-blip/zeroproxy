@@ -87,7 +87,7 @@ def _register(client, code: str) -> dict:
 
 def _run_as_shell(body: str) -> tuple[int, str]:
     """把面板下发的东西当脚本跑一遍 (用户的终端就是这么干的)。"""
-    proc = subprocess.run(["sh", "-s"], input=body, capture_output=True, text=True)
+    proc = subprocess.run(["sh", "-s"], input=body, capture_output=True, text=True, check=False)
     return proc.returncode, proc.stdout + proc.stderr
 
 
@@ -1244,7 +1244,7 @@ def test_core_panel_direct_gives_up_quickly_when_nothing_arrives(tmp_path):
         'rc=0\n' + found.group(0) + '\ncore_from_panel || rc=$?\necho "RC=$rc"\n'
     )
     proc = subprocess.run(["sh", "-c", stub], capture_output=True, text=True,
-                          env={**os.environ, "ZP_DIR": str(tmp_path)})
+                          env={**os.environ, "ZP_DIR": str(tmp_path)}, check=False)
     out = proc.stdout + proc.stderr
     assert "RC=1" in out, out
     assert "换直连镜像" in out, out
@@ -1401,7 +1401,7 @@ def test_generated_tunfw_helper_is_idempotent_and_symmetric(tmp_path):
 
     def run(expr: str) -> str:
         out = subprocess.run(["sh", "-c", f'. "{home}/tunfw.sh"; {expr}'],
-                             capture_output=True, text=True, env=env)
+                             capture_output=True, text=True, env=env, check=False)
         return out.stdout.strip()
 
     def rules() -> int:
@@ -1518,7 +1518,7 @@ def test_geo_fetch_falls_back_to_mirrors_and_enforces_the_size_gate(tmp_path):
                 f'geo_fetch_one "{name}"\n'
             )
             return subprocess.run(["sh", "-c", script],
-                                  capture_output=True, text=True).returncode == 0
+                                  capture_output=True, text=True, check=False).returncode == 0
 
         assert run("big.dat", 100_000) is True, "面板 404 之后落到镜像, 应当装上"
         assert (home / "big.dat").stat().st_size == 200_000
@@ -2142,7 +2142,7 @@ def test_revert_compares_against_the_install_baseline(tmp_path):
 
     def run() -> str:
         script = f'ZP_DIR="{root}"\n' + body.group(0) + "\nrevert_report\n"
-        out = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+        out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
         assert out.returncode == 0, out.stderr
         return out.stdout
 
@@ -2254,7 +2254,7 @@ def test_router_ui_cgi_serves_the_page_from_wherever_it_was_installed(tmp_path):
         "SCRIPT_FILENAME": str(root / "cgi-bin" / "zeroproxy"),
     }
     out = subprocess.run(["sh", str(root / "cgi-bin" / "zeroproxy")],
-                         capture_output=True, text=True, env=env)
+                         capture_output=True, text=True, env=env, check=False)
     assert out.returncode == 0, out.stderr
     assert "<title>ZeroProxy" in out.stdout, "cgi 要从 SCRIPT_FILENAME 推出页面目录"
     assert out.stdout.startswith("Content-Type: text/html"), "页面要带自己的响应头"
@@ -2320,10 +2320,10 @@ def test_ui_probe_checks_content_not_just_the_status_code(tmp_path):
     page_srv, page_url = serve(page_src)
     try:
         bad = subprocess.run(["sh", "-c", probe, "sh", static_url],
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, check=False)
         assert bad.returncode != 0, "把脚本当静态文件发出来 (200) 不能算通过"
         good = subprocess.run(["sh", "-c", probe, "sh", page_url],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, check=False)
         assert good.returncode == 0, "真的发出页面才算通过"
     finally:
         static_srv.shutdown()
@@ -2381,7 +2381,7 @@ def test_local_httpd_init_script_only_binds_the_lan_address(tmp_path):
             encoding="utf-8",
         )
         out = subprocess.run(["sh", str(harness)], capture_output=True, text=True,
-                             env={"PATH": f"{bindir}:{os.environ.get('PATH', '')}"})
+                             env={"PATH": f"{bindir}:{os.environ.get('PATH', '')}"}, check=False)
         assert out.returncode == 0, out.stderr
         return out.stdout
 
@@ -2413,7 +2413,7 @@ def test_install_script_parses_booleans_on_any_sed():
         "json_get_bool '{\"desired\": true, \"geo\": false}' desired\n"
         "json_get_bool '{\"id\":\"dv1\"}' geo\n"
     )
-    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stderr
     assert out.stdout.split() == ["true", "false", "true"]
 
@@ -2795,7 +2795,7 @@ rung_usable tproxy && echo tproxy-yes || echo tproxy-no
 rung_usable redirect && echo redirect-yes || echo redirect-no
 ladder_below redirect
 """
-    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stderr
     assert out.stdout.split() == ["tproxy", "redirect", "tun-yes", "tproxy-no", "redirect-yes"], out.stdout
 
@@ -2847,7 +2847,7 @@ def test_datapath_wiring_is_complete_and_caps_says_what_it_chose(tmp_path):
         'sed -n "s/^why.ipv6=/ipv6why=/p" "$ZP_DIR/caps"\n'
         'grep -c "^why.tproxy=tproxy 不行$" "$ZP_DIR/caps"\n'
     )
-    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stderr
     lines = out.stdout.split()
     assert lines[0] == "chosen=tun" and lines[1] == "covered=full"
@@ -3217,7 +3217,7 @@ def test_cli_drop_single_and_multi_server(tmp_path):
     prov_file = providers_dir / "hk_main.yaml"
     prov_file.write_text("proxies: []\n")
 
-    res = subprocess.run(["sh", str(cli_file), "drop", "hk_main"], capture_output=True, text=True)
+    res = subprocess.run(["sh", str(cli_file), "drop", "hk_main"], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"drop 失败: {res.stderr}\n{res.stdout}"
     assert "已移除 hk_main" in res.stdout
     assert not srv1.exists(), "单服务器 drop 后 servers/hk_main.json 必须已被移除"
@@ -3232,7 +3232,7 @@ def test_cli_drop_single_and_multi_server(tmp_path):
     srv_b = servers_dir / "srv_b.json"
     srv_b.write_text('{"base":"https://b.example.com","id":"devb","secret":"secb"}\n')
 
-    res_multi = subprocess.run(["sh", str(cli_file), "drop", "srv_a"], capture_output=True, text=True)
+    res_multi = subprocess.run(["sh", str(cli_file), "drop", "srv_a"], capture_output=True, text=True, check=False)
     assert res_multi.returncode == 0, f"多服务器 drop 失败: {res_multi.stderr}\n{res_multi.stdout}"
     assert "已移除 srv_a" in res_multi.stdout
     assert "剩余 1 台服务器" in res_multi.stdout
@@ -3261,7 +3261,7 @@ def test_agent_migrate_servers_never_resurrects_dropped_servers(tmp_path):
     agent_file.chmod(0o755)
 
     # 首次执行 agent.sh migrate
-    res = subprocess.run(["sh", str(agent_file), "migrate"], capture_output=True, text=True)
+    res = subprocess.run(["sh", str(agent_file), "migrate"], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"agent.sh migrate 失败: {res.stderr}\n{res.stdout}"
     # 迁移后 device.json 应变成 device.json.migrated
     assert not dev_json.exists(), "device.json 迁移后不应作为原文件残留"
@@ -3274,7 +3274,7 @@ def test_agent_migrate_servers_never_resurrects_dropped_servers(tmp_path):
         f.unlink()
 
     # 再次调用 agent.sh migrate，验证绝不复活已删除的服务器
-    res2 = subprocess.run(["sh", str(agent_file), "migrate"], capture_output=True, text=True)
+    res2 = subprocess.run(["sh", str(agent_file), "migrate"], capture_output=True, text=True, check=False)
     assert res2.returncode == 0
     assert len(list(servers_dir.glob("*.json"))) == 0, "servers 目录为空时不应从已迁移的文件复活"
 
@@ -3330,7 +3330,7 @@ pair() {{
 }}
 pair
 """
-    res = subprocess.run(["sh", "-c", full_script], capture_output=True, text=True)
+    res = subprocess.run(["sh", "-c", full_script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"pair() 应当成功识别 servers/ 下的凭据: {res.stderr}\n{res.stdout}"
     assert "已接入过 (设备 dvb6af355302855636)" in res.stdout
 
@@ -3340,7 +3340,7 @@ pair
     migrated_file.write_text(
         '{"base":"https://us.i3.pub:8899","id":"dvmigrated123","secret":"sec456","name":"US"}\n',
     )
-    res2 = subprocess.run(["sh", "-c", full_script], capture_output=True, text=True)
+    res2 = subprocess.run(["sh", "-c", full_script], capture_output=True, text=True, check=False)
     assert res2.returncode == 0, f"pair() 应当成功识别 device.json.migrated 下的凭据: {res2.stderr}\n{res2.stdout}"
     assert "已接入过 (设备 dvmigrated123)" in res2.stdout
 

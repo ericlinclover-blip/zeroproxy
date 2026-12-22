@@ -51,7 +51,7 @@ choose_datapath() {{ DATAPATH=tun; }}; write_caps() {{ :; }}; ebpf_detail() {{ :
 {shell_function('install_deps')}
 install_deps
 '''
-    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=5, check=False)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / 'package-calls').exists(), 'working routers still wait for unnecessary repository update/install'
 
@@ -127,7 +127,7 @@ start_progress() {{ :; }}; stop_progress() {{ :; }}
 {shell_function('core_download')}
 core_download http://127.0.0.1:{server.server_port}/core {str(dest)!r} 10 0
 '''
-        result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=15)
+        result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=15, check=False)
         assert result.returncode == 0, 'a dropped stream still aborts the download instead of resuming'
         assert dest.read_bytes() == payload
         expected = ['', f'bytes={split}-'] + ([] if supports_range else [''])
@@ -194,7 +194,7 @@ geo_fetch_one() {{
 install_geo
 [ -z "$DEGRADED" ]
 '''
-    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=5)
+    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=5, check=False)
     assert result.returncode == 0, 'Geo transfers serialized or lost their individual results: ' + result.stderr
 
 
@@ -219,7 +219,7 @@ def test_install_lock_rejects_concurrent_install_and_cleans_up(tmp_path):
         while time.monotonic() < until and not (tmp_path / 'acquired').exists():
             time.sleep(.02)
         assert (tmp_path / 'acquired').exists()
-        other = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3)
+        other = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3, check=False)
         assert other.returncode != 0
         assert '已有安装正在运行' in other.stderr
     finally:
@@ -230,7 +230,7 @@ def test_install_lock_rejects_concurrent_install_and_cleans_up(tmp_path):
 
 def test_install_lock_recovers_a_dead_owner(tmp_path):
     (tmp_path / '.install-lock').symlink_to('99999999:unknown')
-    result = subprocess.run(['sh', '-c', _lock_script(tmp_path)], capture_output=True, text=True, timeout=3)
+    result = subprocess.run(['sh', '-c', _lock_script(tmp_path)], capture_output=True, text=True, timeout=3, check=False)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / '.install-lock').is_symlink()
 
@@ -249,7 +249,7 @@ die() {{ exit 1; }}
 {shell_function('install_core')}
 install_core
 '''
-    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3)
+    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3, check=False)
     assert result.returncode != 0
     assert binary.read_text() == original
 
@@ -290,13 +290,13 @@ printf '{{"device":"test"'
 installation_payload https://panel
 printf '}}'
 '''
-    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3)
+    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3, check=False)
     assert result.returncode == 0, result.stderr
     assert not old.exists()
     assert new.exists()
     assert json.loads(result.stdout)['installation']['id'] == new_id
     new.write_text('corrupt receipt data')
-    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3)
+    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3, check=False)
     assert json.loads(result.stdout) == {'device': 'test'}
 
 
@@ -315,7 +315,7 @@ progress_note() {{ :; }}; warn() {{ :; }}; http_why() {{ printf certificate; }}
 http_probe https://panel.invalid/api/status
 [ "$TLS_OPTS" = insecure ]
 '''
-    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3)
+    result = subprocess.run(['sh', '-c', script], capture_output=True, text=True, timeout=3, check=False)
     assert result.returncode == 0, result.stderr
     assert not (tmp_path / 'sleeps').exists(), 'certificate rejection still wastes the network retry schedule'
     assert (tmp_path / 'calls').read_text().splitlines() == ['call', 'call']
@@ -324,13 +324,13 @@ http_probe https://panel.invalid/api/status
 def test_local_resume_script_survives_failure_and_is_removed_after_success(tmp_path):
     runner = tmp_path / 'runner.sh'
     runner.write_text(_lock_script(tmp_path) + '\nif [ -f "$ZP_DIR/succeed" ]; then INSTALL_STATUS=completed; else exit 17; fi\n')
-    first = subprocess.run(['sh', str(runner)], capture_output=True, text=True, timeout=3)
+    first = subprocess.run(['sh', str(runner)], capture_output=True, text=True, timeout=3, check=False)
     resume = tmp_path / 'install-resume.sh'
     assert first.returncode == 17
     assert resume.exists()
     assert resume.stat().st_mode & 0o777 == 0o600
     assert '继续安装' in first.stderr
     (tmp_path / 'succeed').touch()
-    second = subprocess.run(['sh', str(resume)], capture_output=True, text=True, timeout=3)
+    second = subprocess.run(['sh', str(resume)], capture_output=True, text=True, timeout=3, check=False)
     assert second.returncode == 0, second.stderr
     assert not resume.exists()

@@ -340,7 +340,7 @@ def test_install_sh_release_digest_parser_and_hynetworks_repo():
     assert 'ZP_DIRECT' in text
 
     # Syntax check
-    proc = subprocess.run(["bash", "-n", str(inst_path)], capture_output=True, text=True)
+    proc = subprocess.run(["bash", "-n", str(inst_path)], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
 
     # Functional test of parse_release_asset extracted from install.sh

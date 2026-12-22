@@ -66,7 +66,7 @@ console.log(JSON.stringify({
         capture_output=True,
         text=True,
         timeout=20,
-    )
+    check=False)
     assert proc.returncode == 0, proc.stderr
     assert '"hidden":false' in proc.stdout
     assert '"banner":"banner info"' in proc.stdout
@@ -91,7 +91,7 @@ def test_router_luci_app_drop_handler_syntax_and_behavior():
 
     # 1. 语法检查
     node_bin = shutil.which("node") or next((p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), "node")
-    proc = subprocess.run([node_bin, "-c", app_js_path], capture_output=True, text=True)
+    proc = subprocess.run([node_bin, "-c", app_js_path], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"app.js 语法错误: {proc.stderr}"
 
     # 2. 交互逻辑断言
@@ -133,7 +133,7 @@ def _es_module_ok(path):
         source = f.read()
     proc = subprocess.run(
         [node_bin, "--input-type=module", "--check"], input=source, capture_output=True,
-    )
+    check=False)
     return proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
 
@@ -317,5 +317,5 @@ assert.equal(callbacks.length, 0, 'fresh matching target did not finish');
 assert.equal(pendingToggles.size, 0);
 assert.match(messages[0], /正在确认/);
 ''')
-    result = subprocess.run([shutil.which('node') or 'node', str(script)], capture_output=True, text=True, timeout=10)
+    result = subprocess.run([shutil.which('node') or 'node', str(script)], capture_output=True, text=True, timeout=10, check=False)
     assert result.returncode == 0, result.stdout + result.stderr

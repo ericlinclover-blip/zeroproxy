@@ -64,7 +64,7 @@ def test_real_xray_private_policy_blocks_mapped_ipv4_without_blocking_control(ho
                     pytest.fail('isolated Xray did not listen')
                 before=len(hits)
                 result=subprocess.run(['curl','--silent','--show-error','--noproxy','','--proxy',f'http://127.0.0.1:{port}',
-                                       '--max-time','3',f'http://[::ffff:127.0.0.1]:{target.server_port}/control'],capture_output=True,timeout=5)
+                                       '--max-time','3',f'http://[::ffff:127.0.0.1]:{target.server_port}/control'],capture_output=True,timeout=5, check=False)
                 if block_private:
                     assert b'isolated-real-kernel-control' not in result.stdout
                     assert len(hits)==before, 'mapped IPv4 bypassed private-network policy'
