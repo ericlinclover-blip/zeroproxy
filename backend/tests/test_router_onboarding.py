@@ -1,4 +1,5 @@
 """New-router onboarding: bounded preparation, recoverable pairing, honest progress."""
+import contextlib
 import json
 import re
 import subprocess
@@ -109,10 +110,8 @@ def test_core_transfer_recovers_a_dropped_stream_without_redownloading_prefix(tm
                 if resume and supports_range:
                     self.send_header('Content-Range', f'bytes {start}-{len(payload)-1}/{len(payload)}')
                 self.end_headers()
-                try:
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError):
                     self.wfile.write(payload[start:])
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
         def log_message(self, *args):
             pass
 

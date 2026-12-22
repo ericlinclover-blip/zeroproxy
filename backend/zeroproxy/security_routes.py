@@ -82,7 +82,7 @@ def sessions_view(state: dict, current_token: str | None) -> list[dict]:
             and hmac.compare_digest(
                 token.encode("utf-8", "replace"),
                 current_token.encode("utf-8", "replace"),
-            )
+            ),
         )
         out.append(
             {
@@ -94,7 +94,7 @@ def sessions_view(state: dict, current_token: str | None) -> list[dict]:
                 "last_seen": last_seen,
                 "expires": expires,
                 "current": is_current,
-            }
+            },
         )
     out.sort(key=lambda item: (0 if item["current"] else 1, -item["created"]))
     return out
@@ -106,7 +106,7 @@ def security_view(state: dict, current_token: str | None) -> dict:
         "totp": totp.public_view(state),
         "sessions": sessions_view(state, current_token),
         "password_needs_rehash": crypto.password_needs_rehash(
-            str((state.get("admin") or {}).get("password_hash") or "")
+            str((state.get("admin") or {}).get("password_hash") or ""),
         ),
     }
 
@@ -283,7 +283,7 @@ def revoke_session(sid: str, request: Request):
             and hmac.compare_digest(
                 target_token.encode("utf-8", "replace"),
                 current_token.encode("utf-8", "replace"),
-            )
+            ),
         )
         sessions.pop(target_token, None)
         config.audit(

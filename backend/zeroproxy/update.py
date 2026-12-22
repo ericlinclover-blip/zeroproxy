@@ -96,7 +96,7 @@ def remote_version(timeout: int = 8) -> tuple[bool, str, str]:
         host = url.split("/")[2]
         try:
             request = urllib.request.Request(
-                url, headers={"User-Agent": f"ZeroProxy/{__version__}"}
+                url, headers={"User-Agent": f"ZeroProxy/{__version__}"},
             )
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 text = response.read(8192).decode("utf-8", "replace")
@@ -354,7 +354,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
             "core": bool(core),
             "message": f"升级任务已排队{core_note}",
             "steps": [],
-        }
+        },
     )
 
     unit = f"zeroproxy-update-{int(time.time())}"
@@ -415,7 +415,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
                     "finished_at": int(time.time()),
                     "message": f"无法启动升级任务: {exc}",
                     "steps": [],
-                }
+                },
             )
             return False, f"无法启动升级任务: {exc}"
         return True, "升级已开始, 面板会自动重启, 完成后本页会自动刷新"
@@ -439,7 +439,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
                 "finished_at": int(time.time()),
                 "message": f"无法启动升级任务: {exc}",
                 "steps": [],
-            }
+            },
         )
         return False, f"无法启动升级任务: {exc}"
 
@@ -454,7 +454,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
                 "finished_at": int(time.time()),
                 "message": f"systemd-run 启动失败: {detail}",
                 "steps": [],
-            }
+            },
         )
         return False, f"升级任务启动失败: {detail}"
     return True, "升级已开始, 面板会自动重启, 完成后本页会自动刷新"

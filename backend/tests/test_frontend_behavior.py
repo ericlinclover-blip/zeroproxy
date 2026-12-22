@@ -9,7 +9,7 @@ import subprocess
 def test_apply_strip_creates_its_initial_structure(tmp_path):
     """The first background-job render must work while #apply-strip is empty."""
     jobs_js = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "..", "static", "app", "lib", "jobs.js")
+        os.path.join(os.path.dirname(__file__), "..", "static", "app", "lib", "jobs.js"),
     )
     script = tmp_path / "apply-strip.mjs"
     script.write_text(
@@ -84,7 +84,7 @@ def test_router_luci_app_drop_handler_syntax_and_behavior():
     5. 失败时能够捕获错误、toast 真实原因并复原按钮与卡片
     """
     app_js_path = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "..", "zeroproxy", "client", "luci", "app.js")
+        os.path.join(os.path.dirname(__file__), "..", "zeroproxy", "client", "luci", "app.js"),
     )
     with open(app_js_path, encoding="utf-8") as f:
         src = f.read()
@@ -120,7 +120,7 @@ def _read(path):
 
 def _node_bin():
     return shutil.which("node") or next(
-        (p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), None
+        (p for p in ("/usr/local/bin/node", "/opt/homebrew/bin/node") if os.path.exists(p)), None,
     )
 
 
@@ -132,7 +132,7 @@ def _es_module_ok(path):
     with open(path, "rb") as f:
         source = f.read()
     proc = subprocess.run(
-        [node_bin, "--input-type=module", "--check"], input=source, capture_output=True
+        [node_bin, "--input-type=module", "--check"], input=source, capture_output=True,
     )
     return proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
 
@@ -143,7 +143,7 @@ def test_static_has_no_backup_files():
     for base, _dirs, files in os.walk(STATIC):
         for name in files:
             if ".bak" in name:
-                leftovers.append(os.path.relpath(os.path.join(base, name), ROOT))
+                leftovers.append(os.path.relpath(os.path.join(base, name), ROOT))  # noqa: PERF401
     assert leftovers == []
 
 

@@ -33,7 +33,7 @@ def chain_exit(payload: ChainExitIn, request: Request):
             return _err("本机 Reality 密钥未就绪, 请先在「高级设置 → 保存并应用」生成", 409)
 
         exit_cfg = state.setdefault("chain", {}).setdefault(
-            "exit", {"enabled": False, "port": chain.DEFAULT_EXIT_PORT, "uuid": "", "label": "", "created_at": 0}
+            "exit", {"enabled": False, "port": chain.DEFAULT_EXIT_PORT, "uuid": "", "label": "", "created_at": 0},
         )
         action = (payload.action or "generate").strip().lower()
         if action not in ("generate", "rotate", "disable"):
@@ -120,7 +120,7 @@ def chain_exit(payload: ChainExitIn, request: Request):
                     "ok": True,
                     "detail": services.open_firewall_port(exit_cfg["port"], "tcp"),
                     "ms": 0,
-                }
+                },
             ]
             if exit_cfg.get("hy_enabled"):
                 # QUIC 内层是 UDP: 与主 Hysteria 2 节点一样, 没放行的话客户端一直超时
@@ -130,7 +130,7 @@ def chain_exit(payload: ChainExitIn, request: Request):
                         "ok": True,
                         "detail": services.open_firewall_port(exit_cfg["hy_port"], "udp"),
                         "ms": 0,
-                    }
+                    },
                 )
             return rows
 
@@ -185,7 +185,7 @@ def chain_entry_add(payload: ChainEntryIn, request: Request):
             if chain.same_target(entry, target):
                 return _err(
                     f"这个落地端已经连过了 ({target['host']}:{target['port']}); "
-                    "要换凭据请使用该条目的「更新配对码」"
+                    "要换凭据请使用该条目的「更新配对码」",
                 )
         if target["host"] in (state["domain"], "127.0.0.1", "localhost") and target["port"] in (
             chain.used_ports(state)
@@ -222,7 +222,7 @@ def chain_entry_add(payload: ChainEntryIn, request: Request):
         # 变了。落地这一瞬间必须重新确认当初挑的端口还空着, 否则两条链会撞到同一个
         # 端口, 落地时 `xray -test` 直接失败。
         if int(local_port) in chain.used_ports(state) or not services.port_available(
-            int(local_port), "tcp"
+            int(local_port), "tcp",
         ):
             if payload.local_port is not None:
                 return _err("指定的本机端口在探测期间已被占用，请选择其它端口", 409)
@@ -239,7 +239,7 @@ def chain_entry_add(payload: ChainEntryIn, request: Request):
             except ValueError as exc:
                 return _err(str(exc))
         label = chain.unique_label(
-            entries, payload.label or target["label"] or target["host"], target["host"]
+            entries, payload.label or target["label"] or target["host"], target["host"],
         )
         entry = {
             "id": chain.new_id(),
@@ -348,7 +348,7 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
             ):
                 return _err(
                     "这条链来自旧版 QUIC 配对码, 没有落地端证书指纹 (无法校验对端身份); "
-                    "请让落地端升级后重新生成配对码, 删掉这条再按新码接一次"
+                    "请让落地端升级后重新生成配对码, 删掉这条再按新码接一次",
                 )
             entry["enabled"] = bool(payload.enabled)
             entry["last_probe"] = {}
@@ -364,7 +364,7 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
                     other["default_out"] = False
             changed.append(
                 f"{label} 设为默认出口 (本机四类 Xray 节点改走它)" if entry["default_out"]
-                else f"{label} 取消默认出口"
+                else f"{label} 取消默认出口",
             )
         if payload.label is not None:
             new_label = chain.unique_label(
@@ -385,12 +385,12 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
                     if not entry.get("hy_port") or not entry.get("hy_pw"):
                         return _err(
                             "这条链的配对码里没有 QUIC 凭据 (落地端当时没开内层 QUIC); "
-                            "请让落地端打开后用新配对码重新接一次"
+                            "请让落地端打开后用新配对码重新接一次",
                         )
                     if not entry.get("hy_cert_sha256"):
                         return _err(
                             "这条链来自旧版 QUIC 配对码, 缺少证书指纹; "
-                            "请让落地端升级并重新生成配对码后再接一次"
+                            "请让落地端升级并重新生成配对码后再接一次",
                         )
                     if not chain_quic.binary():
                         return _err("本机没有 hysteria 二进制, 用不了 QUIC 内层")
@@ -402,7 +402,7 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
                 entry["transport"] = want
                 entry["last_probe"] = {}
                 changed.append(
-                    "内层改为 QUIC (Hysteria 2)" if want == "hysteria2" else "内层改回 Reality"
+                    "内层改为 QUIC (Hysteria 2)" if want == "hysteria2" else "内层改回 Reality",
                 )
         if payload.hy_bw is not None:
             bw = max(0, min(int(payload.hy_bw), 10000))
@@ -410,7 +410,7 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
                 entry["hy_bw"] = bw
                 entry["last_probe"] = {}
                 changed.append(
-                    f"Brutal 带宽 {bw} Mbps (重启内核生效)" if bw else "Brutal 已关闭 (回到 BBR)"
+                    f"Brutal 带宽 {bw} Mbps (重启内核生效)" if bw else "Brutal 已关闭 (回到 BBR)",
                 )
         if not changed:
             return _err("没有需要修改的内容")
@@ -564,7 +564,7 @@ def chain_entry_probe(entry_id: str, request: Request):
                 "detail": probe.get("detail") or "",
                 "ms": int(probe.get("ms") or 0),
                 "skipped": not probe_ran,
-            }
+            },
         ]
         return body
 

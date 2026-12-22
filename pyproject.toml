@@ -22,14 +22,14 @@ version = { attr = "zeroproxy.__version__" }
 where = ["backend"]
 
 [tool.ruff]
-# 3.9.0: F/I + E（pycodestyle，忽略 E501 长行：大量中文注释/字符串）。
+# 3.9.0: F/I + E（忽略 E501）；4.3.0 加 COM812/PERF401/SIM105/SIM108/UP037（语义零变）。
 # 其余规则（PLW1510 / SIM115 等）仍记录、不一次算进来。
 target-version = "py310"
 line-length = 120
 src = ["backend"]
 
 [tool.ruff.lint]
-select = ["F", "I", "E"]
+select = ["F", "I", "E", "COM812", "PERF401", "SIM105", "SIM108", "UP037"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]

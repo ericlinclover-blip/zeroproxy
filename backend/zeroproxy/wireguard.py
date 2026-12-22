@@ -126,7 +126,7 @@ def new_private_key() -> str:
 def public_key(private_key: str) -> str:
     raw = _raw_key(private_key)
     pub = X25519PrivateKey.from_private_bytes(raw).public_key().public_bytes(
-        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw,
     )
     return _b64(pub)
 
@@ -456,7 +456,7 @@ def add_peer(
     }
     if wg.get("ipv6"):
         peer["address6"] = allocate_address6(
-            state, validate_ipv6_subnet(wg.get("ipv6_subnet") or DEFAULT_IPV6_SUBNET)
+            state, validate_ipv6_subnet(wg.get("ipv6_subnet") or DEFAULT_IPV6_SUBNET),
         )
     wg["peers"].append(peer)
     return peer
@@ -968,7 +968,7 @@ def userspace_down_script(state: dict) -> str:
             f'"{paths()["wireguard_firewall"]}" down || true',
             f"ip link delete dev {INTERFACE} 2>/dev/null || true",
             "",
-        ]
+        ],
     )
 
 
@@ -979,10 +979,8 @@ def _write(path: str, text: str, mode: int) -> None:
 def _ensure_wireguard_dir() -> None:
     directory = paths()["wireguard_dir"]
     os.makedirs(directory, exist_ok=True)
-    try:
+    with contextlib.suppress(OSError):
         os.chmod(directory, 0o700)
-    except OSError:
-        pass
 
 
 def generate(state: dict) -> tuple[bool, str]:
@@ -1014,10 +1012,8 @@ def generate(state: dict) -> tuple[bool, str]:
         if bool(wg.get("awg_enabled")):
             _write(flag_path, "1\n", 0o600)
         elif os.path.exists(flag_path):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(flag_path)
-            except OSError:
-                pass
     active = len(active_peers(state))
     total = len(peers(state))
     awg_desc = " (AmneziaWG 混淆)" if bool(wg.get("awg_enabled")) else ""
@@ -1131,7 +1127,7 @@ def kernel_probe(awg: bool = False) -> tuple[bool, str]:
     probe = "zpwgprobe0"
     services.run(["ip", "link", "delete", "dev", probe], timeout=5)
     ok, out = services.run(
-        ["ip", "link", "add", "dev", probe, "type", "amneziawg" if awg else "wireguard"], timeout=10
+        ["ip", "link", "add", "dev", probe, "type", "amneziawg" if awg else "wireguard"], timeout=10,
     )
     services.run(["ip", "link", "delete", "dev", probe], timeout=5)
     if ok:
@@ -1227,7 +1223,7 @@ def _runtime_stats(state: dict | None = None) -> dict[str, dict]:
 def nat_rule_present() -> bool:
     """尽力确认 MASQUERADE 规则在 (iptables 或 nft 任一)。"""
     ok, out = services.run(
-        ["iptables", "-w", "5", "-t", "nat", "-S", "ZP_WG_NAT"], timeout=5
+        ["iptables", "-w", "5", "-t", "nat", "-S", "ZP_WG_NAT"], timeout=5,
     )
     if ok and "MASQUERADE" in out:
         return True
@@ -1240,7 +1236,7 @@ def journal_tail(name: str = SERVICE, lines: int = 20) -> str:
     if not services.is_prod():
         return ""
     ok, out = services.run(
-        ["journalctl", "-u", name, "-n", str(int(lines)), "--no-pager"], timeout=15
+        ["journalctl", "-u", name, "-n", str(int(lines)), "--no-pager"], timeout=15,
     )
     if not ok:
         return ""
@@ -1269,7 +1265,7 @@ def _teardown_interface(state: dict, timeout: int) -> tuple[bool, str]:
     if not shutil.which(quick) and shutil.which("wg-quick"):
         quick = "wg-quick"
     ok, out = services.run(
-        [quick, "down", paths()["wireguard_config"]], timeout=timeout
+        [quick, "down", paths()["wireguard_config"]], timeout=timeout,
     )
     if ok and not interface_exists():
         return True, ""
@@ -1428,7 +1424,7 @@ def one_time_create(state: dict, peer_id: str, ttl: int = ONE_TIME_TTL) -> str |
             "peer_id": peer_id,
             "created_at": now,
             "expires_at": now + max(60, min(int(ttl), 24 * 3600)),
-        }
+        },
     )
     wg["one_time_links"] = wg["one_time_links"][-MAX_ONE_TIME:]
     return token
@@ -1439,7 +1435,7 @@ def one_time_consume(state: dict, token: str, awg: bool | None = None) -> tuple[
     now = _now()
     for index, link in enumerate(list(wg["one_time_links"])):
         if not isinstance(link, dict) or not hmac.compare_digest(
-            str(link.get("token") or "").encode("utf-8"), token.encode("utf-8")
+            str(link.get("token") or "").encode("utf-8"), token.encode("utf-8"),
         ):
             continue
         wg["one_time_links"].pop(index)
@@ -1496,7 +1492,7 @@ def view(state: dict, now: int | None = None) -> dict:
                 "rx": rx,
                 "tx": tx,
                 "public_key": peer.get("public_key") or "",
-            }
+            },
         )
     tools = awg_tools_available() if wg.get("awg_enabled") else tools_available()
     running = interface_exists() if is_enabled else False

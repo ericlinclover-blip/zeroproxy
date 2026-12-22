@@ -20,7 +20,7 @@ def test_wireguard_concurrent_requests_do_not_overwrite_peers(client, configured
 
     monkeypatch.setattr(wireguard, 'sync', slow_sync)
     worker = threading.Thread(target=lambda: responses.append(
-        client.post('/api/wireguard/peers', json={'name': 'first'})
+        client.post('/api/wireguard/peers', json={'name': 'first'}),
     ))
     worker.start()
     try:

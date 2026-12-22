@@ -186,7 +186,7 @@ def validate(config_text: str) -> list[str]:
     else:
         for key in ("cert", "key"):
             if not str(tls.get(key) or "").strip():
-                problems.append(f"tls.{key} 为空")
+                problems.append(f"tls.{key} 为空")  # noqa: PERF401
 
     # masquerade 是可选功能 (节点停用 / 没配伪装站点时不生成该段), 有就必须完整
     masq = data.get("masquerade")

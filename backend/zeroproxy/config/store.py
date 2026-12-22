@@ -1,3 +1,5 @@
+import contextlib
+
 from .defaults import *  # noqa: F401,F403
 
 # ---------------------------------------------------------------- 引导令牌
@@ -31,10 +33,8 @@ def write_bootstrap_token(token: str) -> None:
 
 def clear_bootstrap_token() -> None:
     """作废引导令牌 (初始化成功后调用, 防止重放)。"""
-    try:
+    with contextlib.suppress(OSError):
         os.remove(paths()["bootstrap_token"])
-    except OSError:
-        pass
 
 def initialization_traces() -> list[str]:
     """已经存在的初始化痕迹 (文件路径列表)。
@@ -128,10 +128,10 @@ def _state_db_write(path: str, state: dict) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=FULL")
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         )
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         )
         conn.execute("INSERT OR REPLACE INTO kv VALUES ('state', ?)", (json.dumps(state, ensure_ascii=False),))
         conn.execute("INSERT OR REPLACE INTO meta VALUES ('db_schema', ?)", (str(DB_SCHEMA_VERSION),))
@@ -165,19 +165,19 @@ def load_state() -> dict:
                 raise StateError(
                     f"状态文件 {path} 无法读取 ({type(exc).__name__}: {exc})。"
                     "面板已进入维护态: 请先备份/修复该文件再重启面板, 不要删掉它重新初始化 "
-                    "(那会丢掉全部节点凭据与设备注册)。"
+                    "(那会丢掉全部节点凭据与设备注册)。",
                 ) from exc
             if not isinstance(data, dict):
                 raise StateError(
                     f"状态文件 {path} 的内容不是对象 ({type(data).__name__}), 已被外部改坏。"
-                    "请恢复上一份可用备份后重启面板。"
+                    "请恢复上一份可用备份后重启面板。",
                 )
         else:
             data = _state_db_read(db_path)
             if data is None and os.path.exists(db_path):
                 raise StateError(
                     f"状态库 {db_path} 无法读取, 已被外部改坏。"
-                    "请恢复上一份可用备份后重启面板。"
+                    "请恢复上一份可用备份后重启面板。",
                 )
         if data is not None:
             _merge(state, data)
@@ -205,7 +205,7 @@ def save_state(state: dict) -> None:
         _state_db_write(paths()["state_db"], state)
         path = paths()["state"]
         fd, tmp = tempfile.mkstemp(
-            prefix=".state.", suffix=".tmp", dir=os.path.dirname(path)
+            prefix=".state.", suffix=".tmp", dir=os.path.dirname(path),
         )
         try:
             # mkstemp 从创建瞬间就是 0600，避免 rename 后再 chmod 的可见窗口。
@@ -217,10 +217,8 @@ def save_state(state: dict) -> None:
         finally:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(tmp)
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
-        except OSError:
-            pass
 
 def atomic_write_text(path: str, text: str, mode: int = 0o600) -> None:
     """原子写一个文本文件 (临时文件 + fsync + rename)。
@@ -242,10 +240,8 @@ def atomic_write_text(path: str, text: str, mode: int = 0o600) -> None:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(tmp, mode)
-        except OSError:
-            pass
         os.replace(tmp, path)
     finally:
         with contextlib.suppress(FileNotFoundError):

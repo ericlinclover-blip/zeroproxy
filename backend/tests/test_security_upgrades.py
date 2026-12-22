@@ -362,7 +362,7 @@ def test_install_sh_release_digest_parser_and_hynetworks_repo():
                     "digest": "sha256:" + "b" * 64,
                 },
             ],
-        }
+        },
     )
     out = subprocess.run(
         ["bash", "-c", f'{fn_code}\nparse_release_asset "^Xray-linux-64\\.zip$"'],

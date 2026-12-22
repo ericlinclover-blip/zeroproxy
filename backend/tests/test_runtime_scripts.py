@@ -16,7 +16,7 @@ CLI = os.path.join(ROOT, "backend", "zeroproxy", "client", "runtime", "cli")
 PERF = os.path.join(ROOT, "backend", "zeroproxy", "client", "runtime", "perf.sh")
 CGI = os.path.join(ROOT, "backend", "zeroproxy", "client", "luci", "cgi")
 INSTALL = os.path.join(
-    ROOT, "backend", "zeroproxy", "client", "router-install.sh"
+    ROOT, "backend", "zeroproxy", "client", "router-install.sh",
 )
 DIST = os.path.join(ROOT, "backend", "zeroproxy", "client", "agent", "dist")
 
@@ -282,7 +282,7 @@ def test_luci_cgi_requires_root_or_app_acl_for_luci_sessions(tmp_path):
 def test_luci_cgi_status_reports_packets_and_security_headers(tmp_path):
     """cgi 的 status 必须带 packets (与 zpcore 对齐), 两个入口都发安全头。"""
     out, _ = _run_cgi(
-        tmp_path, query="a=status&k=test-token", method="GET", cookies=""
+        tmp_path, query="a=status&k=test-token", method="GET", cookies="",
     )
     assert '"packets":0' in out, out
     for header in (
@@ -681,7 +681,7 @@ def test_install_script_sha256_header_matches_rendered_script():
 
     body = rc.render_script("https://panel.example:8899", "deadbeef")
     assert rc.sha256_hex(body.encode("utf-8")) == rc.install_script_sha256(
-        "https://panel.example:8899", "deadbeef"
+        "https://panel.example:8899", "deadbeef",
     )
 
 
@@ -755,7 +755,7 @@ def test_switch_core_does_not_claim_success_when_api_never_starts(tmp_path):
     """A failed core start must not create the core.up success marker."""
     source = open(AGENT, encoding="utf-8").read()
     func = _function(source, "switch_core").replace(
-        "/etc/init.d/zeroproxy", str(tmp_path / "initd")
+        "/etc/init.d/zeroproxy", str(tmp_path / "initd"),
     )
     initd = tmp_path / "initd"
     initd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")

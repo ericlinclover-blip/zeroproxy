@@ -303,7 +303,7 @@ def parse_code(text: str) -> dict:
                 "hy_pw": hy_pw,
                 "hy_sni": hy_sni,
                 "hy_cert_sha256": hy_cert_sha256,
-            }
+            },
         )
     return target
 
@@ -377,7 +377,7 @@ def unpinned_quic_entries(state: dict) -> list[dict]:
                 "label": node_label(entry),
                 "host": str(entry.get("host") or ""),
                 "port": port,
-            }
+            },
         )
     return out
 
@@ -437,7 +437,7 @@ def diagnose_items(state: dict) -> list[dict]:
                 "detail": detail,
                 "hint": hint,
                 "fixable": fixable,
-            }
+            },
         )
 
     quic_entries = _quic_entries(state)
@@ -545,7 +545,7 @@ def client_config(target: dict, socks_port: int, state: dict | None = None) -> d
     }
 
 
-def _wait_socks(proc: "subprocess.Popen", port: int, timeout: float = 4.0) -> str:
+def _wait_socks(proc: subprocess.Popen, port: int, timeout: float = 4.0) -> str:
     """等临时客户端的 SOCKS 端口起来; 返回空串表示成功。"""
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -838,10 +838,8 @@ def warmup_targets(state: dict) -> list[dict]:
 
     ports: list[int] = []
     if (state.get("nodes") or {}).get("vless-reality"):
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             ports.append(int((state.get("ports") or {}).get("reality") or 0))
-        except (TypeError, ValueError):
-            pass
     for entry in (state.get("chain") or {}).get("entries") or []:
         if not entry.get("enabled", True):
             continue
@@ -853,10 +851,8 @@ def warmup_targets(state: dict) -> list[dict]:
     targets: list[dict] = []
     seen: set[int] = set()
     reality_port = 0
-    try:
+    with contextlib.suppress(TypeError, ValueError):
         reality_port = int((state.get("ports") or {}).get("reality") or 0)
-    except (TypeError, ValueError):
-        pass
 
     for port in ports:
         if 1 <= port <= 65535 and port not in seen:

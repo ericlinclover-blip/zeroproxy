@@ -99,7 +99,7 @@ def _service_state() -> str:
     except (OSError, subprocess.SubprocessError):
         return "无法判断"
     return {"active": "运行中", "inactive": "已停止", "failed": "启动失败"}.get(
-        proc.stdout.strip(), proc.stdout.strip() or "未知"
+        proc.stdout.strip(), proc.stdout.strip() or "未知",
     )
 
 
@@ -128,7 +128,7 @@ def change_credentials(*, username: str | None, password: str) -> int:
             return 1
         try:
             changed, kicked = account.apply_credentials(
-                state, username=username, new_password=password
+                state, username=username, new_password=password,
             )
         except ValueError as exc:
             _out(f"× {exc}")

@@ -137,7 +137,7 @@ def test_password_hash_format_is_versioned():
     assert crypto.verify_password("s3cretpass", stored)
     # 老格式 (3 段, 没有迭代次数) 仍要能验证
     legacy = "pbkdf2$" + "aa" * 16 + "$" + hashlib.pbkdf2_hmac(
-        "sha256", b"s3cretpass", bytes.fromhex("aa" * 16), 120_000
+        "sha256", b"s3cretpass", bytes.fromhex("aa" * 16), 120_000,
     ).hex()
     assert crypto.verify_password("s3cretpass", legacy)
     assert crypto.password_needs_rehash(legacy) is True
@@ -148,7 +148,7 @@ def test_wireguard_peer_rename_cannot_inject_config_lines(client, configured):
     """设备名会进 wg0.conf 注释行: 换行必须被清掉 (否则 [Interface] 段可注入 PostUp)。"""
     assert client.post("/api/wireguard/settings", json={"enabled": True}).status_code == 200
     created = client.post(
-        "/api/wireguard/peers", json={"name": "我的路由器"}
+        "/api/wireguard/peers", json={"name": "我的路由器"},
     ).json()
     peers = created["wireguard"]["peers"]
     assert peers, created
@@ -255,7 +255,7 @@ def test_device_name_cannot_break_yaml_comments(client, configured):
     payload = "bad\nzp-injected-key: 1"
     state["devices"]["items"].append(
         {"id": "dev1", "name": payload, "secret_hash": "x",
-         "created_at": 1, "kind": "router"}
+         "created_at": 1, "kind": "router"},
     )
     body = share_links.clash_profile(state, router=True, device=payload)
     # 注入的内容只允许留在注释行里 (`# ...`); 不能变成一行真正生效的键
@@ -297,13 +297,13 @@ def test_stale_queued_task_does_not_lock_the_panel(home):
 
     config.save_state(config.load_state())
     update._write_status(
-        {"state": "queued", "trigger": "panel", "started_at": int(time.time()) - 300}
+        {"state": "queued", "trigger": "panel", "started_at": int(time.time()) - 300},
     )
     assert update.is_running() is False
     assert update.stale_queued() is True
 
     update._write_status(
-        {"state": "queued", "trigger": "panel", "started_at": int(time.time())}
+        {"state": "queued", "trigger": "panel", "started_at": int(time.time())},
     )
     assert update.is_running() is True
     assert update.stale_queued() is False
@@ -326,7 +326,7 @@ def test_sha256sums_manifest_matches_the_tree(home):
     from zeroproxy import router_client
 
     root = os.path.dirname(  # <root>/backend/zeroproxy/router_client.py → 三层
-        os.path.dirname(os.path.dirname(os.path.abspath(router_client.__file__)))
+        os.path.dirname(os.path.dirname(os.path.abspath(router_client.__file__))),
     )
     generator = os.path.join(root, "scripts", "gen_sha256sums.sh")
     manifest = os.path.join(root, "SHA256SUMS")
@@ -349,5 +349,5 @@ def test_sha256sums_manifest_matches_the_tree(home):
         stale = sorted(p for p in set(want) | set(have) if want.get(p) != have.get(p))
         raise AssertionError(
             "SHA256SUMS 与代码不同步, 这些文件的摘要对不上: " + ", ".join(stale[:10])
-            + " —— 发布前跑 `bash scripts/gen_sha256sums.sh` 并一起提交"
+            + " —— 发布前跑 `bash scripts/gen_sha256sums.sh` 并一起提交",
         )

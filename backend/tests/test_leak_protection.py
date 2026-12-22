@@ -1,4 +1,5 @@
 """Regression checks for DNS disclosure and split AI authentication exits."""
+import contextlib
 import json
 import os
 import subprocess
@@ -209,10 +210,8 @@ def test_mihomo_dns_never_retries_direct_when_proxy_is_down(configured, tmp_path
                     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                         sock.settimeout(3)
                         sock.sendto(packet, ('127.0.0.1', dns_port))
-                        try:
+                        with contextlib.suppress(socket.timeout):
                             sock.recvfrom(4096)
-                        except socket.timeout:
-                            pass
                 assert process.poll() is None, logfile.read_text()
             finally:
                 process.terminate()

@@ -77,7 +77,7 @@ def setup(payload: SetupIn, request: Request):
                     "trojan_password": secrets.token_hex(16),
                     "hysteria_password": secrets.token_hex(16),
                     "created_at": current["created_at"] or int(time.time()),
-                }
+                },
             )
             return True, "已在内存中准备, 证书成功后再提交"
 
@@ -143,7 +143,7 @@ def setup(payload: SetupIn, request: Request):
                 _reload_nginx(state)
             return abort(
                 f"生成正式 Nginx 配置失败: {steps[-1]['detail']}; "
-                f"初始化入口恢复: {'成功' if recovered else recovery_detail}"
+                f"初始化入口恢复: {'成功' if recovered else recovery_detail}",
             )
 
         _add_step(steps, "启动/重载服务", apply.restart_services, state, timeout=180)
@@ -213,7 +213,7 @@ def login(payload: LoginIn, request: Request):
             str(state["admin"]["username"] or "").encode("utf-8", "surrogatepass"),
         )
         pass_ok = crypto.verify_password(
-            payload.password, state["admin"]["password_hash"]
+            payload.password, state["admin"]["password_hash"],
         )
         if not (user_ok and pass_ok):
             block = _login_failed(state, bucket)
@@ -344,7 +344,7 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
                 "note": note,
                 "qr_url": f"/api/nodes/{nid}/qr" if enabled else None,
                 "traffic": by_node.get(nid, {"uplink": 0, "downlink": 0}) if traffic else None,
-            }
+            },
         )
     # 链式中转节点 (客户端连本机, 出网走落地端) —— 对面板就是"多了一张普通节点卡"
     for entry in (state.get("chain") or {}).get("entries") or []:
@@ -378,7 +378,7 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
                 "note": None,
                 "qr_url": f"/api/nodes/{nid}/qr" if enabled else None,
                 "traffic": by_node.get(nid, {"uplink": 0, "downlink": 0}) if traffic else None,
-            }
+            },
         )
     return out
 
@@ -495,7 +495,7 @@ def _chain_view(state: dict) -> dict:
                 "last_probe": probe,
                 "probe_current": bool(probe.get("config_fingerprint")) and
                     probe.get("config_fingerprint") == chain.probe_fingerprint(entry),
-            }
+            },
         )
     return {
         "exit": {
@@ -548,7 +548,7 @@ def _dash_fingerprint(state: dict) -> str:
     nodes = state.get("nodes", {})
     node_states = []
     for nid in ("vless-reality", "vless-xhttp", "vless-ws", "trojan", "hysteria2"):
-        node_states.append(f"{nid}:{bool(nodes.get(nid, True))}")
+        node_states.append(f"{nid}:{bool(nodes.get(nid, True))}")  # noqa: PERF401
 
     chain_cfg = state.get("chain") or {}
     entries = chain_cfg.get("entries") or []
@@ -871,7 +871,7 @@ def toggle_hopping(request: Request):
                     "ok": True,
                     "detail": services.open_firewall_ports(state["hysteria_ports"], "udp"),
                     "ms": 0,
-                }
+                },
             ]
 
         return _landing_body(state, request, after=open_hopping_ports)
@@ -1004,7 +1004,7 @@ def update_settings(payload: SettingsIn, request: Request):
             proto = proto_of.get(key, "tcp")
             if (port, proto) in seen:
                 return _err(
-                    f"端口 {port}/{proto} 被 {seen[(port, proto)]} 与 {key} 同时占用, 请换一个"
+                    f"端口 {port}/{proto} 被 {seen[(port, proto)]} 与 {key} 同时占用, 请换一个",
                 )
             seen[(port, proto)] = key
         # 原生 WireGuard 走 UDP，和 Hysteria 2 共享同一个协议号空间 —— 端口撞了
@@ -1014,7 +1014,7 @@ def update_settings(payload: SettingsIn, request: Request):
             wg_port = int(wg_cfg["port"])
             if (wg_port, "udp") in seen:
                 return _err(
-                    f"UDP {wg_port} 已被 WireGuard 占用, 请给 {seen[(wg_port, 'udp')]} 换一个端口"
+                    f"UDP {wg_port} 已被 WireGuard 占用, 请给 {seen[(wg_port, 'udp')]} 换一个端口",
                 )
         # 链式代理的入站 / 落地端与 nginx 占着的端口也不允许被节点抢走
         chain_cfg = state.get("chain") or {}
@@ -1114,7 +1114,7 @@ def update_settings(payload: SettingsIn, request: Request):
         # GeoIP 分流开关
         geo = state.setdefault("geodata", {})
         if payload.geodata_enabled is not None and bool(payload.geodata_enabled) != bool(
-            geo.get("enabled")
+            geo.get("enabled"),
         ):
             if payload.geodata_enabled and not geodata.present():
                 return _err("GeoIP 数据尚未下载, 请先点击「下载/更新 GeoIP 数据」")
@@ -1167,7 +1167,7 @@ def update_settings(payload: SettingsIn, request: Request):
                     "ok": True,
                     "detail": f"{', '.join(changed)} (订阅即刻生效, 未重载服务)",
                     "ms": 0,
-                }
+                },
             )
             state["steps"] = steps
             save_state(state)
@@ -1443,7 +1443,7 @@ def _chain_diagnose_items(state: dict) -> list[dict]:
                 "detail": f"自检失败: {type(exc).__name__}: {exc}",
                 "hint": "检查 state.json 的 chain 段; 这属于诊断器自身故障, 不影响代理运行",
                 "fixable": False,
-            }
+            },
         ]
     out: list[dict] = []
     for item in raw or []:
@@ -1459,7 +1459,7 @@ def _chain_diagnose_items(state: dict) -> list[dict]:
                 "detail": str(item.get("detail") or ""),
                 "hint": str(item.get("hint") or ""),
                 "fixable": bool(item.get("fixable")),
-            }
+            },
         )
     return out
 
@@ -1976,10 +1976,10 @@ def _backup_encrypt(plain: bytes, passphrase: str) -> bytes:
     salt = os.urandom(16)
     nonce = os.urandom(12)
     kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(), length=32, salt=salt, iterations=BACKUP_KDF_ITERATIONS
+        algorithm=hashes.SHA256(), length=32, salt=salt, iterations=BACKUP_KDF_ITERATIONS,
     )
     sealed = AESGCM(kdf.derive(passphrase.encode("utf-8"))).encrypt(
-        nonce, plain, BACKUP_ENC_MAGIC
+        nonce, plain, BACKUP_ENC_MAGIC,
     )
     return BACKUP_ENC_MAGIC + salt + nonce + sealed
 
@@ -1990,11 +1990,11 @@ def _backup_decrypt(blob: bytes, passphrase: str) -> bytes:
         raise ValueError("加密容器内容不完整")
     salt, nonce, sealed = body[:16], body[16:28], body[28:]
     kdf = PBKDF2HMAC(
-        algorithm=hashes.SHA256(), length=32, salt=salt, iterations=BACKUP_KDF_ITERATIONS
+        algorithm=hashes.SHA256(), length=32, salt=salt, iterations=BACKUP_KDF_ITERATIONS,
     )
     try:
         return AESGCM(kdf.derive(passphrase.encode("utf-8"))).decrypt(
-            nonce, sealed, BACKUP_ENC_MAGIC
+            nonce, sealed, BACKUP_ENC_MAGIC,
         )
     except InvalidTag:
         raise ValueError("口令错误, 或文件已被改动/损坏") from None
@@ -2132,7 +2132,7 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
     if raw.startswith(BACKUP_ENC_MAGIC):
         if not passphrase:
             return _err(
-                "这是加密备份: 请在 X-ZP-Passphrase 头里提供导出时用的口令", 400
+                "这是加密备份: 请在 X-ZP-Passphrase 头里提供导出时用的口令", 400,
             )
         try:
             raw = _backup_decrypt(raw, passphrase)
@@ -2175,12 +2175,12 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
     if not hmac.compare_digest(str(expected), actual):
         return _err(
             "备份文件校验和不匹配 (文件被截断/改坏)。注意: 校验和只用于完整性检查, "
-            "不是签名 —— 需要防篡改/防泄露请用加密备份 (X-ZP-Passphrase)"
+            "不是签名 —— 需要防篡改/防泄露请用加密备份 (X-ZP-Passphrase)",
         )
 
     if int(payload.get("state_version", 0) or 0) > config.STATE_VERSION:
         return _err(
-            f"备份来自更新的面板 (state v{payload.get('state_version')})，请先升级再恢复"
+            f"备份来自更新的面板 (state v{payload.get('state_version')})，请先升级再恢复",
         )
 
     restored = state_from(data)
@@ -2221,7 +2221,7 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
         with config.locked():
             save_state(original)
         return _err(
-            f"恢复后重新应用配置失败 ({type(exc).__name__}: {exc}), 已回滚到恢复前状态", 500
+            f"恢复后重新应用配置失败 ({type(exc).__name__}: {exc}), 已回滚到恢复前状态", 500,
         )
     # apply.reapply 内部用 add_step 把每一步的异常都吞成了"这一步 ok=False", 它自己
     # **不会抛** —— 所以上面那个 except 实际上抓不到"配置生成失败", 回滚从来没触发过。
@@ -2237,7 +2237,7 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)):
         with config.locked():
             save_state(original)
         return _err(
-            f"恢复后的配置校验未通过 ({detail}), 已回滚到恢复前状态", 500
+            f"恢复后的配置校验未通过 ({detail}), 已回滚到恢复前状态", 500,
         )
 
     with config.locked():
@@ -2321,13 +2321,13 @@ def session_handoff(payload: HandoffIn, request: Request):
             )
             save_state(state)
             return _err(
-                "交接票据与当前来源 IP 不一致 (已作废), 请在新域名上用账号密码登录", 401
+                "交接票据与当前来源 IP 不一致 (已作废), 请在新域名上用账号密码登录", 401,
             )
         _clean_sessions(state)
         response = JSONResponse({"ok": True})
         _issue_session(state, request, response)
         config.audit(
-            state, "handoff_login", f"ip={_client_ip(request)}", actor=state["admin"]["username"]
+            state, "handoff_login", f"ip={_client_ip(request)}", actor=state["admin"]["username"],
         )
         save_state(state)
     return response
@@ -2501,7 +2501,7 @@ def _run_domain_job(job_id: str, new_domain: str, identity: str = "") -> None:
         steps, error = _domain_pipeline(
             new_domain,
             progress=lambda index, total, name: _job_update(
-                job_id, index=index, total=total, current=name
+                job_id, index=index, total=total, current=name,
             ),
         )
         if not error:
@@ -2597,7 +2597,7 @@ def _change_domain_impl(payload: DomainIn, request: Request):
         identity = change_guard.begin(state, state, "domain", ["domain", "cert"], payload.confirmation_timeout) if payload.require_confirmation else ""
         handoff = _issue_handoff(state, request)
         config.audit(
-            state, "domain_change", f"{current} → {new_domain}", actor=_client_ip(request)
+            state, "domain_change", f"{current} → {new_domain}", actor=_client_ip(request),
         )
         save_state(state)
 
@@ -2609,7 +2609,7 @@ def _change_domain_impl(payload: DomainIn, request: Request):
         return body
 
     job_id, job = _new_job(
-        request, 1 + len(apply.STEP_NAMES) + 1, "申请 TLS 证书", kind="domain"
+        request, 1 + len(apply.STEP_NAMES) + 1, "申请 TLS 证书", kind="domain",
     )
     try:
         threading.Thread(
@@ -2632,7 +2632,7 @@ def _change_domain_impl(payload: DomainIn, request: Request):
             "steps": [],
             "job": _job_snapshot(job),
             "redirect": {"url": _panel_url_for(new_domain), "handoff": handoff, "ready": False},
-        }
+        },
     )
     return body
 
@@ -2667,7 +2667,7 @@ def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:
         ok, detail, _info = geodata.update(
             state,
             progress=lambda index, _total, name: _job_update(
-                job_id, index=index, total=total, current=name
+                job_id, index=index, total=total, current=name,
             ),
             force=force,
         )
@@ -2689,7 +2689,7 @@ def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:
                 steps = _geo_steps(detail) + apply.reapply(
                     fresh,
                     progress=lambda index, _total, name: _job_update(
-                        job_id, index=dl_total + index + 1, total=total, current=name
+                        job_id, index=dl_total + index + 1, total=total, current=name,
                     ),
                 )
         else:
@@ -2858,7 +2858,7 @@ def geodata_force_check(request: Request):
 @router.get("/sub/{token}")
 async def subscribe(token: str, request: Request, format: str = "base64", rules: str = "", client: str = ""):
     return await to_thread.run_sync(
-        _subscribe, token, format, rules, client, limiter=request.app.state.client_subscriptions
+        _subscribe, token, format, rules, client, limiter=request.app.state.client_subscriptions,
     )
 
 def _subscribe(token: str, format: str, rules: str, client: str):

@@ -152,7 +152,7 @@ def test_install_command_tls_flag_follows_the_panel_cert(client, configured):
     assert "--no-check-certificate" in _pair_code(client)["command"]
     # 而域名 + 真证书时**不许**带 (那才是该验证的时候)
     assert "--no-check-certificate" not in routes._install_command(
-        f"https://{DOMAIN}:8899", "deadbeef"
+        f"https://{DOMAIN}:8899", "deadbeef",
     )
 
 
@@ -434,7 +434,7 @@ def test_a_slow_mirror_is_dropped_for_the_next_one(configured, monkeypatch):
         monkeypatch.setattr(router_client, "MIRRORS", (slow.url, fast.url))
         started = time.time()
         ok, detail, path = router_client.fetch_core(
-            "arm64", timeout=20, deadline=time.time() + 30
+            "arm64", timeout=20, deadline=time.time() + 30,
         )
         elapsed = time.time() - started
     finally:
@@ -1165,15 +1165,15 @@ def test_panel_address_rule_handles_ip_and_junk():
     from zeroproxy import share_links
 
     assert share_links.management_direct_rules("https://hk.example.com:8899") == [
-        "DOMAIN-SUFFIX,hk.example.com,DIRECT"
+        "DOMAIN-SUFFIX,hk.example.com,DIRECT",
     ]
     # 大小写 / 末尾斜杠 / 带路径都不影响
     assert share_links.management_direct_rules("https://HK.Example.COM:8899/c/geo") == [
-        "DOMAIN-SUFFIX,hk.example.com,DIRECT"
+        "DOMAIN-SUFFIX,hk.example.com,DIRECT",
     ]
     # 裸 IP 用 IP-CIDR: 域名规则匹配不上 IP 形式的 base
     assert share_links.management_direct_rules("http://103.192.178.100:8899") == [
-        "IP-CIDR,103.192.178.100/32,DIRECT,no-resolve"
+        "IP-CIDR,103.192.178.100/32,DIRECT,no-resolve",
     ]
     assert share_links.management_direct_rules("") == []
     assert share_links.management_direct_rules("不是地址") == []
@@ -1842,7 +1842,7 @@ def test_bench_endpoint_requires_the_calling_device_credentials(client, configur
 
     anonymous = client.get("/c/bench/1")
     authorized = client.get(
-        f"/c/bench/1?id={device['id']}&k={device['secret']}"
+        f"/c/bench/1?id={device['id']}&k={device['secret']}",
     )
 
     assert anonymous.status_code == 403
@@ -3033,7 +3033,7 @@ def test_toggle_writes_desired_and_device_sees_it(client, configured):
     device = _register(client, _pair_code(client)["code"])
     assert client.post(f"/api/devices/{device['id']}/proxy", json={"on": False}).status_code == 200
     body = client.post(
-        "/c/report", json={"device": device["id"], "k": device["secret"], "actual": True}
+        "/c/report", json={"device": device["id"], "k": device["secret"], "actual": True},
     ).json()
     assert body["desired"] is False
 
@@ -3067,16 +3067,16 @@ def test_config_rev_tracks_config_not_heartbeat(client, configured):
     _login(client)
     device = _register(client, _pair_code(client)["code"])
     first = client.post(
-        "/c/report", json={"device": device["id"], "k": device["secret"]}
+        "/c/report", json={"device": device["id"], "k": device["secret"]},
     ).json()["rev"]
     again = client.post(
-        "/c/report", json={"device": device["id"], "k": device["secret"]}
+        "/c/report", json={"device": device["id"], "k": device["secret"]},
     ).json()["rev"]
     assert first == again
 
     client.post("/api/nodes/trojan/toggle", json={})
     after = client.post(
-        "/c/report", json={"device": device["id"], "k": device["secret"]}
+        "/c/report", json={"device": device["id"], "k": device["secret"]},
     ).json()["rev"]
     assert after != first
 
@@ -3128,7 +3128,7 @@ def test_landing_rules_route_hard_region_sites(client, configured):
     # sing-box 侧以前漏了这一层 (同一个订阅在手机上打开 ChatGPT 会走最快的直连节点,
     # 而不是落地节点) —— 现在两端语义必须一致。
     sb = json.loads(
-        client.get(configured["subscription_url"].split("testserver")[-1] + "?format=singbox").text
+        client.get(configured["subscription_url"].split("testserver")[-1] + "?format=singbox").text,
     )
     assert any(o["tag"] == "🌍 落地节点" for o in sb["outbounds"]), "sing-box 缺落地出站组"
     sb_rules = json.dumps(sb["route"]["rules"], ensure_ascii=False)
@@ -3141,7 +3141,7 @@ def test_skeleton_landing_group_filters_chain_nodes(client, configured):
     _login(client)
     device = _register(client, _pair_code(client)["code"])
     skeleton = yaml.safe_load(
-        client.get(f"/c/sub/{device['id']}?k={device['secret']}&format=skeleton").text
+        client.get(f"/c/sub/{device['id']}?k={device['secret']}&format=skeleton").text,
     )
     landing = [g for g in skeleton["proxy-groups"] if g["name"] == "🌍 落地节点"][0]
     assert landing["use"] == [], "use 要留给路由器填 provider"
@@ -3305,7 +3305,7 @@ def test_pair_in_update_mode_recognizes_servers_directory_and_migrated_credentia
     servers_dir.mkdir(parents=True)
     server_file = servers_dir / "us_i3_pub_8899.json"
     server_file.write_text(
-        '{"base":"https://us.i3.pub:8899","id":"dvb6af355302855636","secret":"sec123","name":"US"}\n'
+        '{"base":"https://us.i3.pub:8899","id":"dvb6af355302855636","secret":"sec123","name":"US"}\n',
     )
 
     harness = f"""
@@ -3338,7 +3338,7 @@ pair
     server_file.unlink()
     migrated_file = zp_dir / "device.json.migrated"
     migrated_file.write_text(
-        '{"base":"https://us.i3.pub:8899","id":"dvmigrated123","secret":"sec456","name":"US"}\n'
+        '{"base":"https://us.i3.pub:8899","id":"dvmigrated123","secret":"sec456","name":"US"}\n',
     )
     res2 = subprocess.run(["sh", "-c", full_script], capture_output=True, text=True)
     assert res2.returncode == 0, f"pair() 应当成功识别 device.json.migrated 下的凭据: {res2.stderr}\n{res2.stdout}"
@@ -3362,12 +3362,12 @@ def test_device_endpoints_accept_authorization_bearer(client, configured):
     assert by_header.text == by_query.text
     assert client.get(f"/c/sub/{device['id']}?k=wrong").status_code == 403
     assert client.get(
-        f"/c/sub/{device['id']}", headers={"authorization": "Bearer wrong"}
+        f"/c/sub/{device['id']}", headers={"authorization": "Bearer wrong"},
     ).status_code == 403
 
     # 心跳: 头里给 secret, body 里 k 留空
     report = client.post(
-        "/c/report", json={"device": device["id"], "actual": True}, headers=auth
+        "/c/report", json={"device": device["id"], "actual": True}, headers=auth,
     )
     assert report.status_code == 200, report.text
 
@@ -3477,7 +3477,7 @@ def test_perf_config_template_goes_through_the_whitelist(client, configured):
     _login(client)
     device = _register(client, _pair_code(client)["code"])
     ok = client.get(
-        "/c/perf/config", params={"id": device["id"], "k": device["secret"], "tpl": "global"}
+        "/c/perf/config", params={"id": device["id"], "k": device["secret"], "tpl": "global"},
     )
     assert ok.status_code == 200
     assert "# 分流模板: global" in ok.text
@@ -3510,7 +3510,7 @@ def test_clean_ui_url_only_allows_lan_targets():
     assert devices.clean_ui_url("http://[fd00::1]/zeroproxy")
     # 面板自己的域名 (设备经面板域名访问本机界面时) 是唯一允许的非私网主机
     assert devices.clean_ui_url(
-        "https://proxy.example.com/zeroproxy", allowed_hosts=("proxy.example.com",)
+        "https://proxy.example.com/zeroproxy", allowed_hosts=("proxy.example.com",),
     )
     # 钓鱼跳板: 外部域名 / 公网 IP / userinfo 伪装一律丢弃
     assert devices.clean_ui_url("http://evil.example.com/zeroproxy?k=x") == ""

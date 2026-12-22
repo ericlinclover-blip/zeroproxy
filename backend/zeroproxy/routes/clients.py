@@ -139,7 +139,7 @@ def device_pair(payload: DevicePairIn, request: Request):
             "expires_at": entry["expires_at"],
             "url": f"{base}/c/{entry['code']}",
             "command": _install_command(
-                base, entry["code"], _panel_tls_skip_verify(state, base)
+                base, entry["code"], _panel_tls_skip_verify(state, base),
             ),
             "ttl": devices.PAIR_TTL,
         }
@@ -205,7 +205,7 @@ def device_proxy(device_id: str, payload: DeviceProxyIn, request: Request):
             return _err("设备不存在 (可能已被移除)", 404)
         device["desired"] = bool(payload.on)
         config.audit(
-            state, "device_toggle", f"{device['name']} → {'开启' if payload.on else '关闭'}"
+            state, "device_toggle", f"{device['name']} → {'开启' if payload.on else '关闭'}",
         )
         save_state(state)
         return {"device": devices.device_view(device)}
@@ -301,7 +301,7 @@ def client_install_script_pinned(request: Request):
             _client_error_script(
                 "这台面板还没有完成初始化 (还没有管理员账号)。",
                 "先在服务器上跑完 install.sh, 用终端给出的链接打开面板完成初始化, 再重新生成安装命令。",
-            )
+            ),
         )
     try:
         body = router_client.render_script(share_links.panel_base_url(request, state), "")
@@ -476,7 +476,7 @@ def client_install_script(code: str, request: Request):
             _client_error_script(
                 "这台面板还没有完成初始化 (还没有管理员账号)。",
                 "先按 install.sh 结尾打印的链接打开面板完成初始化, 再重新生成安装命令。",
-            )
+            ),
         )
     if not (devices.pair_code_live(state, code) or devices.recoverable_pair(state, code)):
         # 注意这里回的是 **200 + 一份脚本**, 不是 404 + 一句话: 路由器那一跳的下载工具
@@ -486,7 +486,7 @@ def client_install_script(code: str, request: Request):
             _client_error_script(
                 "这个配对码无效, 或者已经过期 / 用过了 (配对码 30 分钟内有效, 用过即废)。",
                 "回面板「客户端」页点一次「生成安装命令」, 复制新的那一条再跑 (旧的那条不会复活)。",
-            )
+            ),
         )
     try:
         body = router_client.render_script(share_links.panel_base_url(request, state), code)
@@ -901,7 +901,7 @@ def _client_subscription(device_id, request, k, format, rules, prefix, geo, tpro
         # 只记 `downloaded_rev` (面板发出去的是哪一版), **不**记 applied_rev ——
         # 下载成功不等于设备已经校验/重载/数据面健康 (P2-9)。
         if devices.touch(
-            current, current_device, {"ip": _client_ip(request), "downloaded_rev": served_revision}, heartbeat=False
+            current, current_device, {"ip": _client_ip(request), "downloaded_rev": served_revision}, heartbeat=False,
         ):
             save_state(current)
     return Response(

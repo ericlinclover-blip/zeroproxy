@@ -257,13 +257,13 @@ def test_setup_does_not_force_https_on_the_panels_own_port(client, token, home, 
     monkeypatch.setattr(routes, "_reload_nginx", lambda *a, **kw: (True, "测试重载"))
     payload = {"domain": "192.0.2.10", "username": USERNAME, "password": PASSWORD, "token": token}
     body = client.post(
-        "/api/setup", json=payload, headers={"host": f"127.0.0.1:{config.PANEL_PORT}"}
+        "/api/setup", json=payload, headers={"host": f"127.0.0.1:{config.PANEL_PORT}"},
     ).json()
     assert body["redirect"]["secure_url"] == "", body["redirect"]
 
 
 def test_unverified_domain_is_never_the_ip_fallback(
-    client, token, home, monkeypatch
+    client, token, home, monkeypatch,
 ):
     """域名的 TLS 探测失败后，自动切换关闭，备用入口只用原 IP。"""
     from zeroproxy import apply, routes, services
@@ -334,7 +334,7 @@ def test_subscription_links_are_https_on_the_panel_port_behind_nginx(client, con
     body = client.get("/api/dashboard", headers={"x-forwarded-proto": "http"}).json()
     assert body["panel_url"] == f"https://{DOMAIN}/panel", body["panel_url"]
     assert body["subscription_formats"]["base64"].startswith(
-        f"https://{DOMAIN}/panel/sub/"
+        f"https://{DOMAIN}/panel/sub/",
     ), body["subscription_formats"]
 
 
@@ -895,7 +895,7 @@ def test_custom_rules_persists_and_applies(client, configured):
             "streaming": ["custom-video.tv"],
             "landing": ["special-bank.com"],
             "proxy": ["custom-proxy.org"],
-        }
+        },
     }
     res = client.post("/api/settings", json=custom_payload)
     assert res.status_code == 200, res.text
@@ -955,8 +955,8 @@ def test_routing_simulation_endpoint(client, configured):
     client.post("/api/settings", json={
         "custom_rules": {
             "direct": ["my-special-site.xyz"],
-            "block": ["ad-tracker.io"]
-        }
+            "block": ["ad-tracker.io"],
+        },
     })
     r_custom = client.get("/api/routing/test?target=my-special-site.xyz").json()["result"]
     assert r_custom["group"] == "🎯 全球直连"
@@ -1123,7 +1123,7 @@ def test_settings_port_change_also_opens_the_firewall(client, configured, monkey
 
 def test_settings_update_sni_and_port(client, configured, home):
     response = client.post(
-        "/api/settings", json={"reality_sni": "www.cloudflare.com", "ports": {"trojan": 9443}}
+        "/api/settings", json={"reality_sni": "www.cloudflare.com", "ports": {"trojan": 9443}},
     )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -1157,7 +1157,7 @@ def test_settings_rejects_duplicate_ports(client, configured):
     含糊的失败。
     """
     same = client.post(
-        "/api/settings", json={"ports": {"vless-reality": 9444, "vless-xhttp": 9444}}
+        "/api/settings", json={"ports": {"vless-reality": 9444, "vless-xhttp": 9444}},
     )
     assert same.status_code == 400, same.text
     assert "同时占用" in same.json()["error"]
@@ -1184,7 +1184,7 @@ def test_settings_allows_swapping_two_node_ports(client, configured, monkeypatch
 
     listening = {int(port) for port in config.load_state()["ports"].values()}
     monkeypatch.setattr(
-        services, "port_available", lambda port, proto="tcp": int(port) not in listening
+        services, "port_available", lambda port, proto="tcp": int(port) not in listening,
     )
     response = client.post("/api/settings", json={"ports": {"vless-reality": 8444, "trojan": 8443}})
     assert response.status_code == 200, response.text
@@ -1214,7 +1214,7 @@ def test_diagnose_does_not_flag_own_listening_ports(client, configured, monkeypa
     own_ports = {int(port) for port in config.load_state()["ports"].values()}
     monkeypatch.setattr(services, "is_prod", lambda: True)
     monkeypatch.setattr(
-        services, "port_available", lambda port, proto="tcp": int(port) not in own_ports
+        services, "port_available", lambda port, proto="tcp": int(port) not in own_ports,
     )
     monkeypatch.setattr(
         services,
@@ -1301,7 +1301,7 @@ def test_state_migrates_v1_layout(home):
     (home / "data" / "state.json").write_text(
         json.dumps({"version": 1, "configured": True, "domain": "old.example.com",
                     "nodes": {"vless-reality": True, "vless-ws": True, "trojan": False,
-                              "hysteria2": True}})
+                              "hysteria2": True}}),
     )
     state = config.load_state()
     assert state["version"] == config.STATE_VERSION
@@ -1364,10 +1364,10 @@ def _legacy_ed25519_pair() -> tuple[str, str]:
 
     key = Ed25519PrivateKey.generate()
     private_key = base64.urlsafe_b64encode(
-        key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+        key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption()),
     ).decode().rstrip("=")
     public_key = base64.urlsafe_b64encode(
-        key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw),
     ).decode().rstrip("=")
     return private_key, public_key
 
@@ -1496,7 +1496,7 @@ def test_reality_keys_match_real_xray(home, monkeypatch):
     binary = services.bin_path("xray")
     private_key, public_key, _ = crypto.new_reality_keys()
     proc = subprocess.run(
-        [binary, "x25519", "-i", private_key], capture_output=True, text=True, timeout=30
+        [binary, "x25519", "-i", private_key], capture_output=True, text=True, timeout=30,
     )
     assert proc.returncode == 0, proc.stderr
     line = next(ln for ln in proc.stdout.splitlines() if "PublicKey" in ln)
@@ -1915,7 +1915,7 @@ def test_backup_encryption_roundtrip(client, configured):
     # 没口令 / 口令错都必须拒绝, 且现网不变
     assert client.post("/api/restore", content=exported.content).status_code == 400
     wrong = client.post(
-        "/api/restore", content=exported.content, headers={"x-zp-passphrase": "wrong-pass-123"}
+        "/api/restore", content=exported.content, headers={"x-zp-passphrase": "wrong-pass-123"},
     )
     assert wrong.status_code == 400 and "口令" in wrong.json()["error"]
 
@@ -1932,7 +1932,7 @@ def test_backup_encryption_roundtrip(client, configured):
 
 def test_backup_encryption_needs_a_long_enough_passphrase(client, configured):
     short = client.post(
-        "/api/backup", json={"encrypt": 1}, headers={"x-zp-passphrase": "short"}
+        "/api/backup", json={"encrypt": 1}, headers={"x-zp-passphrase": "short"},
     )
     assert short.status_code == 400 and "口令" in short.json()["error"]
     # query 参数与 body 两种写法等价 (前端两种都带)
@@ -2063,7 +2063,7 @@ def test_geodata_update_from_local_source(client, configured, home, monkeypatch,
     for name in geodata.MIN_BYTES:
         (source / name).write_bytes(b"ZP" * 600_000)  # 1.2 MB, 刚好过体积下限
     monkeypatch.setattr(
-        geodata, "SOURCES", {name: [(source / name).as_uri()] for name in geodata.MIN_BYTES}
+        geodata, "SOURCES", {name: [(source / name).as_uri()] for name in geodata.MIN_BYTES},
     )
 
     state = config.load_state()
@@ -2086,7 +2086,7 @@ def test_geodata_rejects_too_small_download(client, configured, home, monkeypatc
     bogus = tmp_path / "bogus.dat"
     bogus.write_bytes(b"<!doctype html>404")
     monkeypatch.setattr(
-        geodata, "SOURCES", {name: [bogus.as_uri()] for name in geodata.MIN_BYTES}
+        geodata, "SOURCES", {name: [bogus.as_uri()] for name in geodata.MIN_BYTES},
     )
     ok, detail, _ = geodata.update(config.load_state(), validate=False)
     assert not ok and "体积异常" in detail
@@ -2286,14 +2286,14 @@ def test_cli_menu_rejects_a_bogus_choice_then_exits(home, capsys, monkeypatch):
 
 
 def test_cli_changes_password_without_the_old_one_and_kills_sessions(
-    client, configured, home, capsys, monkeypatch
+    client, configured, home, capsys, monkeypatch,
 ):
     """忘记密码时的兜底: SSH 里直接改 (不要求旧密码), 且旧会话一起作废。"""
     from zeroproxy import cli, config, crypto
 
     state = config.load_state()
     state["sessions"] = {
-        "stale-token": {"username": "admin", "created": 0, "expires": 9999999999, "ip": "1.2.3.4"}
+        "stale-token": {"username": "admin", "created": 0, "expires": 9999999999, "ip": "1.2.3.4"},
     }
     config.save_state(state)
 
@@ -2313,7 +2313,7 @@ def test_cli_changes_password_without_the_old_one_and_kills_sessions(
 
 
 def test_cli_rejects_bad_passwords_without_touching_state(
-    client, configured, home, capsys, monkeypatch
+    client, configured, home, capsys, monkeypatch,
 ):
     from zeroproxy import cli, config
 
@@ -2478,7 +2478,7 @@ def cli_wrapper_mark() -> str:
 def test_account_update_requires_current_password(client, configured, home):
     """改账号必须先验证当前密码 —— 面板 cookie 被偷走一个也改不了密码。"""
     body = client.post(
-        "/api/account", json={"current_password": "wrong-pass", "username": "hacker"}
+        "/api/account", json={"current_password": "wrong-pass", "username": "hacker"},
     ).json()
     assert "当前密码不正确" in body["error"]
     state = config.load_state()
@@ -2502,10 +2502,10 @@ def test_account_update_changes_login_but_keeps_node_credentials(client, configu
 
     client.post("/api/logout")
     assert client.post(
-        "/api/login", json={"username": "operator", "password": PASSWORD}
+        "/api/login", json={"username": "operator", "password": PASSWORD},
     ).status_code == 401                          # 旧密码立刻失效
     assert client.post(
-        "/api/login", json={"username": "operator", "password": "new-pass-2026"}
+        "/api/login", json={"username": "operator", "password": "new-pass-2026"},
     ).status_code == 200
 
 
@@ -2525,7 +2525,7 @@ def test_account_update_validates_and_kicks_other_devices(client, configured, ho
     assert len(config.load_state()["sessions"]) >= 2
     mine = client.cookies.get("zp_session")
     body = client.post(
-        "/api/account", json={"current_password": PASSWORD, "new_password": "kick-everyone-else"}
+        "/api/account", json={"current_password": PASSWORD, "new_password": "kick-everyone-else"},
     ).json()
     assert body["kicked"] >= 1
     assert list(config.load_state()["sessions"]) == [mine]
@@ -2548,7 +2548,7 @@ def test_domain_change_rejects_before_touching_anything(client, configured, home
 
     # 粘整条地址进来也要认 (人不会只输主机名): 协议 / 端口 / 路径 / 大小写 / 末尾的点
     body = client.post(
-        "/api/domain", json={"domain": "  HTTPS://New.Example.com:8899/panel?x=1  "}
+        "/api/domain", json={"domain": "  HTTPS://New.Example.com:8899/panel?x=1  "},
     ).json()
     assert "new.example.com" in body["error"], body       # 已归一化后再去解析
 
@@ -2843,7 +2843,7 @@ def test_geodata_update_failure_leaves_a_visible_reason(client, configured, home
     bogus = tmp_path / "bogus.dat"
     bogus.write_bytes(b"<!doctype html>404")
     monkeypatch.setattr(
-        geodata, "SOURCES", {name: [bogus.as_uri()] for name in geodata.MIN_BYTES}
+        geodata, "SOURCES", {name: [bogus.as_uri()] for name in geodata.MIN_BYTES},
     )
 
     body = client.post("/api/geodata/update").json()
@@ -2864,7 +2864,7 @@ def test_diagnose_reports_why_geodata_is_missing(client, configured, home, monke
     bogus = tmp_path / "bogus.dat"
     bogus.write_bytes(b"<!doctype html>404")
     monkeypatch.setattr(
-        geodata, "SOURCES", {name: [bogus.as_uri()] for name in geodata.MIN_BYTES}
+        geodata, "SOURCES", {name: [bogus.as_uri()] for name in geodata.MIN_BYTES},
     )
     client.post("/api/geodata/update")
 
@@ -2976,7 +2976,7 @@ def test_geodata_update_has_an_overall_deadline(configured, home, monkeypatch):
     from zeroproxy import geodata
 
     monkeypatch.setattr(
-        geodata, "SOURCES", {name: ["http://127.0.0.1:9/x"] for name in geodata.MIN_BYTES}
+        geodata, "SOURCES", {name: ["http://127.0.0.1:9/x"] for name in geodata.MIN_BYTES},
     )
     state = config.load_state()
     ok, detail, _ = geodata.update(state, validate=False, deadline=time.time() - 1)
@@ -3161,7 +3161,7 @@ def test_geodata_autoupdate_respects_explicit_opt_out(home, monkeypatch, tmp_pat
 
 
 needs_xray = pytest.mark.skipif(
-    not os.environ.get("ZP_XRAY_BIN"), reason="需要真实 xray 二进制 (ZP_XRAY_BIN)"
+    not os.environ.get("ZP_XRAY_BIN"), reason="需要真实 xray 二进制 (ZP_XRAY_BIN)",
 )
 
 
@@ -3174,7 +3174,7 @@ def _seed_geo_data(monkeypatch, tmp_path):
     for name in geodata.MIN_BYTES:
         (source / name).write_bytes(b"ZP" * 600_000)
     monkeypatch.setattr(
-        geodata, "SOURCES", {name: [(source / name).as_uri()] for name in geodata.MIN_BYTES}
+        geodata, "SOURCES", {name: [(source / name).as_uri()] for name in geodata.MIN_BYTES},
     )
     ok, detail, _ = geodata.update(config.load_state(), validate=False)
     assert ok, detail
@@ -3461,7 +3461,7 @@ def test_restart_services_restarts_even_when_all_nodes_are_off(client, configure
     monkeypatch.setattr(services, "is_prod", lambda: True)
     monkeypatch.setattr(services, "bin_path", lambda name: f"/usr/local/bin/{name}")
     monkeypatch.setattr(
-        services, "run", lambda cmd, timeout=120, env=None: (calls.append(list(cmd)), (True, "ok"))[1]
+        services, "run", lambda cmd, timeout=120, env=None: (calls.append(list(cmd)), (True, "ok"))[1],
     )
 
     state = config.load_state()
@@ -3484,7 +3484,7 @@ def test_restart_services_skips_services_that_are_not_installed(client, configur
     monkeypatch.setattr(services, "bin_path", lambda name: None)
     monkeypatch.setattr(services, "service_state", lambda name: "not-installed")
     monkeypatch.setattr(
-        services, "run", lambda cmd, timeout=120, env=None: (calls.append(list(cmd)), (True, "ok"))[1]
+        services, "run", lambda cmd, timeout=120, env=None: (calls.append(list(cmd)), (True, "ok"))[1],
     )
 
     state = config.load_state()
@@ -3700,7 +3700,7 @@ def test_xray_stats_are_fresh_on_the_next_dashboard_sample(home, monkeypatch):
         (
             '{"stat":[{"name":"inbound>>>vless-reality>>>traffic>>>uplink","value":100}]}',
             '{"stat":[{"name":"inbound>>>vless-reality>>>traffic>>>uplink","value":200}]}',
-        )
+        ),
     )
     times = iter((100.0, 120.0))
     monkeypatch.setattr(services, "bin_path", lambda name: "/usr/bin/xray")
@@ -3751,7 +3751,7 @@ def test_subscription_returns_while_xray_stats_refresh(client, configured, monke
 
 
 def test_apply_verify_listeners_polls_quickly_instead_of_waiting_a_full_round(
-    client, configured, monkeypatch
+    client, configured, monkeypatch,
 ):
     """重启 Xray 后端口要 ~0.7s 才起来, 校验必须快速轮询 (v2.6.9)。
 
@@ -4472,7 +4472,7 @@ def test_install_sh_hands_a_dropping_ssh_session_off_to_a_detached_run(tmp_path)
             **extra,
         }
         return subprocess.run(
-            ["bash", str(harness)], env=env, capture_output=True, text=True, timeout=60
+            ["bash", str(harness)], env=env, capture_output=True, text=True, timeout=60,
         )
 
     # (a) SSH 会话里: 交给独立会话, 子进程的输出落在日志里, 本进程到此为止
@@ -4529,11 +4529,11 @@ def test_first_paint_says_what_it_is_waiting_for():
     html = open(os.path.join(REPO_ROOT, "backend", "static", "index.html"), encoding="utf-8").read()
     assert 'id="bootNote"' in html and "正在连接面板" in html
     dom = open(
-        os.path.join(REPO_ROOT, "backend", "static", "app", "lib", "dom.js"), encoding="utf-8"
+        os.path.join(REPO_ROOT, "backend", "static", "app", "lib", "dom.js"), encoding="utf-8",
     ).read()
     assert re.search(r'const boot = \$\("#bootNote"\)', dom), "show() 要把它收掉"
     css = open(
-        os.path.join(REPO_ROOT, "backend", "static", "app", "style", "base.css"), encoding="utf-8"
+        os.path.join(REPO_ROOT, "backend", "static", "app", "style", "base.css"), encoding="utf-8",
     ).read()
     assert ".boot-note" in css
 
@@ -4712,7 +4712,7 @@ def test_hsts_and_no_store_only_where_they_belong(client):
 def test_cross_origin_writes_are_rejected(client, configured):
     """写接口的 Origin 校验 (P3-11): 浏览器跨源写请求 403, 无 Origin 照旧放行。"""
     bad = client.post(
-        "/api/nodes/trojan/toggle", headers={"origin": "https://evil.example.com"}
+        "/api/nodes/trojan/toggle", headers={"origin": "https://evil.example.com"},
     )
     assert bad.status_code == 403
     # 同源 (TestClient 的 base_url) 放行
@@ -4758,7 +4758,7 @@ def test_setup_refuses_without_token_when_initialization_traces_exist(client, co
 def test_setup_still_works_without_token_on_a_clean_machine(client):
     """本地开发 (dev.sh) 没有引导令牌也能初始化 —— 干净机器不该被门禁误伤。"""
     response = client.post(
-        "/api/setup", json={"domain": DOMAIN, "username": USERNAME, "password": PASSWORD}
+        "/api/setup", json={"domain": DOMAIN, "username": USERNAME, "password": PASSWORD},
     )
     assert response.status_code == 200, response.text
 
@@ -4797,7 +4797,7 @@ def test_login_rate_limit_ignores_spoofed_real_ip_from_loopback(monkeypatch):
                 "server": ("127.0.0.1", config.PANEL_BIND_PORT),
                 "client": (peer, 45678),
                 "headers": [(b"x-real-ip", b"9.9.9.9")],
-            }
+            },
         )
 
     assert routes._login_rate_limit_key(make("127.0.0.1")) == "loopback"
@@ -4884,7 +4884,7 @@ def test_install_cert_passes_the_deploy_hook_to_certbot(home, monkeypatch):
     monkeypatch.setattr(services, "is_prod", lambda: True)
     monkeypatch.setattr(services, "renew_hook_dir", lambda: str(home / "renew-hooks"))
     monkeypatch.setattr(
-        services.shutil, "which", lambda name: "/usr/bin/certbot" if name == "certbot" else None
+        services.shutil, "which", lambda name: "/usr/bin/certbot" if name == "certbot" else None,
     )
 
     def fake_run(cmd, timeout=120, env=None):
@@ -4916,7 +4916,7 @@ def test_diagnose_merges_chain_quic_items(client, configured, monkeypatch):
                 "detail": "1 条内层 QUIC 链路来自旧配对码",
                 "hint": "重新配对",
                 "fixable": True,
-            }
+            },
         ]
 
     monkeypatch.setattr(chain, "diagnose_items", fake_items, raising=False)
@@ -5006,7 +5006,7 @@ def test_reenabling_an_unpinned_quic_entry_is_rejected(client, configured):
                 "transport": "hysteria2", "hy_port": 8448, "hy_pw": "pw",
                 "hy_sni": "exit.example.com", "hy_cert_sha256": "",
                 "enabled": False, "created_at": 0, "last_probe": {},
-            }
+            },
         ]
         config.save_state(state)
     res = client.post("/api/chain/entries/old", json={"enabled": True})

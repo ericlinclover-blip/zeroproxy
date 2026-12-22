@@ -149,7 +149,7 @@ def audit(state: dict, action: str, detail: str = "", actor: str = "") -> None:
             "detail": detail,
             "actor": actor,
             "count": 1,
-        }
+        },
     )
     overflow = len(entries) - AUDIT_MAX
     if overflow > 0:

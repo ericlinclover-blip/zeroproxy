@@ -134,7 +134,7 @@ def render(
         raise ValueError(
             "没有 dae 能用的节点"
             + (f" (跳过了: {', '.join(skipped)})" if skipped else "")
-            + " —— 至少启用一个 Reality / Trojan / Hysteria 2 / WS 节点再试"
+            + " —— 至少启用一个 Reality / Trojan / Hysteria 2 / WS 节点再试",
         )
     lines: list[str] = []
     add = lines.append
@@ -252,7 +252,7 @@ def render(
     else:
         add(
             "    dip(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, "
-            "169.254.0.0/16, 'fc00::/7', 'fe80::/10') -> direct"
+            "169.254.0.0/16, 'fc00::/7', 'fe80::/10') -> direct",
         )
     # 广告防误杀白名单 (优先级高于任何广告拦截规则)
     allowlist = share_links.ad_allowlist_of(state)

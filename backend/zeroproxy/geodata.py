@@ -18,6 +18,7 @@ GitHub Release 资产在国内网络常不可达, 因此按"多镜像顺序回�
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
@@ -254,7 +255,7 @@ def _validate(geo_dir_path: str) -> tuple[bool, str]:
                 "port": 1,
                 "protocol": "dokodemo-door",
                 "settings": {"address": "127.0.0.1"},
-            }
+            },
         ],
         "outbounds": [
             {"protocol": "freedom", "tag": "direct"},
@@ -388,7 +389,7 @@ def dataset_info(*, timeout: int = META_TIMEOUT) -> tuple[bool, dict]:
     for url in META_SOURCES:
         try:
             request = urllib.request.Request(
-                url, headers={"User-Agent": UA, "Accept": "application/vnd.github+json"}
+                url, headers={"User-Agent": UA, "Accept": "application/vnd.github+json"},
             )
             with urllib.request.urlopen(request, timeout=timeout) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
@@ -454,10 +455,8 @@ def record_check(state: dict, report: dict, meta: dict | None = None) -> None:
         slot = files.setdefault(name, {})
         slot["sha256"] = local
         if not slot.get("size"):
-            try:
+            with contextlib.suppress(OSError):
                 slot["size"] = os.path.getsize(file_path(name))
-            except OSError:
-                pass
     if meta:
         geo["dataset"] = meta
 
@@ -486,10 +485,8 @@ def atomic_install(src: str, dst: str) -> None:
         shutil.copyfile(src, tmp)
         os.replace(tmp, dst)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp)
-        except OSError:
-            pass
         raise
 
 
@@ -674,7 +671,7 @@ def _xray_test(cfg_path: str) -> tuple[bool | None, str]:
     if not binary:
         return None, "xray 二进制不可用"
     ok, out = services.run(
-        [binary, "-test", "-c", cfg_path], timeout=60, env={"XRAY_LOCATION_ASSET": geo_dir()}
+        [binary, "-test", "-c", cfg_path], timeout=60, env={"XRAY_LOCATION_ASSET": geo_dir()},
     )
     return ok, (out.strip().splitlines() or [""])[-1][:160]
 
@@ -760,7 +757,7 @@ def _main(argv: list[str]) -> int:
                 verdict = "一致" if entry["match"] else "不一致"
             print(
                 f"[zeroproxy-geodata] {name}: 本地 {entry['local'][:12] or '(缺失)'}"
-                f" / 上游 {entry['expected'][:12] or '(不可用)'} → {verdict}"
+                f" / 上游 {entry['expected'][:12] or '(不可用)'} → {verdict}",
             )
         if report["up_to_date"] is None:
             print(f"[zeroproxy-geodata] 结论: 无法判断 ({report['error']})")

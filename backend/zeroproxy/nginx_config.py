@@ -380,7 +380,7 @@ def build_setup_nginx_conf(state: dict, hosts: list[str] | tuple[str, ...]) -> s
 
 
 def write_setup_nginx_conf(
-    state: dict, hosts: list[str] | tuple[str, ...]
+    state: dict, hosts: list[str] | tuple[str, ...],
 ) -> tuple[bool, str]:
     """写入初始化阶段配置, 返回 (是否写入 /etc, 实际路径或说明)。"""
     from . import services
@@ -422,7 +422,7 @@ def write_nginx_conf(state: dict) -> tuple[bool, str]:
     # 伪造主页 (443 非代理路径返回, 技术文档 §3.3 模块四)
     os.makedirs(p["www"], exist_ok=True)
     config.atomic_write_text(
-        os.path.join(p["www"], "index.html"), build_fake_index(state), mode=0o644
+        os.path.join(p["www"], "index.html"), build_fake_index(state), mode=0o644,
     )
     if not services.is_prod():
         return False, p["nginx_home"]

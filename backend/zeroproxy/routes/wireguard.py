@@ -108,7 +108,7 @@ def _wg_sync_and_persist(
             "ok": bool(ok),
             "detail": f"{step_detail} · {sync_detail}" if step_detail else sync_detail,
             "ms": int((time.time() - started) * 1000),
-        }
+        },
     ]
     if not ok:
         steps[0]["runtime_rolled_back"] = restored
@@ -275,10 +275,10 @@ def wireguard_settings(payload: WireGuardSettingsIn, request: Request):
                 "name": "放行 WireGuard 端口",
                 "ok": True,
                 "detail": services.open_firewall_port(
-                    int((fresh.get("wireguard") or {}).get("port") or 0), "udp"
+                    int((fresh.get("wireguard") or {}).get("port") or 0), "udp",
                 ),
                 "ms": 0,
-            }
+            },
         )
     return _wg_reply(fresh, request, steps)
 
@@ -460,7 +460,7 @@ def wireguard_peer_config(peer_id: str, request: Request, inline: int = 0, awg: 
     is_awg = (bool(wg.get("awg_enabled")) if awg_flag is None else awg_flag) and not peer.get("compat")
     prefix = "zeroproxy-awg" if is_awg else "zeroproxy-wg"
     return _wg_text_response(
-        text, f"{prefix}-{peer_id}.conf", inline=bool(inline)
+        text, f"{prefix}-{peer_id}.conf", inline=bool(inline),
     )
 
 @router.get("/api/wireguard/peers/{peer_id}/qr")
@@ -490,7 +490,7 @@ def wireguard_peer_one_time(peer_id: str, request: Request, awg: int | None = No
         if token is None:
             return _err("客户端不存在", 404)
         config.audit(
-            state, "wireguard_one_time", str(peer.get("name")), actor=_client_ip(request)
+            state, "wireguard_one_time", str(peer.get("name")), actor=_client_ip(request),
         )
         save_state(state)
         suffix = "" if awg is None else f"?awg={int(bool(awg))}"

@@ -107,7 +107,7 @@ LOGIN_MAX_BLOCK = 300
 HOP_OFFSETS = (0, 1000, 2000)
 
 _DOMAIN_RE = re.compile(
-    r"^(?=.{4,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+    r"^(?=.{4,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$",
 )
 _SNI_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)+$")
 _URL_RE = re.compile(r"^https?://[^\s\"'<>]+$")
@@ -130,7 +130,7 @@ def _add_step(steps: list[dict], name: str, fn, state: dict, timeout: int = 120)
     except Exception as exc:  # noqa: BLE001
         ok, detail = False, f"异常: {exc}"
     steps.append(
-        {"name": name, "ok": ok, "detail": detail, "ms": int((time.time() - start) * 1000)}
+        {"name": name, "ok": ok, "detail": detail, "ms": int((time.time() - start) * 1000)},
     )
     return ok
 
@@ -417,7 +417,7 @@ def _persist_jobs_locked(home: str) -> None:
     records = []
     for job in _APPLY_JOBS.values():
         if job.get("home") == home:
-            records.append({key: value for key, value in job.items() if key not in {"token", "home"}})
+            records.append({key: value for key, value in job.items() if key not in {"token", "home"}})  # noqa: PERF401
     records.sort(key=lambda item: item.get("started_at", 0))
     config.atomic_write_text(os.path.join(home, "data", "apply-jobs.json"),
                              json.dumps(records[-32:], ensure_ascii=False), mode=0o600)
@@ -482,7 +482,7 @@ def _job_update(job_id: str, **fields) -> None:
             _persist_jobs_locked(job.get("home") or paths()["home"])
 
 def _new_job(
-    request: Request | None, total: int, current: str, kind: str = "apply"
+    request: Request | None, total: int, current: str, kind: str = "apply",
 ) -> tuple[str, dict]:
     """登记一个后台任务, 返回 (id, 快照)。所有长耗时闭环共用这张表。"""
     with _APPLY_JOBS_LOCK:
@@ -571,7 +571,7 @@ def _run_apply_job(job_id: str, after=None, on_result=None) -> None:
             steps = apply.reapply(
                 state,
                 progress=lambda index, total, name: _job_update(
-                    job_id, index=index + 1, total=total, current=name
+                    job_id, index=index + 1, total=total, current=name,
                 ),
             )
             _job_update(job_id, applied_revision=(state.get("runtime") or {}).get("applied_revision", ""))
@@ -587,7 +587,7 @@ def _run_apply_job(job_id: str, after=None, on_result=None) -> None:
     _finish_job(job_id, steps, error)
 
 def _reapply_job(
-    state: dict, request: Request | None = None, after=None, on_result=None
+    state: dict, request: Request | None = None, after=None, on_result=None,
 ) -> tuple[list[dict], dict | None]:
     """落地闭环: 生产环境返回 ([], 任务描述) 让前端轮询; 同步模式返回 (steps, None)。
 
@@ -617,7 +617,7 @@ def _reapply_job(
     save_state(state)
     try:
         threading.Thread(
-            target=_run_apply_job, args=(job_id, after, on_result), name=f"zp-apply-{job_id}", daemon=True
+            target=_run_apply_job, args=(job_id, after, on_result), name=f"zp-apply-{job_id}", daemon=True,
         ).start()
     except Exception:
         if on_result is not None:

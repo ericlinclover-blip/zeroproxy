@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import subprocess
@@ -397,7 +398,7 @@ def test_entry_revalidates_local_port_after_the_probe(client, configured, monkey
         with config.locked():
             state = config.load_state()
             state.setdefault("chain", {}).setdefault("entries", []).append(
-                {"id": "intruder", "label": "抢端口", "local_port": chain.ENTRY_PORT_BASE}
+                {"id": "intruder", "label": "抢端口", "local_port": chain.ENTRY_PORT_BASE},
             )
             config.save_state(state)
         return _ok_probe()(target, timeout)
@@ -545,10 +546,8 @@ def _fake_http_over_socks5(parts: list[bytes], expect_host: bytes = b"echo.test"
             conn.sendall(b"\x05\x00")
             recv_exact(conn, 4 + 1 + len(expect_host) + 2)
             conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
-            try:
-                conn.recv(4096)          # 读掉 HTTP 请求
-            except OSError:
-                pass
+            with contextlib.suppress(OSError):
+                    conn.recv(4096)          # 读掉 HTTP 请求
             for index, part in enumerate(parts):
                 if index:
                     time.sleep(0.05)
@@ -977,7 +976,7 @@ def test_entry_quic_transport_wiring(client, configured, monkeypatch):
 
     # 切回 Reality: 出站变回 VLESS, 本地 socks 端口不再被引用
     back = client.post(
-        f"/api/chain/entries/{entry['id']}", json={"transport": "reality"}
+        f"/api/chain/entries/{entry['id']}", json={"transport": "reality"},
     ).json()
     same = back["chain"]["entries"][-1]
     assert same["transport"] == "reality"
@@ -1207,7 +1206,7 @@ def test_legacy_quic_entry_without_pin_is_flagged(client, configured):
     legacy = _quic_entry(state)
     _with_entries(state, legacy)
     assert chain.unpinned_quic_entries(state) == [
-        {"id": legacy["id"], "label": "旧 QUIC 落地", "host": "203.0.113.77", "port": 8448}
+        {"id": legacy["id"], "label": "旧 QUIC 落地", "host": "203.0.113.77", "port": 8448},
     ]
     items = {item["id"]: item for item in chain.diagnose_items(state)}
     assert items["chain_quic_pin"]["ok"] is False
@@ -1379,13 +1378,13 @@ def test_hysteria_validate_rejects_broken_configs(configured):
     wrong_auth = hysteria_config.validate(
         'listen: "0.0.0.0:8443"\n'
         'auth:\n  type: password\n  password: ""\n'
-        "tls:\n  cert: /tmp/c.pem\n  key: /tmp/k.pem\n"
+        "tls:\n  cert: /tmp/c.pem\n  key: /tmp/k.pem\n",
     )
     assert any("password" in problem for problem in wrong_auth)
     bad_listen = hysteria_config.validate(
         'listen: "0.0.0.0:99999"\n'
         'auth:\n  type: password\n  password: "x"\n'
-        "tls:\n  cert: /tmp/c.pem\n  key: /tmp/k.pem\n"
+        "tls:\n  cert: /tmp/c.pem\n  key: /tmp/k.pem\n",
     )
     assert any("端口" in problem for problem in bad_listen)
 

@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
 import os
@@ -307,7 +308,7 @@ def refresh_public_ip(timeout: float = 5.0) -> dict:
     for url in IP_ECHO_DIRECT:
         try:
             request = urllib.request.Request(
-                url, headers={"User-Agent": "ZeroProxy/2.0 (public-ip)"}
+                url, headers={"User-Agent": "ZeroProxy/2.0 (public-ip)"},
             )
             with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310 - 固定回显地址
                 body = resp.read(256).decode("utf-8", "replace")
@@ -321,7 +322,7 @@ def refresh_public_ip(timeout: float = 5.0) -> dict:
     with _PUBLIC_IP_LOCK:
         # 把时间戳推到"再等 PUBLIC_IP_RETRY 秒才算过期", 而不是记成刚成功过
         _PUBLIC_IP.update(
-            {"at": time.time() - PUBLIC_IP_TTL + PUBLIC_IP_RETRY, "detail": "回显服务不可达"}
+            {"at": time.time() - PUBLIC_IP_TTL + PUBLIC_IP_RETRY, "detail": "回显服务不可达"},
         )
     return {"ip": "", "ok": False}
 
@@ -389,15 +390,13 @@ def local_addresses() -> set[str]:
     去回显服务问 —— 换域名前的"这域名指向本机吗"判断两者都要看。
     """
     addrs = {"127.0.0.1", "::1"}
-    try:
+    with contextlib.suppress(OSError):
         addrs |= {str(info[4][0]) for info in socket.getaddrinfo(socket.gethostname(), None)}
-    except OSError:
-        pass
     return addrs
 
 
 def generate_self_signed(
-    host: str, cert_path: str, key_path: str, days: int = 3650
+    host: str, cert_path: str, key_path: str, days: int = 3650,
 ) -> tuple[bool, str]:
     """生成自签名证书 (域名或 IP)。certbot 不可用时的兜底方案。"""
     try:
@@ -430,7 +429,7 @@ def generate_self_signed(
                     serialization.Encoding.PEM,
                     serialization.PrivateFormat.TraditionalOpenSSL,
                     serialization.NoEncryption(),
-                )
+                ),
             )
         os.chmod(key_path, 0o600)
         return True, f"自签名证书 {host} ({days} 天)"
@@ -547,7 +546,7 @@ def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
             "not_after": int(time.time()) + 3650 * 86400,
         }
     return False, f"{detail}; {detail2}", {
-        "type": "none", "issuer": "", "cert_file": "", "key_file": "", "not_after": 0
+        "type": "none", "issuer": "", "cert_file": "", "key_file": "", "not_after": 0,
     }
 
 
@@ -866,7 +865,7 @@ def xray_config_test() -> tuple[bool, str]:
     if binary is None:
         return True, "跳过 (未安装 xray)"
     ok, out = run(
-        [binary, "-test", "-c", paths()["xray_config"]], timeout=60, env=xray_env()
+        [binary, "-test", "-c", paths()["xray_config"]], timeout=60, env=xray_env(),
     )
     summary = " ".join(out.split())
     if not ok:
@@ -910,7 +909,7 @@ def tcp_connect_ms(host: str, port: int, timeout: float = 3.0) -> tuple[bool, fl
 
 
 def tls_handshake_ms(
-    host: str, port: int, sni: str = "", timeout: float = 5.0
+    host: str, port: int, sni: str = "", timeout: float = 5.0,
 ) -> tuple[bool, float, str]:
     """TLS 握手耗时 (毫秒)。
 
@@ -1061,10 +1060,8 @@ def _socks5_tls_probe(proxy_port: int, host: str, port: int, timeout: float = 8.
         return False, -1.0, f"{type(exc).__name__}: {exc}"
     finally:
         if sock is not None:
-            try:
-                sock.close()
-            except OSError:  # pragma: no cover
-                pass
+            with contextlib.suppress(OSError):
+                    sock.close()
 
 
 def _dechunk(raw: bytes) -> bytes:
@@ -1086,7 +1083,7 @@ def _dechunk(raw: bytes) -> bytes:
 
 
 def socks5_http_get(
-    proxy_port: int, host: str, port: int = 80, path: str = "/", timeout: float = 8.0
+    proxy_port: int, host: str, port: int = 80, path: str = "/", timeout: float = 8.0,
 ) -> tuple[str, str]:
     """经本地 SOCKS5 隧道发一次 HTTP/1.1 GET, 返回 (正文, 说明)。
 
@@ -1157,10 +1154,8 @@ def socks5_http_get(
         return "", f"{type(exc).__name__}: {exc}"
     finally:
         if sock is not None:
-            try:
-                sock.close()
-            except OSError:  # pragma: no cover
-                pass
+            with contextlib.suppress(OSError):
+                    sock.close()
 
 
 def _cert_sha256_hex(cert_file: str) -> str:
@@ -1220,8 +1215,8 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
                         "address": "127.0.0.1",
                         "port": int(chain.get("local_port") or 0),
                         "users": [{"id": uuid, "encryption": "none", "flow": ""}],
-                    }
-                ]
+                    },
+                ],
             },
             "streamSettings": {
                 "network": "tcp",
@@ -1458,7 +1453,7 @@ def probe_all(state: dict, timeout: float = 4.0, deep: bool = False) -> dict:
                     results.append(futures[nid].result())
                 except Exception as exc:  # noqa: BLE001
                     results.append(
-                        {"node": nid, "ok": False, "kind": "?", "ms": None, "detail": f"探测异常: {exc}"}
+                        {"node": nid, "ok": False, "kind": "?", "ms": None, "detail": f"探测异常: {exc}"},
                     )
             dest_ok, dest_ms, dest_detail = dest.result()
 
@@ -1546,10 +1541,8 @@ def probe_reality_target(server_name: str, dest: str, timeout: float = 3.5) -> d
         }
     finally:
         if sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 sock.close()
-            except OSError:
-                pass
 
 
 def candidate_reality_targets(timeout: float = 3.5) -> list[dict]:
@@ -1578,7 +1571,7 @@ def candidate_reality_targets(timeout: float = 3.5) -> list[dict]:
                         "cert_bytes": 0,
                         "cert_safe": False,
                         "detail": f"探测异常: {exc}",
-                    }
+                    },
                 )
 
     def _rank(r: dict) -> tuple[int, int, float]:

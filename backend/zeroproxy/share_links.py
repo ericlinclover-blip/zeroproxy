@@ -445,7 +445,7 @@ def simulate_singbox_match(target: str, template: str, route: dict) -> dict:
         if rule.get("rule_set"):
             for tag in rule["rule_set"]:
                 if addr is None or tag == "cn-ip":
-                    unresolved.append(f"rule-set:{tag}")
+                    unresolved.append(f"rule-set:{tag}")  # noqa: PERF401
             continue
         if "ip_is_private" in rule:
             if addr is not None and any(addr in net for net in _PREVIEW_LOCAL_NETS):
@@ -819,7 +819,7 @@ def _pbk(public_key: str) -> str:
     """Reality pbk 参数要求 base64url 无填充 (state 中即该格式, 容错 std 输入)。"""
     if any(c in public_key for c in "+/") or public_key.endswith("="):
         raw = base64.urlsafe_b64decode(
-            public_key.replace("-", "+").replace("_", "/") + "=" * (-len(public_key) % 4)
+            public_key.replace("-", "+").replace("_", "/") + "=" * (-len(public_key) % 4),
         )
         return base64.urlsafe_b64encode(raw).decode().rstrip("=")
     return public_key
@@ -1191,7 +1191,7 @@ def _groups_for(names: list[str], tpl: str) -> list[dict]:
                 "lazy": False,
                 "tolerance": 50,
                 "proxies": names,
-            }
+            },
         )
     # 落地组: 成员是链式节点 (中转→落地)。
     # 两条以上链使用 fallback：只在入口不可用时切换，不因延迟波动改变登录出口。
@@ -1269,19 +1269,19 @@ def _clash_ad_rules(state: dict, geo: bool = True) -> list[str]:
     rules: list[str] = []
     allowlist = ad_allowlist_of(state)
     for d in allowlist:
-        rules.append(f"DOMAIN-SUFFIX,{d},{G_DIRECT}")
+        rules.append(f"DOMAIN-SUFFIX,{d},{G_DIRECT}")  # noqa: PERF401
     ad_cfg = ad_settings_of(state)
     if ad_cfg["block_ads"]:
         if geo:
             rules.append(f"GEOSITE,category-ads-all,{G_ADS}")
         for d in COMMERCIAL_ADS_DOMAINS:
-            rules.append(f"DOMAIN-SUFFIX,{d},{G_ADS}")
+            rules.append(f"DOMAIN-SUFFIX,{d},{G_ADS}")  # noqa: PERF401
     if ad_cfg["block_tracking"]:
         for d in TRACKING_DOMAINS:
-            rules.append(f"DOMAIN-SUFFIX,{d},{G_ADS}")
+            rules.append(f"DOMAIN-SUFFIX,{d},{G_ADS}")  # noqa: PERF401
     if ad_cfg["block_malicious"]:
         for d in MALICIOUS_DOMAINS:
-            rules.append(f"DOMAIN-SUFFIX,{d},{G_ADS}")
+            rules.append(f"DOMAIN-SUFFIX,{d},{G_ADS}")  # noqa: PERF401
     return rules
 
 
@@ -1567,7 +1567,7 @@ def clash_profile(
                 "# 分流数据库 (GeoIP / GeoSite) 随安装由面板下发, 已放在本目录; "
                 "geox-url 也指向面板, 无需访问 GitHub"
                 if geo
-                else "# 注意: 本机没有分流数据库, 这份配置不含国内直连与广告拦截规则"
+                else "# 注意: 本机没有分流数据库, 这份配置不含国内直连与广告拦截规则",
             )
     else:
         head = [
@@ -1760,7 +1760,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
                 "interval": "1m",
                 "tolerance": 50,
                 "idle_timeout": "30m",
-            }
+            },
         )
     # 同 Clash: 没有节点时 `♻️ 自动选择` 不存在, 选择组里不能引用它 (sing-box 会拒绝启动)
     select_members = _dedup(([G_AUTO] if tags else []) + tags + ["direct"])
@@ -1770,7 +1770,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "tag": G_SELECT,
             "outbounds": select_members,
             "default": tags[0] if tags else "direct",
-        }
+        },
     )
     outbounds.append(
         {
@@ -1778,7 +1778,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "tag": G_DIRECT,
             "outbounds": ["direct", G_SELECT],
             "default": "direct",
-        }
+        },
     )
     # 落地组: 成员是链式节点 (名字里带"链式"), 没有时兜底到"节点选择"。
     # 与 Clash 侧同义 —— 之前 sing-box 侧漏了这一组, 结果同一个订阅在手机上
@@ -1790,7 +1790,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "tag": G_AI,
             "outbounds": [G_LANDING],
             "default": G_LANDING,
-        }
+        },
     )
     outbounds.append(
         {
@@ -1798,7 +1798,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "tag": G_STREAMING,
             "outbounds": _dedup(([G_AUTO] if tags else []) + tags + [G_SELECT, "direct"]),
             "default": G_AUTO if tags else (tags[0] if tags else "direct"),
-        }
+        },
     )
     outbounds.append(
         {
@@ -1806,7 +1806,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "tag": G_LANDING,
             "outbounds": landing_tags + [G_SELECT],
             "default": landing_tags[0] if landing_tags else G_SELECT,
-        }
+        },
     )
     outbounds.append(
         {
@@ -1814,7 +1814,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "tag": G_FINAL,
             "outbounds": [G_SELECT, "direct"] if tpl != "direct" else ["direct", G_SELECT],
             "default": G_SELECT if tpl != "direct" else "direct",
-        }
+        },
     )
 
     custom = custom_rules_of(state)
@@ -1848,33 +1848,33 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             rules.append({"domain_suffix": list(MALICIOUS_DOMAINS), "action": "reject"})
         # 业务分流: AI 专线
         rules.append(
-            {"domain_suffix": list(AI_DOMAINS), "action": "route", "outbound": G_AI}
+            {"domain_suffix": list(AI_DOMAINS), "action": "route", "outbound": G_AI},
         )
         # 业务分流: 国际流媒体
         rules.append(
-            {"domain_suffix": list(STREAMING_DOMAINS), "action": "route", "outbound": G_STREAMING}
+            {"domain_suffix": list(STREAMING_DOMAINS), "action": "route", "outbound": G_STREAMING},
         )
         rules.append(
             {
                 "rule_set": [tag for tag, _ in STREAMING_RULE_SETS],
                 "action": "route",
                 "outbound": G_STREAMING,
-            }
+            },
         )
         # 业务分流: 纯净度检测 / 边缘人机验证 / 国际支付
         rules.append(
-            {"domain_suffix": list(PURITY_LANDING_DOMAINS), "action": "route", "outbound": G_LANDING}
+            {"domain_suffix": list(PURITY_LANDING_DOMAINS), "action": "route", "outbound": G_LANDING},
         )
         # 国内 App 直连: 域名那批**不依赖 rule-set**, 所以没有网络也能生效
         rules.append(
-            {"domain_suffix": list(CN_DIRECT_DOMAINS), "action": "route", "outbound": G_DIRECT}
+            {"domain_suffix": list(CN_DIRECT_DOMAINS), "action": "route", "outbound": G_DIRECT},
         )
         rules.append(
             {
                 "rule_set": [tag for tag, _ in CN_RULE_SETS] + ["cn-ip"],
                 "action": "route",
                 "outbound": G_DIRECT,
-            }
+            },
         )
         final = G_SELECT
     elif tpl == "global":
@@ -1917,7 +1917,7 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "tag": "mixed-in",
             "listen": "127.0.0.1",
             "listen_port": 2080,
-        }
+        },
     ]
     profile["outbounds"] = outbounds
     profile["route"] = route

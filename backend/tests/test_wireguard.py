@@ -281,7 +281,7 @@ def test_settings_validation_and_locked_subnet(client, configured):
     assert client.post("/api/wireguard/settings", json={"dns": "not-an-ip"}).status_code == 400
     assert client.post("/api/wireguard/settings", json={"endpoint": "http://x"}).status_code == 400
     assert client.post(
-        "/api/wireguard/settings", json={"subnet": "10.10.0.0/24"}
+        "/api/wireguard/settings", json={"subnet": "10.10.0.0/24"},
     ).status_code == 200
 
     client.post("/api/wireguard/settings", json={"enabled": True})
@@ -296,7 +296,7 @@ def test_peer_patch_rejects_bad_allowed_ips(client, configured):
     body = client.post("/api/wireguard/peers", json={"name": "phone"}).json()
     peer_id = body["peer_id"]
     bad = client.post(
-        f"/api/wireguard/peers/{peer_id}", json={"allowed_ips": "definitely-not-cidr"}
+        f"/api/wireguard/peers/{peer_id}", json={"allowed_ips": "definitely-not-cidr"},
     )
     assert bad.status_code == 400
 
@@ -307,7 +307,7 @@ def test_peer_compat_toggle_updates_both_sides(client, configured):
     peer_id = body["peer_id"]
     assert "PresharedKey" in body["config"]
     changed = client.post(
-        f"/api/wireguard/peers/{peer_id}", json={"compat": True}
+        f"/api/wireguard/peers/{peer_id}", json={"compat": True},
     ).json()
     assert changed["wireguard"]["peers"][0]["compat"] is True
     assert "PresharedKey" not in changed["config"]

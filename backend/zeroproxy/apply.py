@@ -101,7 +101,7 @@ def add_step(steps: list[dict], name: str, fn, state: dict, timeout: int = 120) 
     except Exception as exc:  # noqa: BLE001
         ok, detail = False, f"异常: {exc}"
     steps.append(
-        {"name": name, "ok": bool(ok), "detail": detail, "ms": int((time.time() - start) * 1000)}
+        {"name": name, "ok": bool(ok), "detail": detail, "ms": int((time.time() - start) * 1000)},
     )
     return bool(ok)
 
@@ -196,7 +196,7 @@ def ensure_reality_settings(state: dict, timeout: int = 0) -> tuple[bool, str]:
         reality["server_name"] = config.DEFAULT_REALITY_SNI
         notes.append(
             f"伪装目标仍是旧默认值 (证书链超过 REALITY 的 8KB 缓冲, 握手必然失败) → "
-            f"已换成 {config.DEFAULT_REALITY_SNI}"
+            f"已换成 {config.DEFAULT_REALITY_SNI}",
         )
 
     if notes:
@@ -233,7 +233,7 @@ def gen_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:
 
 
 def gen_setup_nginx(
-    state: dict, hosts: list[str] | tuple[str, ...], timeout: int = 0
+    state: dict, hosts: list[str] | tuple[str, ...], timeout: int = 0,
 ) -> tuple[bool, str]:
     """写入可重试的初始化入口, 不提前生成需要正式证书的 443 配置。"""
     previous = _snapshot_nginx_files()
@@ -295,7 +295,7 @@ def gen_wireguard(state: dict, timeout: int = 0) -> tuple[bool, str]:
 
 
 def restart_services(
-    state: dict, timeout: int = 0, changed: set[str] | None = None
+    state: dict, timeout: int = 0, changed: set[str] | None = None,
 ) -> tuple[bool, str]:
     """按新配置收敛服务; 三个服务并发重启。
 
@@ -511,7 +511,7 @@ def _wanted_ports(state: dict) -> list[tuple[int, str, str]]:
         want.append((int(exit_cfg["port"]), "tcp", "链式落地端入站"))
     for entry in chain_cfg.get("entries") or []:
         if entry.get("enabled", True) and entry.get("local_port"):
-            want.append((int(entry["local_port"]), "tcp", f"链式中转入站 ({entry.get('label') or entry.get('id')})"))
+            want.append((int(entry["local_port"]), "tcp", f"链式中转入站 ({entry.get('label') or entry.get('id')})"))  # noqa: PERF401
     if state.get("domain"):
         want.append((443, "tcp", "Nginx 443 (WS 入口)"))
     return want
@@ -545,12 +545,12 @@ def _ports_that_must_be_closed(state: dict) -> list[tuple[int, str, str]]:
         out.append((int(exit_cfg["port"]), "tcp", "链式落地端入站"))
     for entry in chain_cfg.get("entries") or []:
         if entry.get("local_port") and not entry.get("enabled", True):
-            out.append(
+            out.append(  # noqa: PERF401
                 (
                     int(entry["local_port"]),
                     "tcp",
                     f"链式中转入站 ({entry.get('label') or entry.get('id')})",
-                )
+                ),
             )
     return out
 
@@ -640,7 +640,7 @@ def verify_listeners(state: dict, timeout: int = 0) -> tuple[bool, str]:
     if still_open:
         problems.append(
             "以下端口已停用却仍在监听 (内核没按新配置重启, 或被其它进程占用): "
-            + ", ".join(still_open)
+            + ", ".join(still_open),
         )
     # WireGuard 的接口本身也要在: 端口是内核 UDP socket, 接口没建起来时端口可能
     # 还被一个半启动的进程占着, 只看端口会误判成"已生效"。
@@ -736,7 +736,7 @@ def _merge_audit(fresh: list, mine: list) -> list:
     merged = list(fresh)
     for entry in mine:
         if isinstance(entry, dict) and entry.get("id") not in seen:
-            merged.append(entry)
+            merged.append(entry)  # noqa: PERF401
     merged.sort(key=lambda e: (e.get("id") if isinstance(e, dict) else 0) or 0)
     return merged
 

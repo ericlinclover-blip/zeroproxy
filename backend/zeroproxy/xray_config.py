@@ -180,7 +180,7 @@ def _trojan_inbound(state: dict) -> dict:
                 # Xray 25+ 的 TLSCertConfig 里 `certificate`/`key` 已改为 []string
                 # (内联 PEM 内容), 证书路径必须用 certificateFile / keyFile。
                 "certificates": [
-                    {"certificateFile": cert["cert_file"], "keyFile": cert["key_file"]}
+                    {"certificateFile": cert["cert_file"], "keyFile": cert["key_file"]},
                 ],
             },
         },
@@ -203,7 +203,7 @@ def cert_usable(state: dict) -> bool:
     """证书是否可用于 Trojan 入站 (文件存在)。"""
     cert = state["cert"]
     return cert.get("type") in ("letsencrypt", "selfsigned") and bool(
-        cert.get("cert_file") and cert.get("key_file") and os.path.exists(cert["cert_file"])
+        cert.get("cert_file") and cert.get("key_file") and os.path.exists(cert["cert_file"]),
     )
 
 
@@ -337,8 +337,8 @@ def chain_entry_outbound(entry: dict, state: dict | None = None) -> dict:
             "protocol": "socks",
             "settings": {
                 "servers": [
-                    {"address": "127.0.0.1", "port": int(entry.get("hy_socks_port") or 0)}
-                ]
+                    {"address": "127.0.0.1", "port": int(entry.get("hy_socks_port") or 0)},
+                ],
             },
             "streamSettings": {"network": "tcp", "sockopt": _outbound_sockopt(state)},
         }
@@ -355,10 +355,10 @@ def chain_entry_outbound(entry: dict, state: dict | None = None) -> dict:
                             "id": entry["uuid"],
                             "encryption": "none",
                             "flow": "",
-                        }
+                        },
                     ],
-                }
-            ]
+                },
+            ],
         },
         "streamSettings": {
             "network": "tcp",
@@ -444,7 +444,7 @@ def build_xray_config(state: dict) -> dict:
                 "protocol": "freedom",
                 "tag": "direct",
                 "settings": {"domainStrategy": "UseIPv4"},
-            }
+            },
         ],
         "routing": {
             "domainStrategy": "IPOnDemand" if state.get("geodata", {}).get("block_private", True) else "AsIs",
@@ -505,7 +505,7 @@ def build_xray_config(state: dict) -> dict:
                 "selector": ["chain-out-"],
                 "fallbackTag": f"chain-out-{(default_entry or {}).get('id')}",
                 "strategy": {"type": failover},
-            }
+            },
         ]
     if default_entry is not None:
         tags = local_inbound_tags(state)
@@ -522,7 +522,7 @@ def build_xray_config(state: dict) -> dict:
                 "type": "field",
                 "inboundTag": [chain_node_id(entry)],
                 "outboundTag": f"chain-out-{entry['id']}",
-            }
+            },
         )
     # Add independent identities to ordinary and chain-entry client-facing
     # inbounds only. Chain-exit service credentials remain isolated.

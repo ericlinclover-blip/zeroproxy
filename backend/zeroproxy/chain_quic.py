@@ -37,6 +37,7 @@ hysteria 客户端把 SOCKS5 交给 Xray 当出站 —— 两个角色都是"按
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -382,10 +383,8 @@ def _terminate(proc: subprocess.Popen, timeout: float = 4.0) -> None:
     try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:  # pragma: no cover - 兜底
-        try:
+        with contextlib.suppress(OSError):
             proc.kill()
-        except OSError:
-            pass
 
 
 def _cmdline(pid: int) -> str:
@@ -473,10 +472,8 @@ def _write_config(key: str, text: str) -> str:
     path = os.path.join(base, f"{key}.yaml")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
-    try:
-        os.chmod(path, 0o600)   # 里面有密码
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)   # 里面有密码
     return path
 
 
@@ -511,10 +508,8 @@ def _stop(key: str) -> None:
     if item:
         _terminate(item[0])
     for path in (_pid_path(key),):
-        try:
+        with contextlib.suppress(OSError):
             os.remove(path)
-        except OSError:
-            pass
 
 
 def running(key: str) -> bool:
@@ -541,7 +536,7 @@ def desired(state: dict) -> list[dict]:
     exit_cfg = (state.get("chain") or {}).get("exit") or {}
     if exit_cfg.get("enabled") and exit_cfg.get("hy_enabled"):
         out.append(
-            {"key": "exit", "mode": "server", "yaml": server_config(state), "label": "落地端 QUIC"}
+            {"key": "exit", "mode": "server", "yaml": server_config(state), "label": "落地端 QUIC"},
         )
     for entry in (state.get("chain") or {}).get("entries") or []:
         if not entry.get("enabled", True) or entry.get("transport") != "hysteria2":
@@ -559,7 +554,7 @@ def desired(state: dict) -> list[dict]:
                 "mode": "client",
                 "yaml": client_config(entry, state),
                 "label": f"内层 QUIC · {entry.get('label') or entry.get('host')}",
-            }
+            },
         )
     return out
 
@@ -727,10 +722,8 @@ def start_temp_client(entry: dict, socks_port: int, state: dict | None = None) -
     cfg_path = os.path.join(base, "probe.yaml")
     with open(cfg_path, "w", encoding="utf-8") as fh:
         fh.write(temp_client_config(entry, socks_port, state))
-    try:
+    with contextlib.suppress(OSError):
         os.chmod(cfg_path, 0o600)
-    except OSError:
-        pass
     with open(os.path.join(base, "probe.log"), "a", encoding="utf-8") as probe_log:
         proc = subprocess.Popen(
             [str(binary() or ""), "client", "-c", cfg_path, "--disable-update-check"],

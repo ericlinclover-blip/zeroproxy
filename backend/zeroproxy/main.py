@@ -110,10 +110,8 @@ def _geodata_loop(stop: threading.Event) -> None:
     if stop.wait(GEODATA_FIRST_DELAY):
         return
     while not stop.is_set():
-        try:
-            _geodata_once()
-        except Exception:  # noqa: BLE001 — 后台任务绝不能因异常退出
-            pass
+        with contextlib.suppress(Exception):
+                _geodata_once()
         if stop.wait(GEODATA_CHECK_INTERVAL):
             return
 
@@ -143,10 +141,8 @@ def _wireguard_loop(stop: threading.Event) -> None:
     if os.environ.get("ZP_WIREGUARD_AUTO", "1") == "0":
         return
     while not stop.wait(WIREGUARD_CHECK_INTERVAL):
-        try:
-            _wireguard_once()
-        except Exception:  # 后台单次失败不终止后续回收
-            pass
+        with contextlib.suppress(Exception):
+                _wireguard_once()
 
 
 def _cert_once() -> None:
@@ -185,10 +181,8 @@ def _cert_loop(stop: threading.Event) -> None:
     if stop.wait(CERT_FIRST_DELAY):
         return
     while not stop.is_set():
-        try:
-            _cert_once()
-        except Exception:  # 后台单次失败不终止后续检查
-            pass
+        with contextlib.suppress(Exception):
+                _cert_once()
         if stop.wait(CERT_CHECK_INTERVAL):
             return
 
@@ -221,12 +215,12 @@ async def lifespan(app: FastAPI):
     # 链式内层 QUIC (Hysteria 2) 的进程由面板托管: systemd 重启面板会把子进程一起
     # 收走, 这里在启动时对齐一次 (并把上次崩溃留下的孤儿清掉), 之后由看门线程兜底。
     keeper = threading.Thread(
-        target=chain_quic.supervisor_loop, args=(stop,), daemon=True, name="zp-chain-quic"
+        target=chain_quic.supervisor_loop, args=(stop,), daemon=True, name="zp-chain-quic",
     )
     keeper.start()
     # WireGuard 到期回收 (每 60 秒看一次; 没有启用或没有到期 peer 时什么也不做)
     threading.Thread(
-        target=_wireguard_loop, args=(stop,), daemon=True, name="zp-wireguard"
+        target=_wireguard_loop, args=(stop,), daemon=True, name="zp-wireguard",
     ).start()
     # 证书自动续期 (每小时检查; ≤14 天才真正跑 certbot --force-renewal)
     threading.Thread(target=_cert_loop, args=(stop,), daemon=True, name="zp-cert").start()
@@ -234,7 +228,7 @@ async def lifespan(app: FastAPI):
     # 弹性 IP), 只能问一次外部回显服务。启动时先读, 免得用户打开面板看到一片"—";
     # 之后由 services 按 TTL 在后台自己刷。ZP_PUBLIC_IP=0 可整体关闭 (测试离线跑)。
     threading.Thread(
-        target=services.refresh_public_ip, daemon=True, name="zp-public-ip"
+        target=services.refresh_public_ip, daemon=True, name="zp-public-ip",
     ).start()
     try:
         yield
@@ -365,7 +359,7 @@ def create_app() -> FastAPI:
     #: 不可能命中上一版的缓存 (下面的 index() 会把 index.html 里的 /static/ 改写掉)。
     static_prefix = f"/static/v{__version__}"
     app = FastAPI(
-        title="ZeroProxy", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan
+        title="ZeroProxy", version=__version__, docs_url=None, redoc_url=None, lifespan=lifespan,
     )
 
     @app.middleware("http")
@@ -380,7 +374,7 @@ def create_app() -> FastAPI:
             origin = (request.headers.get("origin") or "").strip()
             if origin and not _same_origin(origin, request):
                 return JSONResponse(
-                    {"error": "跨源写请求被拒绝 (Origin 与面板地址不一致)"}, status_code=403
+                    {"error": "跨源写请求被拒绝 (Origin 与面板地址不一致)"}, status_code=403,
                 )
         response = await call_next(request)
         for key, value in headers.items():

@@ -171,7 +171,7 @@ def test_xray_chain_multi_exit_failover_observatory_and_balancer(client, configu
             "selector": ["chain-out-"],
             "fallbackTag": "chain-out-us1",
             "strategy": {"type": "leastPing"},
-        }
+        },
     ]
     assert any(r.get("balancerTag") == "chain-balancer" for r in lp_cfg["routing"]["rules"])
 
@@ -210,7 +210,7 @@ def test_dae_config_multi_group_landing_routing_with_chain_exits(client, configu
             "sni": "www.cloudflare.com",
             "transport": "reality",
             "enabled": True,
-        }
+        },
     ]
     state["routing"]["custom_rules"]["ai"] = ["custom-ai.example.com"]
     state["routing"]["custom_rules"]["landing"] = ["ip-check.example.com"]

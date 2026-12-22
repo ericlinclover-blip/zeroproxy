@@ -12,6 +12,7 @@ release 域名经常不可达, 用户看到的是"装到一半卡住"。所以�
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -575,13 +576,13 @@ def expected_sha256(asset: str) -> str:
     if asset.startswith("dae-linux-") and PERF_VERSION != PINNED_PERF_VERSION:
         supply_log(
             f"{asset}: PERF_VERSION={PERF_VERSION} 与固定摘要表 ({PINNED_PERF_VERSION}) 不一致"
-            " —— 这一档没有可信锚点, 只过体积 / 完整性闸门"
+            " —— 这一档没有可信锚点, 只过体积 / 完整性闸门",
         )
         return ""
     if asset.startswith("mihomo-linux-") and CORE_VERSION != PINNED_CORE_VERSION:
         supply_log(
             f"{asset}: CORE_VERSION={CORE_VERSION} 与固定摘要表 ({PINNED_CORE_VERSION}) 不一致"
-            " —— 这一档没有可信锚点, 只过体积 / 完整性闸门"
+            " —— 这一档没有可信锚点, 只过体积 / 完整性闸门",
         )
         return ""
     return PINNED_SHA256.get(asset, "")
@@ -601,7 +602,7 @@ def verify_asset(path: str, asset: str, *, kind: str = "上游资产") -> tuple[
     actual = core_sha256(path)
     if not expected:
         supply_log(
-            f"{kind} {asset} 没有固定摘要可校验 (sha256={actual or '?'}), 按未校验放行"
+            f"{kind} {asset} 没有固定摘要可校验 (sha256={actual or '?'}), 按未校验放行",
         )
         return True, "未校验 (没有固定摘要)"
     if not actual:
@@ -702,12 +703,12 @@ def ensure_core_async(arch: str) -> dict:
         })
     try:
         threading.Thread(
-            target=_prefetch, args=(arch,), daemon=True, name=f"zp-core-{arch}"
+            target=_prefetch, args=(arch,), daemon=True, name=f"zp-core-{arch}",
         ).start()
     except Exception as exc:  # noqa: BLE001 — 线程起不来不能让状态永远停在"下载中"
         with CORE_LOCK:
             CORE_STATE.setdefault(arch, {}).update(
-                {"state": "error", "error": f"无法启动后台任务: {exc}", "done": int(time.time())}
+                {"state": "error", "error": f"无法启动后台任务: {exc}", "done": int(time.time())},
             )
     return core_state(arch)
 
@@ -799,13 +800,10 @@ def fetch_core(
                             if elapsed >= CORE_RATE_GRACE:
                                 rate = size / elapsed
                                 left_now = deadline - time.time()
-                                if total > size and left_now > 0:
-                                    needed = (total - size) / left_now
-                                else:
-                                    needed = rate
+                                needed = (total - size) / left_now if total > size and left_now > 0 else rate
                                 if rate < needed or rate < CORE_MIN_RATE_KB * 1024:
                                     raise TimeoutError(
-                                        f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)"
+                                        f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)",
                                     )
             if size < MIN_BYTES:
                 errors.append(f"{source} 体积异常 ({size} 字节)")
@@ -826,10 +824,8 @@ def fetch_core(
             errors.append(f"{source} {exc}")
         finally:
             if os.path.exists(tmp):
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(tmp)
-                except OSError:
-                    pass
     return False, "; ".join(errors)[-300:], ""
 
 
@@ -998,16 +994,16 @@ def ensure_geo_async(name: str) -> dict:
         if entry.get("state") == "error" and time.time() - failed_at < GEO_RETRY_AFTER:
             return dict(entry)
         entry.update(
-            {"state": "downloading", "error": "", "started": int(time.time()), "done": 0}
+            {"state": "downloading", "error": "", "started": int(time.time()), "done": 0},
         )
     try:
         threading.Thread(
-            target=_prefetch_geo, args=(name,), daemon=True, name=f"zp-geo-{name}"
+            target=_prefetch_geo, args=(name,), daemon=True, name=f"zp-geo-{name}",
         ).start()
     except Exception as exc:  # noqa: BLE001
         with GEO_LOCK_ASYNC:
             GEO_STATE.setdefault(name, {}).update(
-                {"state": "error", "error": f"无法启动后台任务: {exc}", "done": int(time.time())}
+                {"state": "error", "error": f"无法启动后台任务: {exc}", "done": int(time.time())},
             )
     with GEO_LOCK_ASYNC:
         return dict(GEO_STATE.get(name) or {})
@@ -1024,7 +1020,7 @@ def _prefetch_geo(name: str) -> None:
                 "state": "ready" if ok else "error",
                 "error": "" if ok else detail,
                 "done": int(time.time()),
-            }
+            },
         )
 
 
@@ -1046,7 +1042,7 @@ def cached_geo() -> list[dict]:
 
 
 def fetch_geo(
-    name: str, *, timeout: int = GEO_SOURCE_TIMEOUT, force: bool = False
+    name: str, *, timeout: int = GEO_SOURCE_TIMEOUT, force: bool = False,
 ) -> tuple[bool, str, str]:
     """按镜像顺序取一份分流数据库。返回 (ok, 说明, 本地路径)。
 
@@ -1112,7 +1108,7 @@ def fetch_geo(
                                 needed = rate if left_now <= 0 else (minimum - size) / left_now
                                 if rate < needed:
                                     raise TimeoutError(
-                                        f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)"
+                                        f"太慢: {rate / 1024:.0f} KB/s (换下一个镜像)",
                                     )
                 if size < minimum:
                     errors.append(f"{source} 体积异常 ({size} 字节)")
@@ -1126,10 +1122,8 @@ def fetch_geo(
                 errors.append(f"{source} {exc}")
             finally:
                 if os.path.exists(tmp):
-                    try:
+                    with contextlib.suppress(OSError):
                         os.remove(tmp)
-                    except OSError:
-                        pass
     return False, "; ".join(errors)[-300:], ""
 
 
@@ -1175,7 +1169,7 @@ def btf_minor(kver: str) -> str:
     return f"{parts[0]}.{parts[1]}"
 
 
-def btf_asset_pattern(ext: str) -> "re.Pattern[str]":
+def btf_asset_pattern(ext: str) -> re.Pattern[str]:
     """包名 → (内核版本, 架构)。两种包的命名不一样 (与上游发布件一致):
          apk: vmlinux-btf-6.12.103-r1-aarch64_cortex-a53.apk
          ipk: vmlinux-btf_6.6.151-r1_aarch64_cortex-a53.ipk
@@ -1334,7 +1328,7 @@ def btf_sums_lookup(asset: str, *, timeout: int = 25, deadline: float | None = N
 
 
 def btf_verify(
-    path: str, asset: str, digest: str = "", deadline: float | None = None
+    path: str, asset: str, digest: str = "", deadline: float | None = None,
 ) -> tuple[bool, str]:
     """BTF 包的摘要校验: 资产 digest > SHA256SUMS > (都没有) 如实记录后放行。"""
     if not SUPPLY_VERIFY:
@@ -1364,7 +1358,7 @@ def _safe_int(value, default: int = 0) -> int:
 
 
 def btf_upstream_assets(
-    timeout: int = 20, *, use_cache: bool = True
+    timeout: int = 20, *, use_cache: bool = True,
 ) -> tuple[bool, str, list[dict]]:
     """问一次上游 release 的资产清单。返回 (ok, 说明, [{name, url, size}])。
 
@@ -1406,7 +1400,7 @@ def btf_upstream_assets(
     if not assets:
         return False, "上游 release 里一个资产都没有", []
     _BTF_ASSETS_CACHE.update(
-        {"at": time.time(), "ok": True, "detail": "ok", "assets": list(assets)}
+        {"at": time.time(), "ok": True, "detail": "ok", "assets": list(assets)},
     )
     return True, "ok", assets
 
@@ -1508,7 +1502,7 @@ def ensure_btf_async(kver: str, arch: str, ext: str) -> dict:
             return out
         entry.update(
             {"state": "downloading", "detail": "正在从上游取", "error": "",
-             "started": int(time.time()), "done": 0}
+             "started": int(time.time()), "done": 0},
         )
         spawn = True
     if spawn:
@@ -1528,7 +1522,7 @@ def ensure_btf_async(kver: str, arch: str, ext: str) -> dict:
             with BTF_LOCK:
                 BTF_STATE.setdefault(key, {}).update(
                     {"state": "error", "error": f"无法启动后台任务: {exc}",
-                     "done": int(time.time())}
+                     "done": int(time.time())},
                 )
         with BTF_LOCK:
             _btf_trim_locked()
@@ -1544,7 +1538,7 @@ def _prefetch_btf(kver: str, arch: str, ext: str) -> None:
     with BTF_LOCK:
         BTF_STATE.setdefault(key, {}).update(
             {"state": "ready" if ok else "error", "detail": detail,
-             "error": "" if ok else detail, "done": int(time.time())}
+             "error": "" if ok else detail, "done": int(time.time())},
         )
     _BTF_CONCURRENCY.release()
 
@@ -1647,7 +1641,7 @@ def btf_fetch(kver: str, arch: str, ext: str, *, deadline: float | None = None) 
     # 清单查询与摘要查询**都**要算进这一轮的时限: 它们各自最多几十秒, 加起来能顶掉
     # 一整个 90 秒预算, 却原来完全不受 deadline 约束。
     ok, detail, assets = btf_upstream_assets(
-        timeout=max(5, min(BTF_SOURCE_TIMEOUT, int(deadline - time.time())))
+        timeout=max(5, min(BTF_SOURCE_TIMEOUT, int(deadline - time.time()))),
     )
     if not ok:
         return False, detail, ""
@@ -1710,7 +1704,7 @@ def _btf_download(picks: list[dict], deadline: float) -> tuple[bool, str, str]:
                     continue
                 # 摘要闸门: 上游 release 的资产 digest / SHA256SUMS 对得上才发出去。
                 good, why = btf_verify(
-                    tmp, name, str(pick.get("digest") or ""), deadline=deadline
+                    tmp, name, str(pick.get("digest") or ""), deadline=deadline,
                 )
                 if not good:
                     errors.append(f"{source} {why}")
@@ -1721,10 +1715,8 @@ def _btf_download(picks: list[dict], deadline: float) -> tuple[bool, str, str]:
                 errors.append(f"{source} {exc}")
             finally:
                 if os.path.exists(tmp):
-                    try:
+                    with contextlib.suppress(OSError):
                         os.remove(tmp)
-                    except OSError:
-                        pass
     return False, "; ".join(errors)[-300:], ""
 
 
@@ -1957,10 +1949,8 @@ def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, 
                 errors.append(f"{source} {exc}")
             finally:
                 if os.path.exists(tmp):
-                    try:
+                    with contextlib.suppress(OSError):
                         os.remove(tmp)
-                    except OSError:
-                        pass
         if not downloaded:
             return False, "; ".join(errors)[-300:], ""
 
@@ -1984,18 +1974,14 @@ def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, 
             os.replace(part, dst)
         finally:
             if os.path.exists(part):
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(part)
-                except OSError:
-                    pass
         return True, f"已就绪 ({detail})", dst
     finally:
         for leftover in (tar_path, bin_path):
             if os.path.exists(leftover):
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(leftover)
-                except OSError:
-                    pass
 
 
 def perf_state(arch: str) -> dict:
@@ -2048,12 +2034,12 @@ def ensure_perf_async(arch: str) -> dict:
                       "error": "", "started": int(time.time()), "done": 0})
     try:
         threading.Thread(
-            target=_prefetch_perf, args=(arch,), daemon=True, name=f"zp-perf-{arch}"
+            target=_prefetch_perf, args=(arch,), daemon=True, name=f"zp-perf-{arch}",
         ).start()
     except Exception as exc:  # noqa: BLE001
         with PERF_LOCK:
             PERF_STATE.setdefault(arch, {}).update(
-                {"state": "error", "error": f"无法启动后台任务: {exc}", "done": int(time.time())}
+                {"state": "error", "error": f"无法启动后台任务: {exc}", "done": int(time.time())},
             )
     return perf_state(arch)
 
@@ -2289,7 +2275,7 @@ def agent_dir() -> str:
     if explicit:
         return explicit
     return os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "client", "agent", "dist"
+        os.path.dirname(os.path.abspath(__file__)), "client", "agent", "dist",
     )
 
 

@@ -180,7 +180,7 @@ def default_name(info: dict) -> str:
         if value:
             return value[:40]
     return {"router": "路由器", "phone": "手机", "desktop": "电脑"}.get(
-        str(info.get("kind") or ""), "客户端"
+        str(info.get("kind") or ""), "客户端",
     )
 
 
@@ -433,7 +433,7 @@ def _same_lan(host: str, peer: str) -> bool:
 
 
 def clean_ui_url(
-    value: object, *, allowed_hosts: tuple[str, ...] = (), peer_ip: str = ""
+    value: object, *, allowed_hosts: tuple[str, ...] = (), peer_ip: str = "",
 ) -> str:
     """校验设备上报的管理界面地址, 只放行局域网目标。
 
