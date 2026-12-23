@@ -5734,3 +5734,16 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - 版本 5.3.7 → 5.3.8; 路由器客户端 1.4.65 → 1.4.66; zpcore 1.4.1 → 1.4.2。
 
 ---
+
+### 8.202 v5.3.9: Mac 客户端主窗口修复 —— 顶部透明带消除 + 顶栏整条可拖拽 (2026-12-23)
+
+- **背景**: Eric 反馈 Mac 客户端主窗口顶部出现一条透明区域 (透出桌面壁纸), 且只有在那个区域里才能拖拽移动窗口。
+- **根因**: 窗口没有标题栏 (`.hiddenTitleBar` + `fullSizeContentView` + 透明背景), 但 SwiftUI 主视图仍被标题栏安全区 (~28pt) 整体下推 —— 顶部那条露出窗口透明背景, 成了「透壁纸带」; 而 `isMovableByWindowBackground` 只在窗口中没有任何视图覆盖的地方生效, 整个窗口被 SwiftUI ZStack 铺满, 唯一裸露的恰好就是那条透明带。
+- **修复① (消除透明带)**: 主视图 (MainWindowView 根 ZStack) 加 `.ignoresSafeArea()`, 毛玻璃卡片填满整个窗口, 四角只留正常的圆角透明。
+- **修复② (顶栏整条可拖拽)**: 新增 `WindowDragRegion` (NSViewRepresentable + `performDrag`) 垫在顶栏 (含上边距) 底下当背景 —— 按钮浮在前台先收到自己的点击, 顶栏空白处落到这个视图上拖拽窗口, 与系统标题栏手感一致。这是 macOS 无标题栏窗口的常规做法 (Bartender / Ice 一类菜单栏工具同款)。
+- **验证**: swift release 构建 (Apple Development 签名, v1.3.1); 真机 CGEvent 模拟顶栏中部抓取点拖 +120/+80 → 窗口实移 dx=119/dy=79, 再拖回原位成功; 窗口截图 (screencapture -l) 确认透明带消失、毛玻璃面板从窗口顶边开始、UI 无错乱裁切; `/Applications/ZeroProxy.app` 已替换为 1.3.1 并重启。自更新链路: 面板 `__mac_app_version__` 1.3.0 → 1.3.1, `test_mac_client.py` 直接 import 该常量断言, 自动跟随。
+- **制品**: `macos/dist` (app / dmg / zip) 重建 —— dist 被 gitignore 不入库; 面板 `_resolve_mac_app_archive` 优先读本机 `macos/dist`, 找不到回退 GitHub Release。
+- 版本: 面板 5.3.8 → 5.3.9; Mac 客户端 1.3.0 → 1.3.1 (ConnectionController.appVersion 与 `__mac_app_version__` 同抬)。
+
+---
+

@@ -28,6 +28,8 @@ struct MainWindowView: View {
                 topBar
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
+                    // 顶栏 (含上边距) 整条可拖拽移动窗口; 按钮在前台, 点击不受影响。
+                    .background(WindowDragRegion())
 
                 if controller.updateState.availableVersion != nil {
                     ZPUpdateBanner(state: controller.updateState, palette: palette, str: str) {
@@ -162,6 +164,10 @@ struct MainWindowView: View {
         .animation(.easeInOut(duration: 0.35), value: controller.theme)
         // Invisible keyboard shortcuts (Space to toggle when not editing, ⌘T theme, ⌘, prefs, ⌘W hide)
         .background(keyboardShortcuts)
+        // 窗口没有标题栏 (hiddenTitleBar + fullSizeContentView + 透明背景): 主视图必须
+        // 忽略安全区, 否则内容被标题栏安全区 (~28pt) 整体下推, 窗口顶部留出一条
+        // 透出壁纸的透明带, 而且那条带子成了全窗口唯一能拖拽的地方。
+        .ignoresSafeArea()
     }
 
     // MARK: - Keyboard Shortcuts
