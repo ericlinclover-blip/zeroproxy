@@ -162,15 +162,25 @@ EOF
 echo "==> [5/6] Code signing ${APP_BUNDLE}"
 SIGN_ID="${ZP_CODESIGN_ID:-}"
 if [[ -z "$SIGN_ID" ]]; then
-  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/{print $2; exit}' || true)"
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application|Apple Development/{print $2; exit}' || true)"
 fi
 if [[ -z "$SIGN_ID" ]]; then
   SIGN_ID="-"
 fi
 echo "    Using signing identity: $SIGN_ID"
 
-codesign --force --sign "$SIGN_ID" "$APP_BUNDLE/Contents/Resources/bin/sing-box"
-codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE"
+IS_DEV_ID=0
+if [[ "$SIGN_ID" == Developer\ ID\ Application:* ]]; then
+  IS_DEV_ID=1
+fi
+
+if [[ "$IS_DEV_ID" == "1" ]]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP_BUNDLE/Contents/Resources/bin/sing-box"
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_ID" "$APP_BUNDLE"
+else
+  codesign --force --sign "$SIGN_ID" "$APP_BUNDLE/Contents/Resources/bin/sing-box"
+  codesign --force --deep --sign "$SIGN_ID" "$APP_BUNDLE"
+fi
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> [6/6] Packaging ${APP_NAME}-macOS-${TARGET_ARCH}.dmg"
@@ -235,7 +245,15 @@ fi
 
 hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$DMG_OUT" >/dev/null
 rm -f "$DMG_RW"
-codesign --force --sign "$SIGN_ID" "$DMG_OUT" || true
+
+if [[ "$IS_DEV_ID" == "1" ]]; then
+  codesign --force --timestamp --sign "$SIGN_ID" "$DMG_OUT"
+  if [[ -n "${ZP_NOTARY_PROFILE:-}" ]]; then
+    echo "==> [Notary] Submitting ${DMG_OUT} to Apple Notarization (profile: ${ZP_NOTARY_PROFILE})"
+    xcrun notarytool submit "$DMG_OUT" --keychain-profile "$ZP_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG_OUT"
+  fi
+fi
 
 ZIP_OUT="$DIST_DIR/${APP_NAME}-macOS-${TARGET_ARCH}.zip"
 rm -f "$ZIP_OUT"

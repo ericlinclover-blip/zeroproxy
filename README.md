@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.3**（**ZeroProxy for Mac v1.2** 菜单栏全面重构为「macOS Control Center × ZeroProxy 迷你光学驾驶舱」：定制品牌原生矢量 `Z` 菜单栏模板图标（区分待机镂空/连接中虚框/已连接实心雕切+状态微点，并支持一键旁显实时网速）；318pt 弹窗对齐主程序 Design System v5 环境光网池与 24pt 微网格、内置 56pt 60fps 迷你液态玻璃光学球 Hero 开关卡、稳态高度实时吞吐波形/静谧待机卡、`matchedGeometryEffect` 物理弹簧滑行玻璃透镜分流条、Apple 控制中心双接管磁贴（无感智能代理 / 全局透明接管 TUN）与防误触底部玻璃工具坞，且同步支持径向昼夜扫光与柔焦双语切换。上一版 v5.3.2（官方标准 `.dmg` 液态玻璃拖拽安装包分发）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.4**（新增 **Mac 客户端一键免弹窗安装与自动零参数配对** `GET /c/mac/{code}` + Apple 官方公证流水线钩子：在面板「设备 → 电脑」点击「一键安装到 Mac（免弹窗）」即可复制一行短命令，在 macOS 终端粘贴回车 5 秒完成下载、静默部署至 `/Applications/ZeroProxy.app`、清除隔离属性、注册 `zeroproxy://` 协议并自动唤起零参数绑定，彻底消除未公证浏览器下载 `.dmg` 的 Gatekeeper 拦截弹窗；同时保留 `.dmg` 图形化安装包下载与 `scripts/build-macos-app.sh` 中 `Developer ID Application` + `notarytool` + `stapler` 自动公证支持。上一版 v5.3.3（ZeroProxy for Mac v1.2 菜单栏「迷你光学驾驶舱」与专属品牌矢量状态图标）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

@@ -1,5 +1,6 @@
 """设备与路由器客户端路由: /api/devices/* 与 /c/*。."""  # noqa: CPY001.
 import base64
+import shlex
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -141,11 +142,14 @@ def _mac_connect_bundle(state: dict, base: str, code: str, expires_at: int) -> d
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     checksum = hashlib.sha256(raw).hexdigest()[:6]
+    curl_tls = "-k " if insecure else ""
+    install_cmd = f"curl -fsSL {curl_tls}{base}/c/mac/{code} | bash"
     return {
         "insecure": insecure,
         "deep_link": f"zeroproxy://pair?{query}",
         "connect_code": f"ZPM1~{encoded}~{checksum}",
         "profile_url": f"/api/devices/pair/{code}/profile",
+        "mac_install_command": install_cmd,
         "profile_payload": {
             "format": "zeroproxy-mac-connect",
             "version": 1,
@@ -182,6 +186,7 @@ def device_pair(payload: DevicePairIn, request: Request) -> Any:  # noqa: ANN401
             "deep_link": mac["deep_link"],
             "connect_code": mac["connect_code"],
             "profile_url": mac["profile_url"],
+            "mac_install_command": mac["mac_install_command"],
             "insecure": mac["insecure"],
             "ttl": devices.PAIR_TTL,
         }
@@ -304,6 +309,113 @@ def mac_app_download(request: Request, arch: str = "arm64", format: str = "dmg")
         filename=f"ZeroProxy-macOS-{safe_arch}.{safe_fmt}",
         headers={"cache-control": "private, max-age=300"},
     )
+
+
+def _mac_install_script(base: str, code: str, deep_link: str, insecure: bool) -> str:  # noqa: FBT001
+    """生成 macOS 免 Gatekeeper 隔离弹窗的一键安装并自动零参数配对脚本。."""
+    pkg_url_q = shlex.quote(f"{base}/c/mac/{code}/pkg")
+    deep_link_q = shlex.quote(deep_link)
+    tls_flag = "-k" if insecure else ""
+    return (
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "\n"
+        "echo ''\n"
+        "echo '  ZeroProxy for Mac · 一键免弹窗安装与零参数自动配对'\n"
+        "echo '  ─────────────────────────────────────────────────'\n"
+        "\n"
+        'if [[ "$(uname -s)" != "Darwin" ]]; then\n'
+        "  echo '错误: 此安装脚本仅支持 macOS。' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "\n"
+        'RAW_ARCH="$(uname -m)"\n'
+        'ARCH="arm64"\n'
+        'if [[ "$RAW_ARCH" != "arm64" ]]; then\n'
+        '  ARCH="amd64"\n'
+        "fi\n"
+        "\n"
+        'TMPDIR_ZP="$(mktemp -d)"\n'
+        'trap \'rm -rf "$TMPDIR_ZP"\' EXIT\n'
+        'ZIP_FILE="$TMPDIR_ZP/ZeroProxy-macOS.zip"\n'
+        f"PKG_BASE={pkg_url_q}\n"
+        f"DEEP_LINK={deep_link_q}\n"
+        f'CURL_TLS="{tls_flag}"\n'
+        "\n"
+        'echo "==> [1/3] 正在从面板高速下载 ZeroProxy for Mac (${ARCH})…"\n'
+        'curl -fL --progress-bar --retry 3 --connect-timeout 15 $CURL_TLS "${PKG_BASE}?arch=${ARCH}" -o "$ZIP_FILE"\n'
+        "\n"
+        'echo "==> [2/3] 正在静默安装至应用程序目录 (免隔离弹窗)…"\n'
+        'mkdir -p "$TMPDIR_ZP/unpack"\n'
+        'ditto -xk "$ZIP_FILE" "$TMPDIR_ZP/unpack"\n'
+        'APP_SRC="$TMPDIR_ZP/unpack/ZeroProxy.app"\n'
+        'if [[ ! -d "$APP_SRC" ]]; then\n'
+        "  echo '错误: 安装包内未找到 ZeroProxy.app。' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "\n"
+        'osascript -e \'tell application "ZeroProxy" to quit\' >/dev/null 2>&1 || true\n'
+        "sleep 0.5\n"
+        "pkill -x ZeroProxy >/dev/null 2>&1 || true\n"
+        "\n"
+        'INSTALL_ROOT="/Applications"\n'
+        'if [[ ! -w "$INSTALL_ROOT" ]]; then\n'
+        '  INSTALL_ROOT="$HOME/Applications"\n'
+        '  mkdir -p "$INSTALL_ROOT"\n'
+        "fi\n"
+        'APP_DST="${INSTALL_ROOT}/ZeroProxy.app"\n'
+        'rm -rf "$APP_DST"\n'
+        'ditto "$APP_SRC" "$APP_DST"\n'
+        'xattr -dr com.apple.quarantine "$APP_DST" >/dev/null 2>&1 || true\n'
+        "\n"
+        'LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"\n'
+        'if [[ -x "$LSREG" ]]; then\n'
+        '  "$LSREG" -f "$APP_DST" >/dev/null 2>&1 || true\n'
+        "fi\n"
+        "\n"
+        'echo "==> [3/3] 正在启动 ZeroProxy 并自动完成零参数绑定…"\n'
+        'open -a "$APP_DST"\n'
+        "sleep 1.2\n"
+        'open "$DEEP_LINK" || true\n'
+        "\n"
+        "echo ''\n"
+        'echo "✓ 安装完成: ${APP_DST}"\n'
+        "echo '  如主窗口尚未自动完成绑定, 请等待 2 秒或在菜单栏点击 Z 图标查看。'\n"
+    )
+
+
+@router.get("/c/mac/{code}/pkg")
+def mac_install_pkg(code: str, arch: str = "arm64") -> Any:  # noqa: ANN401
+    """凭证由 30 分钟一次性配对码授权：供 Mac 终端一键安装脚本下载 ZeroProxy.app 归档。."""
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    if devices.pair_code_live(state, code) is None:
+        return _err("配对码无效或已过期，请在面板重新生成", 404)  # noqa: RUF001
+    safe_arch = arch.strip().lower() if arch.strip().lower() in _MAC_APP_ARCHS else "arm64"
+    archive = _resolve_mac_app_archive(safe_arch, "zip")
+    if archive is None:
+        return _err("Mac 客户端安装包暂未发布到服务器。", 404)
+    return FileResponse(
+        str(archive),
+        media_type="application/zip",
+        filename=f"ZeroProxy-macOS-{safe_arch}.zip",
+        headers={"cache-control": "private, max-age=300"},
+    )
+
+
+@router.get("/c/mac/{code}")
+def mac_install_script(code: str, request: Request) -> Any:  # noqa: ANN401
+    """下发 Mac 免弹窗一键安装与自动零参数配对脚本（由 30 分钟一次性配对码授权）。."""
+    state = load_state()
+    if not state.get("configured"):
+        return _client_script(_client_error_script("面板尚未初始化", "请先在浏览器完成面板初始化后再重试。"))
+    entry = devices.pair_code_live(state, code)
+    if entry is None:
+        return _client_script(_client_error_script("此 Mac 安装命令已过期或无效", "请回到面板「设备 → 电脑」重新点击「一键安装到 Mac (免弹窗)」。"))
+    base = share_links.panel_base_url(request, state)
+    mac = _mac_connect_bundle(state, base, entry["code"], int(entry["expires_at"]))
+    return _client_script(_mac_install_script(base, entry["code"], mac["deep_link"], mac["insecure"]))
 
 @router.get("/api/devices")
 def device_list(request: Request) -> Any:  # noqa: ANN401
