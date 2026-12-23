@@ -17,7 +17,10 @@ struct MenuBarView: View {
 
     var body: some View {
         ZStack {
-            // Same Design System v5 Liquid Glass ambient mesh + 24pt architectural micro-grid
+            // 原生 macOS 毛玻璃 vibrancy（与主窗口同款）+ 淡 ambient mesh ——
+            // 通透、高级、随 Light/Dark 适配，透出壁纸柔焦而非硬编码深色光晕。
+            VisualEffectBackdrop(material: .hudWindow, blendingMode: .behindWindow, theme: controller.theme)
+                .ignoresSafeArea()
             AmbientMeshBackdrop(palette: palette, phase: controller.phase)
                 .ignoresSafeArea()
 
@@ -41,7 +44,9 @@ struct MenuBarView: View {
 
                 utilityDock
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.top, 12 + MenuBarBubbleShape.tailHeight)
+            .padding(.bottom, 12)
             .opacity(controller.isLangDipping ? 0.24 : 1.0)
             .blur(radius: controller.isLangDipping ? 3.0 : 0)
             .offset(y: controller.isLangDipping ? 2.0 : 0)
@@ -72,7 +77,14 @@ struct MenuBarView: View {
                 .allowsHitTesting(false)
             }
         }
-        .frame(width: 318)
+        .frame(width: MenuBarBubbleMetrics.contentWidth)
+        .clipShape(MenuBarBubbleShape())
+        .overlay(
+            MenuBarBubbleShape()
+                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.5), radius: MenuBarBubbleMetrics.shadowRadius, y: MenuBarBubbleMetrics.shadowY)
+        .padding(MenuBarBubbleMetrics.shadowPadding)
         .preferredColorScheme(controller.theme.colorScheme)
         .animation(.easeInOut(duration: 0.25), value: controller.noticeBanner)
         .animation(.easeInOut(duration: 0.35), value: controller.theme)

@@ -5747,3 +5747,14 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 
 ---
 
+### 8.203 v5.3.10: Mac 客户端菜单栏气泡面板 —— 气泡聊天窗口形态 + 原生毛玻璃背景 + 关闭行为纠正 (2026-12-23)
+
+- **背景**: Eric 反馈两点 —— ① 菜单栏下拉页要改成「气泡聊天窗口」形态（参考他给的图：顶部正中央小尾巴指向菜单栏图标、大圆角）；② 背景「脏、没通透感、没高级感，配不上 Mac」；③ 主窗口右上角关闭按钮不应退出程序，只应关闭主面板、菜单栏图标常驻，真正退出走菜单栏面板右下角电源图标。
+- **形态改造 (MenuBarExtra → NSStatusItem + 无边框 NSPanel)**: `.menuBarExtraStyle(.window)` 无法控制圆角/尾巴/居中定位，改用 `NSStatusItem`（图标 + 可选速率文字）+ 无边框透明 `NSPanel`（`MenuBarPopoverController`）。面板内容用 `MenuBarBubbleShape`（大圆角 24pt + 顶部居中 18×10pt 三角尾巴）`clipShape` + 自绘阴影（跟随气泡轮廓），尾巴尖居中、朝上对齐菜单栏图标；`NSEvent` 全局/局部监视器实现点击外部与 Esc 关闭。新增 `MenuBarBubbleShape.swift` / `MenuBarPopoverController.swift`。
+- **背景改造 (通透高级)**: 上一版为菜单栏页单独做的「夜色氛围」深色实心背景被否 —— 已删除 `MenuBarAtmosphereBackdrop`；改为与主窗口同款的 `VisualEffectBackdrop(.hudWindow, .behindWindow)` 原生 vibrancy + `AmbientMeshBackdrop` 淡 mesh，通透、随 Light/Dark 适配。随之一并回滚上一版为深色背景做的三处对比度补丁（路由轨道未选中文字/轨道底/接管卡底），恢复与主窗口一致的 palette 语义。
+- **关闭行为纠正**: `AppDelegate` 新增 `applicationShouldTerminateAfterLastWindowClosed` 返回 `false` —— 关闭主窗口只隐藏面板、菜单栏图标常驻；真正退出仍是菜单栏面板右下角电源图标 (`NSApp.terminate`)。
+- **验证**: swift release 构建（Apple Development 签名，v1.3.2）; 真机 CGEvent 点主窗口右上角关闭按钮 → 进程仍在、菜单栏状态项仍在、气泡面板可正常弹出；气泡面板截图确认大圆角 + 顶部尾巴 + 通透毛玻璃背景 + 未选中标签可读; `/Applications/ZeroProxy.app` 已替换为 1.3.2 并重启。
+- 版本: 面板 5.3.9 → 5.3.10; Mac 客户端 1.3.1 → 1.3.2 (ConnectionController.appVersion 与 `__mac_app_version__` 同抬)。
+
+---
+

@@ -6,8 +6,15 @@ final class AppCoordinator {
     static let shared = AppCoordinator()
     let controller = ConnectionController()
     var openMainWindowHandler: (() -> Void)?
+    var menuBarPopover: MenuBarPopoverController?
 
     private init() {}
+
+    func startMenuBarPopover() {
+        let popover = MenuBarPopoverController(controller: controller)
+        popover.start()
+        menuBarPopover = popover
+    }
 
     func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
@@ -25,6 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         installSignalHandlers()
+        MainActor.assumeIsolated {
+            AppCoordinator.shared.startMenuBarPopover()
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -43,6 +53,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         return true
+    }
+
+    // 菜单栏图标常驻：关闭主窗口只隐藏面板、不退出程序；
+    // 真正退出走菜单栏气泡面板右下角的 power 图标 (NSApp.terminate)。
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -110,21 +126,7 @@ struct ZeroProxyMacApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
 
-        MenuBarExtra {
-            MenuBarView(controller: controller) {
-                openWindow(id: "main")
-                AppCoordinator.shared.showMainWindow()
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(nsImage: MenuBarIcon.image(for: controller.phase))
-                if controller.showMenuBarSpeed && controller.phase == .connected {
-                    Text(ByteFormatter.compactSpeed(controller.telemetry.downBytesPerSec + controller.telemetry.upBytesPerSec))
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .monospacedDigit()
-                }
-            }
-        }
-        .menuBarExtraStyle(.window)
+        // 菜单栏气泡面板由 MenuBarPopoverController 管理（NSStatusItem + 无边框 NSPanel），
+        // 以便实现大圆角气泡 + 尾巴居中指向图标 + 点击外部关闭，这是 MenuBarExtra 做不到的。
     }
 }
