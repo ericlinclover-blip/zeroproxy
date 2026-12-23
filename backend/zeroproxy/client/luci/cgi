@@ -214,6 +214,9 @@ case "$action" in
         why="$(sed -n 's/^why.tun=//p' "$ZP_DIR/caps" 2>/dev/null | head -n1)"
         # IPv6 能不能一并接管: 接不了要显示出来 (局域网设备的 v6 会直接出去)
         ipv6="$(sed -n 's/^ipv6=//p' "$ZP_DIR/caps" 2>/dev/null | head -n1)"
+        # 转发卸载 (caps offload=): 开着时 tproxy/redirect 档的已建立连接可能绕过代理
+        # 直出 WAN。界面据此如实提示, 并提供一键修复 (offload-fix 动作)。
+        offload="$(sed -n 's/^offload=//p' "$ZP_DIR/caps" 2>/dev/null | head -n1)"
         # 性能模式那几张牌: 能不能开 (cap) / 现在开着吗 (state + 现场 live) / 为什么开不了 /
         # 出口 IP / 正在切换时的最后几行进度。界面上的仪表盘就是照这几个值画的。
         perf_cap="$(sed -n 's/^perf_cap=//p' "$ZP_DIR/caps" 2>/dev/null | head -n1)"
@@ -291,8 +294,8 @@ case "$action" in
         done
         applied_rev="$(sed -n '1p' "$ZP_DIR/applied.rev" 2>/dev/null | tr -d '\r\n')"
         header
-        printf '{"ok":true,"core":"%s","mode":"%s","covered":"%s","why":"%s","ipv6":"%s","client":"%s","wan":"%s","wan_rx":"%s","wan_tx":"%s","applied_rev":"%s","packets":%s,"routing_mode":"%s","servers":[%s],' \
-            "$core" "$mode" "$covered" "$(jstr "$why")" "$ipv6" "$(jval_s "$ver")" "$wan" "$wan_rx" "$wan_tx" "$(jval_s "$applied_rev")" "$packets" "$(jval_s "$rmode")" "$items"
+        printf '{"ok":true,"core":"%s","mode":"%s","covered":"%s","why":"%s","ipv6":"%s","offload":"%s","client":"%s","wan":"%s","wan_rx":"%s","wan_tx":"%s","applied_rev":"%s","packets":%s,"routing_mode":"%s","servers":[%s],' \
+            "$core" "$mode" "$covered" "$(jstr "$why")" "$ipv6" "$(jval_s "$offload")" "$(jval_s "$ver")" "$wan" "$wan_rx" "$wan_tx" "$(jval_s "$applied_rev")" "$packets" "$(jval_s "$rmode")" "$items"
         printf '"perf":{"cap":"%s","state":"%s","live":"%s","why":"%s","exit_ip":"%s","wan_ip":"%s","busy":"%s","progress":"%s"}}\n' \
             "$perf_cap" "$perf_state" "$perf_live" "$(jstr "$perf_why")" "$(jval_s "$perf_exit")" \
             "$(jval_s "$perf_wan_ip")" "$perf_busy" "$(jstr "$perf_prog")"
@@ -324,6 +327,11 @@ case "$action" in
         ;;
     refresh)
         run_cli refresh
+        ;;
+    offload-fix)
+        # 界面上的「修复转发卸载」按钮走这里。CLI 只动 flow offloading 两个 uci 键
+        # 并重载防火墙; 修完界面下一轮 status 轮询就会看到 offload 变成 0。
+        run_cli offload-fix
         ;;
     perf-on|perf-off)
         # 界面上的那个开关 (跑车仪表盘) 走这里。CLI 自己判断有没有 TTY: 这里没有, 所以它会

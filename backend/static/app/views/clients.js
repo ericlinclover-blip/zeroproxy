@@ -97,7 +97,7 @@ function statusPill(d) {
   const cov = coveredOf(d);
   if (!["full", "lan", "lan_tcp", "none"].includes(cov)) return `<span class="pill warn"><i class="dot warn"></i>接管范围未知</span>`;
   if (cov === "none") return `<span class="pill bad"><i class="dot err"></i>未接管</span>`;
-  if (cov === "lan_tcp") return `<span class="pill warn"><i class="dot warn"></i>已连接 (仅 TCP)</span>`;
+  if (cov === "lan_tcp") return `<span class="pill warn" title="仅接管局域网 TCP —— 语音、游戏与 QUIC 应用会不可用或回落，需要 TUN 或 TPROXY 档"><i class="dot warn"></i>已连接 (仅 TCP)</span>`;
   return `<span class="pill ok"><i class="dot running"></i>已连接</span>`;
 }
 
@@ -152,7 +152,12 @@ function coverageChip(d) {
   const bench = pp > 0
     ? `<span class="tag-chip" title="zeroproxy bench 实测: 直连 ${mb(dp)} MB/s · 经代理 ${mb(pp)} MB/s">实测 ${mb(pp)} MB/s</span>`
     : "";
-  return `<span class="tag-chip"${why}>${esc(mode ? `${mode} · ${txt}` : txt)}</span>${v6}${bench}`;
+  // 转发卸载开着时, tproxy/redirect 档的已建立连接可能绕过代理直出 WAN。设备卡上如实
+  // 标出来 —— 修复在路由器侧做 (zeroproxy offload-fix, 或 LuCI 页面的「修复转发卸载」)。
+  const off = String(r.offload ?? "") === "1" && ["tproxy", "redirect"].includes(String(r.mode || "").toLowerCase())
+    ? `<span class="tag-chip" title="转发卸载开着: 已建立的连接可能绕过代理直出 WAN。在路由器上执行 zeroproxy offload-fix 一键关闭">转发卸载</span>`
+    : "";
+  return `<span class="tag-chip"${why}>${esc(mode ? `${mode} · ${txt}` : txt)}</span>${v6}${bench}${off}`;
 }
 
 /** 内核缓存这一行 —— 回答"现在发这条安装命令, 会不会卡在下载内核上"。

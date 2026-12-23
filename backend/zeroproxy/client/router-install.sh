@@ -1571,7 +1571,12 @@ compute_ipv6_cap() {
         tproxy) if nft_v6_ok; then NET_IPV6=1; else CAPS_WHY_IPV6="$PROBE_WHY"; fi ;;
         redirect)
             if command -v ip6tables >/dev/null 2>&1; then NET_IPV6=1
-            else CAPS_WHY_IPV6="本机没有 ip6tables (老固件), 局域网 IPv6 会直接出去"; fi
+            elif command -v nft >/dev/null 2>&1; then
+                # 没有 ip6tables 时 v6 仍然不进代理 (NET_IPV6=0 是实话), 但zp_redirect_v6_guard
+                # 会拒绝公网 v6 转发 —— 双栈应用回落 IPv4, 不再静默漏出。
+                CAPS_WHY_IPV6="本机没有 ip6tables (老固件), IPv6 不进代理; 公网 v6 转发由守卫拒绝, 双栈应用回落 IPv4"
+            else
+                CAPS_WHY_IPV6="本机没有 ip6tables 也没有 nft, 局域网 IPv6 会直接出去"; fi
             ;;
         *)      CAPS_WHY_IPV6="透明代理没有生效, IPv6 自然也谈不上接管" ;;
     esac
@@ -1856,13 +1861,14 @@ install_deps() {
         else
             note "转发卸载开着: 它会绕过 netfilter, 而当前这一档 ($DATAPATH) 的代理规则就在那里"
             note "  → 已建立的连接可能直接走 WAN 而不经代理; 要稳就把 flow offloading 关掉"
+            note "  → 一键修复: zeroproxy offload-fix (只动两个开关并重载防火墙; LuCI 页面上的「修复转发卸载」按钮是同一件事)"
         fi
     fi
     if [ "$NET_IPV6" = "1" ]; then
         note "IPv6 一并接管 (局域网设备的 v6 流量也走代理, 不会漏出去)"
     else
         note "IPv6 未接管: ${CAPS_WHY_IPV6:-这一档数据面覆盖不到 v6}"
-        note "  请核对 IPv6 防护；TPROXY 降级时拦截公网 IPv6，其他未保护的路径可能直出"
+        note "  TPROXY/REDIRECT 档会拒绝公网 IPv6 转发 (双栈应用回落 IPv4); 既无 ip6tables 又无 nft 时 v6 才真的直出"
     fi
     # 兜底再写一次: 上面任何一步新加的探测值都在这一下落地。**顺序错了也不会静默丢值**
     # —— 真机上吃过一次亏 (算完没落盘, caps 里空着, 而输出里是对的)。

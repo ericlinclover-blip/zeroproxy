@@ -76,7 +76,12 @@ function renderField(state) {
   $('rf-sources').textContent = `${(state.servers || []).length} 个已登记来源`;
   $('rf-applied').textContent = state.applied_rev ? String(state.applied_rev).slice(0,12) : '接口未提供版本记录';
   $('rf-updated').textContent = new Date(lastReadAt).toLocaleTimeString('zh-CN',{hour12:false});
-  $('rf-evidence').textContent = state.ipv6 === '0' ? 'IPv6 未接管，仍会直接出网。WAN 计数包含直连与代理，不代表代理专用流量。' : info.mode === 'redirect' ? 'REDIRECT 仅接管局域网 TCP，UDP 和路由器自身不在此范围。' : info.mode === 'tproxy' ? 'TPROXY 不包含路由器自身；请用网络体检核对实际出口。' : '应用版本是历史记录；当前运行与出口可用性仍需分别核对。';
+  // 转发卸载: tproxy/redirect 档下开着 = 已建立连接可能绕过代理直出 WAN (连接跟踪被
+  // 卸载, 不再逐个过规则)。如实显示并给一键修复 —— tun/ebpf 走路由不受它影响, 只提醒这两档。
+  const offloadOn = info.running && String(state.offload ?? '') === '1' && ['tproxy', 'redirect'].includes(info.mode);
+  const offBtn = $('rf-offload-fix');
+  if (offBtn) offBtn.style.display = offloadOn ? '' : 'none';
+  $('rf-evidence').textContent = state.ipv6 === '0' ? 'IPv6 未接管，仍会直接出网。WAN 计数包含直连与代理，不代表代理专用流量。' : offloadOn ? '转发卸载开着：已建立的连接可能绕过代理直出 WAN。点「修复转发卸载」一键关闭（只动两个开关并重载防火墙）。' : info.mode === 'redirect' ? 'REDIRECT 仅接管局域网 TCP —— 语音、游戏与 QUIC 应用会不可用或回落，需要 TUN 或 TPROXY 档。' : info.mode === 'tproxy' ? 'TPROXY 不包含路由器自身；请用网络体检核对实际出口。' : '应用版本是历史记录；当前运行与出口可用性仍需分别核对。';
   $('hero-sub-text').textContent = `${info.running ? info.coverage : '代理服务未运行'}；分流策略只作用于已接管的流量。`;
   if (!info.running) {
     $('rf-route').textContent = '未启用代理转发';
@@ -1109,6 +1114,7 @@ function initUrlInputHelpers() {
 
 document.querySelectorAll('[data-open-tab]').forEach((btn)=>{btn.onclick=()=>switchTab(btn.dataset.openTab,true);});
 $('rf-doctor').onclick=()=>{switchTab('diagnostics',true);$('btn-doctor').click();};
+$('rf-offload-fix').onclick=async()=>{const b=$('rf-offload-fix');b.disabled=true;try{await call('offload-fix',{});toast('转发卸载已修复，防火墙已重载');await loadStatus();}catch(e){toast(String((e&&e.message)||e));}finally{b.disabled=false;}};
 $('router-theme').onclick=()=>{
   if (EMBEDDED) return;
   const theme=document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';

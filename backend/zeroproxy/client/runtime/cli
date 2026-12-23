@@ -1228,13 +1228,18 @@ EOF
                     case "$_act" in
                         on|start|enable)
                             printf '正在准备性能模式…\n' >> "$ZP_PERF_DIR/progress"
-                            ( zp_perf_enter >> "$ZP_PERF_DIR/progress" 2>&1
-                              printf 'DONE=%s\n' "$?" >> "$ZP_PERF_DIR/progress" ) &
+                            # 整组一起重定向到进度文件: 后台切换不能握着调用方的 stdout/stderr
+                            # —— cgi / 脚本调 `perf on` 时, 那会把调用方的输出一直顶到切换
+                            # 结束才放行 (演练里表现为子进程"超时", 真机上表现为响应悬挂)。
+                            { zp_perf_enter
+                              printf 'DONE=%s\n' "$?"
+                            } >> "$ZP_PERF_DIR/progress" 2>&1 &
                             echo "已开始切换到性能模式 (后台进行, 约一分钟; 界面会显示进度)" ;;
                         *)
                             printf '正在切回标准模式…\n' >> "$ZP_PERF_DIR/progress"
-                            ( zp_perf_leave "" >> "$ZP_PERF_DIR/progress" 2>&1
-                              printf 'DONE=%s\n' "$?" >> "$ZP_PERF_DIR/progress" ) &
+                            { zp_perf_leave ""
+                              printf 'DONE=%s\n' "$?"
+                            } >> "$ZP_PERF_DIR/progress" 2>&1 &
                             echo "已开始切回标准模式" ;;
                     esac
                 fi ;;
@@ -1394,6 +1399,33 @@ EOF
             done
         fi
         printf '\n]\n'
+        ;;
+    offload)
+        # 转发卸载现状: 开着时 tproxy/redirect 档的已建立连接会绕过 netfilter 直出 WAN
+        # (连接跟踪条目被卸载, 不再逐个过规则)。只报不改 —— 修不修由用户决定。
+        _of_sw="$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || true)"
+        _of_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || true)"
+        if [ "$_of_sw" = 1 ] || [ "$_of_hw" = 1 ]; then
+            echo "转发卸载: 开 (软件=$_of_sw 硬件=$_of_hw) —— tproxy/redirect 档的已建立连接可能绕过代理"
+        else
+            echo "转发卸载: 关"
+        fi
+        ;;
+    offload-fix)
+        # 一键修复: 关掉软件/硬件转发卸载 → 提交 → 重载防火墙。**只动这两个键**,
+        # 别的防火墙设置不碰。重载后 agent 下一轮心跳会幂等补数据面规则 (tunfw 同理),
+        # 已建立的连接重新经过代理规则 —— 不需要重启路由器, 也不需要重跑安装。
+        _of_sw="$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || true)"
+        _of_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || true)"
+        if [ "$_of_sw" != 1 ] && [ "$_of_hw" != 1 ]; then
+            echo "转发卸载已经是关的, 不用修"
+            exit 0
+        fi
+        uci set firewall.@defaults[0].flow_offloading='0' || { echo "uci set 失败" >&2; exit 1; }
+        uci set firewall.@defaults[0].flow_offloading_hw='0' 2>/dev/null || true
+        uci commit firewall || { echo "uci commit 失败" >&2; exit 1; }
+        /etc/init.d/firewall restart >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1 || true
+        echo "转发卸载已关闭, 防火墙已重载 —— 已建立的连接会重新走代理规则"
         ;;
     geo)
         # 重新取分流数据库 (面板换了 / 数据更新了, 不用重跑安装)
@@ -1596,5 +1628,5 @@ EOF
         rm -rf "$ZP_DIR" /etc/init.d/zeroproxy /etc/init.d/zeroproxy-agent /etc/init.d/zeroproxy-ui /usr/bin/zeroproxy
         echo "已卸载。这台设备在面板上仍然存在, 请在面板「客户端」里一并移除。"
         ;;
-    *) echo "用法: zeroproxy [doctor|status|ui|servers|add <链接>|drop <键>|refresh|geo|on|off|mode [模式]|proxies|select-node <组> <节点>|test-delay <节点>|clients|local-auto|revert|bench|update|update-log|log|uninstall]" ;;
+    *) echo "用法: zeroproxy [doctor|status|ui|servers|add <链接>|drop <键>|refresh|offload|offload-fix|geo|on|off|mode [模式]|proxies|select-node <组> <节点>|test-delay <节点>|clients|local-auto|revert|bench|update|update-log|log|uninstall]" ;;
 esac

@@ -1938,8 +1938,11 @@ def test_install_script_probes_the_wan_for_mtu_and_offload() -> Any:  # noqa: AN
     # 再加一道兜底: 结尾无条件再写一次 caps, 顺序错了也不会静默丢值
     assert code.rstrip().removesuffix("}").rstrip().endswith("write_caps"), \
         "install_deps 结尾要有一次兜底落盘"  # noqa: S101
-    # **不改用户的防火墙设置** (那是他自己的选择): 只看真正的命令行, 注释里提到 fw4 是可以的
+    # **不改用户的防火墙设置** (那是他自己的选择): 只看真正的命令行, 注释里提到 fw4 是可以的。
+    # 唯一的例外是显式的 `offload-fix` 动作 —— 那是用户自己按下去的修复 (只动 flow
+    # offloading 两个键), 不是安装/运行时的自动行为; 把它整段抠掉再断言。
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    code = re.sub(r"^ {4}offload-fix\).*?^ {8};;\n", "", code, flags=re.M | re.S)  # noqa: FURB167
     assert "uci set firewall" not in code and "uci commit" not in code  # noqa: PT018, S101
     # 设备把 MTU 带给面板 (单服务器与骨架两条路)
     assert text.count("&mtu=$_mtu") == 2  # noqa: PLR2004, S101

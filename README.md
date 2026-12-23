@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.6**（**Xray 26.12 兼容修复**：上游 v26.12.22 移除了嵌套 `settings.vnext[]` / `settings.servers[]` 出站写法，「服务核心」升级后深度体检临时客户端全部启动失败、4 个 Xray 节点显示「握手失败」——面板生成的所有出站配置改为扁平形式（`address`/`port`/`id`/`flow`/`encryption` 直接在 `settings` 下，25.12+ 全版本实测可用），新增结构回归守卫与真实二进制验收测试；上一版 v5.3.5（ZeroProxy for Mac v1.3 应用内无感在线自更新）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.7**（**路由器客户端「无感」加固**（客户端 v1.4.65）：① REDIRECT 档 IPv6 泄漏守卫 —— 没有 ip6tables 的老固件上，nft 拒绝公网 v6 转发、双栈应用回落 IPv4，不再静默漏出（与 TPROXY 档守卫语义一致）；② 转发卸载一键修复 —— `zeroproxy offload` 报现状、`zeroproxy offload-fix` 只动两个开关并重载防火墙，LuCI/zpcore 界面自动出现「修复转发卸载」按钮，面板设备卡显示「转发卸载」标签；③ 分流数据自愈 —— 心跳回包带 geo 指纹，面板换了分流数据后设备自动重取，不必等 6 小时轮询或手动 `zeroproxy geo`；④ REDIRECT 档局限在界面写明（语音/游戏/QUIC 需 TUN 或 TPROXY 档）。上一版 v5.3.6（Xray 26.12 兼容修复：出站 settings 全面扁平化）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

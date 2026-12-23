@@ -1371,6 +1371,11 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
                 "version": __mac_app_version__,
                 "download_path": "/c/mac/app/download",
             }
+        # 分流数据指纹: 路由器心跳拿它与本机副本比对, 面板换了新数据时设备自动重取
+        # (geo 自愈)。缺一份 geo 时为空 —— 设备走 geo=0 降级, 没有比较的意义。
+        geo_rev = router_client.geo_rev_string()
+        if geo_rev:
+            reply["geo_rev"] = geo_rev
         return reply
 
 

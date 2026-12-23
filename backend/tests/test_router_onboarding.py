@@ -288,6 +288,34 @@ def test_completed_receipt_is_recovered_by_heartbeat(client: Any, configured: An
     assert invalid.json()["installation_ack"] == ""  # noqa: S101
 
 
+def test_report_carries_geo_revision_so_router_can_self_heal(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """面板换了分流数据, 路由器下一轮心跳就能发现并自动重取。.
+
+    心跳回包带 geo_rev (本机两份 geo 的 sha256 指纹), 路由器拿它与自己的副本比对。
+    缺任意一份时 geo_rev 为空 —— 那时设备走的是 geo=0 降级配置, 比较没有意义。
+    """
+    import hashlib  # noqa: PLC0415
+
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    monkeypatch.setattr(router_client, "GEO_MIN_OVERRIDE", 1)
+    content = {"geoip.metadb": b"\x01geoip", "geosite.dat": b"\x02geosite"}
+    for name, blob in content.items():
+        path = Path(router_client.geo_file(name))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(blob)
+    code = client.post("/api/devices/pair", json={}).json()["code"]
+    paired = client.post("/c/pair", json={"code": code}).json()
+    body = {"device": paired["id"], "k": paired["secret"]}
+    reply = client.post("/c/report", json=body).json()
+    want = ";".join(f"{n}={hashlib.sha256(b).hexdigest()}" for n, b in content.items())
+    assert reply.get("geo_rev") == want  # noqa: S101
+    # 缺一份就不发半份指纹: 设备在降级配置下, 比对没有意义
+    Path(router_client.geo_file("geosite.dat")).unlink()
+    reply2 = client.post("/c/report", json=body).json()
+    assert "geo_rev" not in reply2  # noqa: S101
+
+
 def test_receipt_payload_and_ack_preserve_newer_attempt(tmp_path: Any) -> Any:  # noqa: ANN401
     """test_receipt_payload_and_ack_preserve_newer_attempt。."""
     source = (INSTALL.parent / "runtime/agent.sh").read_text()

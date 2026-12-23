@@ -46,6 +46,10 @@ table inet zp_router {
         # (dnsmasq 我们一个字节都没改, 所以这件事必须验, 不能假设)。
         udp dport 53 counter redirect to :7874
         tcp dport 53 counter redirect to :7874
+        # 853 (DoT/DoQ) 故意不在这里劫持: 外部目的的 853 会穿过本链、被下面 pre 链的
+        # tproxy 规则透明代理到客户端指定的解析器 —— TLS/QUIC 握手端到端完成, 行为是对的。
+        # 把 DoT 指向路由器自身 (LAN IP:853) 的客户端走 local4 放行, 而 dnsmasq 不监听
+        # 853, 连接被如实拒绝 —— 那是少见的配置, 不为它假装一个 853 监听。
     }
     chain dns_output {
         type nat hook output priority -105; policy accept;

@@ -26,6 +26,7 @@ OpenWrt, 也没有 root), 面板侧用一个几 KB 的**压缩**假内核替代 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -378,6 +379,21 @@ class Panel:
             self.proc.kill()
 
 
+def enabled_node_count(panel_home: str) -> int:
+    """面板 state 里启用中的节点数。.
+
+    演练的面板用 IP 直连配置 (v5.1.0 起 443 WS 入口这种模式不启用, vless-ws=False),
+    所以「配置含全部节点」要按 state 里实际启用的数量算, 不能写死 5。
+    读 JSON 镜像 (save_state 先写 DB 再写 JSON, 正常时 JSON 是新的)。
+    """
+    try:
+        with open(os.path.join(panel_home, "data", "state.json"), encoding="utf-8") as fh:
+            nodes = json.load(fh).get("nodes") or {}
+        return sum(1 for v in nodes.values() if v)
+    except (OSError, ValueError):
+        return -1
+
+
 def main() -> int:
     import gzip   # 内核与 zpcore 都是 .gz 形态, 这里从头就要用
 
@@ -391,7 +407,7 @@ def main() -> int:
            "ZP_SUPPLY_VERIFY": "0"}
     os.environ.update(env)
     sys.path.insert(0, BACKEND)
-    from zeroproxy import router_client  # noqa: E402
+    from zeroproxy import geodata, router_client  # noqa: E402
 
     print(f"ZeroProxy 路由器安装演练  (PORT={PORT}, 第二台面板 {PORT + 1})")
     # 先把可选件 (zpcore, 本地控制面) 构建出来 —— 它是"界面不再依赖固件 Web 服务器"那条路。
@@ -476,6 +492,19 @@ def main() -> int:
             for name in ("geoip.metadb", "geosite.dat"):
                 with open(os.path.join(geo_cache, name), "wb") as fh:
                     fh.write(f"fake-geo-{panel_.name}-{name}".encode())
+
+        # 面板的 Xray 分流数据 (/c/perf/geo 从这里取, 见 geodata.present)。真机上是面板
+        # 后台从 jsdelivr 取那 ~28MB (ZP_GEODATA_AUTO); 演练里 ZP_GEODATA_AUTO=0、镜像又
+        # 指向 127.0.0.1:9, 这份数据永远取不到 → /c/perf/geo 恒回 503 → 客户端取 geo 按
+        # 503 逐文件重试 (每个 55s), 性能模式的 prepare 被拖 ~110s, 超出等待窗口, 首切必败。
+        # 预置两份 ≥MIN_BYTES 的假文件 (内容无所谓, 配置只按文件名引用, 不解析内容),
+        # 让"面板已有分流数据"这条真实路径在演练里真的走通。
+        for panel_ in panels:
+            geodata_dir = os.path.join(panel_.home, "geo")
+            os.makedirs(geodata_dir, exist_ok=True)
+            for name, minimum in geodata.MIN_BYTES.items():
+                with open(os.path.join(geodata_dir, name), "wb") as fh:
+                    fh.write(b"\x00" * minimum)
 
         def run_script(script: str, label: str, root: str | None = None,
                        extra: dict | None = None,
@@ -647,8 +676,10 @@ def main() -> int:
 
         import yaml
         profile = yaml.safe_load(config_text)
-        check("配置可被 YAML 解析且含全部节点",
-              isinstance(profile, dict) and len(profile.get("proxies", [])) == 5)
+        n_enabled = enabled_node_count(panels[0].home)
+        check("配置可被 YAML 解析且含全部启用节点",
+              isinstance(profile, dict) and len(profile.get("proxies", [])) == n_enabled,
+              f"proxies={len(profile.get('proxies', [])) if isinstance(profile, dict) else '?'} · enabled={n_enabled}")
 
         print("\n[1b] 更新命令 (/c/install.sh, 不带配对码): 刷新数据, 但不许再多一台设备")
         _, upd_script, _ = http("GET", "/c/install.sh")
@@ -757,9 +788,10 @@ def main() -> int:
         after = yaml.safe_load(open(os.path.join(fake_root, "config.yaml"), encoding="utf-8").read())
         # 剩一台时退回"面板给整份配置"的老路径 (内联节点), 不再挂 provider —— 这条路径
         # 是真机验证过的, 没必要为了统一形式让它也绕一圈 provider
+        n_a = enabled_node_count(panels[0].home)
         check("drop 之后退回单服务器路径 (内联节点)",
-              "proxy-providers" not in after and len(after.get("proxies", [])) == 5,
-              out.stdout.strip()[:60])
+              "proxy-providers" not in after and len(after.get("proxies", [])) == n_a,
+              f"{out.stdout.strip()[:50]} · proxies={len(after.get('proxies', []))} · enabled={n_a}")
 
         print("\n[4] 凭据在面板上失效后重跑")
         _, body, _ = http("GET", "/api/devices")
@@ -1075,6 +1107,157 @@ def main() -> int:
               "入口连通性" in doctor and bool(entry_lines)
               and all("✗" in ln for ln in entry_lines),
               entry_lines[:2])
+
+        # --- 运行时无感加固 (2026-12-23): IPv6 泄漏守卫 / 转发卸载一键修复 / 分流数据自愈 ---
+        # 三件事都发生在这台"老固件"机器上, 用同一套假工具验。
+
+        # 1) IPv6 泄漏守卫: 没有 ip6tables 而 nft 在 → 公网 v6 转发必须被拒绝 (双栈回落
+        #    IPv4), 不再静默漏出; 有 ip6tables 或 direct 模板时守卫让位。
+        guard_tools = os.path.join(tmp, "guardtools")
+        os.makedirs(guard_tools, exist_ok=True)
+        nft_log = os.path.join(tmp, "nft-log.txt")
+
+        def _gt(dir_: str, name: str, body: str) -> None:
+            p = os.path.join(dir_, name)
+            with open(p, "w") as fh:
+                fh.write("#!/bin/sh\n" + body)
+            os.chmod(p, 0o755)
+
+        _gt(guard_tools, "nft", 'cat >> "$ZP_NFT_LOG"\nexit 0\n')
+        guard_tools6 = os.path.join(tmp, "guardtools6")
+        os.makedirs(guard_tools6, exist_ok=True)
+        _gt(guard_tools6, "nft", 'cat >> "$ZP_NFT_LOG"\nexit 0\n')
+        _gt(guard_tools6, "ip6tables", "exit 0\n")
+        redir_src = open(os.path.join(r_root, "redirect.sh"), encoding="utf-8").read()
+
+        def _run_v6_guard(root_: str, tools: str) -> str:
+            os.makedirs(root_, exist_ok=True)
+            with open(os.path.join(root_, "redirect.sh"), "w") as fh:
+                fh.write(redir_src)
+            script = f'. "{os.path.join(root_, "redirect.sh")}"\nzp_redirect_v6_guard; echo "RC=$?"\n'
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30,
+                               env={**os.environ, "PATH": tools + os.pathsep + os.environ.get("PATH", ""),
+                                    "ZP_NFT_LOG": nft_log, "ZP_DIR": root_})
+            return r.stdout
+
+        g1 = os.path.join(tmp, "guard-root-1")
+        open(nft_log, "w").close()
+        out_g1 = _run_v6_guard(g1, guard_tools)
+        nft_text = open(nft_log, encoding="utf-8").read() if os.path.exists(nft_log) else ""
+        check("没有 ip6tables 而 nft 在: v6 守卫拒绝公网 v6 转发 (双栈回落 IPv4)",
+              "RC=0" in out_g1 and "meta nfproto ipv6 counter reject" in nft_text
+              and "table inet zp_v6guard" in nft_text and "hook forward" in nft_text,
+              (out_g1 + nft_text)[:120])
+        g2 = os.path.join(tmp, "guard-root-2")
+        open(nft_log, "w").close()
+        out_g2 = _run_v6_guard(g2, guard_tools6)
+        nft_text2 = open(nft_log, encoding="utf-8").read() if os.path.exists(nft_log) else ""
+        check("有 ip6tables 时 v6 已被同一套规则接管, 守卫让位 (不重复写 nft)",
+              "RC=0" in out_g2 and "zp_v6guard" not in nft_text2,
+              (out_g2 + nft_text2)[:120])
+        g3 = os.path.join(tmp, "guard-root-3")
+        os.makedirs(g3, exist_ok=True)
+        with open(os.path.join(g3, "config.yaml"), "w") as fh:
+            fh.write("# 分流模板: direct 全屋直连\n")
+        open(nft_log, "w").close()
+        out_g3 = _run_v6_guard(g3, guard_tools)
+        nft_text3 = open(nft_log, encoding="utf-8").read() if os.path.exists(nft_log) else ""
+        check("direct 模板不拒绝 (用户明确选了不代理)",
+              "RC=0" in out_g3 and "zp_v6guard" not in nft_text3,
+              (out_g3 + nft_text3)[:120])
+
+        # 2) 转发卸载: CLI 如实报现状; offload-fix 是用户的显式动作 —— 只动两个 uci 键
+        #    并提交, 别的防火墙设置不碰; 已经关着时不动手。
+        uci_tools = os.path.join(tmp, "ucitools")
+        os.makedirs(uci_tools, exist_ok=True)
+        uci_log = os.path.join(tmp, "uci-log.txt")
+        uci_mode = os.path.join(tmp, "uci-mode")
+        _gt(uci_tools, "uci",
+            'mode=$(cat "$ZP_UCI_MODE" 2>/dev/null || echo on)\n'
+            'case "$1 $2" in\n'
+            '  "-q get")\n'
+            '    case "$3" in\n'
+            '      *flow_offloading_hw) echo 0 ;;\n'
+            '      *flow_offloading) [ "$mode" = on ] && echo 1 || echo 0 ;;\n'
+            '    esac ;;\n'
+            '  "set "*) echo "SET $2" >> "$ZP_UCI_LOG" ;;\n'
+            '  "commit "*) echo "COMMIT $2" >> "$ZP_UCI_LOG" ;;\n'
+            'esac\nexit 0\n')
+        cli_off = os.path.join(r_root, "cli-offload.sh")
+        with open(cli_off, "w") as fh:
+            fh.write(open(os.path.join(r_root, "cli"), encoding="utf-8").read()
+                     .replace("/etc/init.d/zeroproxy", "true"))
+        env_off = {**os.environ, "PATH": uci_tools + os.pathsep + os.environ.get("PATH", ""),
+                   "ZP_UCI_LOG": uci_log, "ZP_UCI_MODE": uci_mode}
+        r_on = subprocess.run(["sh", cli_off, "offload"], capture_output=True, text=True,
+                              timeout=30, env=env_off)
+        check("zeroproxy offload 如实报转发卸载现状",
+              "转发卸载: 开" in r_on.stdout, r_on.stdout.strip()[:80])
+        with open(uci_mode, "w") as fh:
+            fh.write("on")
+        r_fix = subprocess.run(["sh", cli_off, "offload-fix"], capture_output=True, text=True,
+                               timeout=30, env=env_off)
+        uci_log_text = open(uci_log, encoding="utf-8").read() if os.path.exists(uci_log) else ""
+        check("offload-fix: 只动 flow_offloading 两个键 + commit firewall, 并说清结果",
+              "SET firewall.@defaults[0].flow_offloading=0" in uci_log_text
+              and "SET firewall.@defaults[0].flow_offloading_hw=0" in uci_log_text
+              and "COMMIT firewall" in uci_log_text
+              and "转发卸载已关闭" in r_fix.stdout,
+              (uci_log_text + r_fix.stdout)[:120])
+        with open(uci_mode, "w") as fh:
+            fh.write("off")
+        uci_log = os.path.join(tmp, "uci-log2.txt")
+        env_off2 = {**env_off, "ZP_UCI_LOG": uci_log}
+        r_fix2 = subprocess.run(["sh", cli_off, "offload-fix"], capture_output=True, text=True,
+                                timeout=30, env=env_off2)
+        check("offload-fix: 已经关着时不动手 (不用修)",
+              "不用修" in r_fix2.stdout and not os.path.exists(uci_log),
+              r_fix2.stdout.strip()[:80])
+
+        # 3) 分流数据自愈: 心跳回包的 geo_rev 与本机指纹不一致 → 自动重取一次 (节流 5 分钟)。
+        #    装机件里的 agent.sh 的 ZP_DIR 在落盘时已经指向 r_root —— 直接用它, 不再
+        #    替换路径。验的是"发现不一致 + 触发 + 节流 + 一致时不动"这条链。
+        geo_root = r_root
+        agent_geo = (open(os.path.join(r_root, "agent.sh"), encoding="utf-8").read()
+                     .replace('case "${1:-}" in\n    config)',
+                              'case "${1:-}" in\n    geotest)  geo_heal_check "${2:-}"; exit $?\n    ;;\n    config)'))
+        geo_sh = os.path.join(r_root, "geotest.sh")
+        with open(geo_sh, "w") as fh:
+            fh.write(agent_geo)
+        for name in ("geoip.metadb", "geosite.dat"):
+            p = os.path.join(geo_root, name)
+            if not os.path.exists(p) or os.path.getsize(p) == 0:
+                with open(p, "wb") as fh:
+                    fh.write(b"\x00zp-geo")
+        logger_log = os.path.join(tmp, "logger-log.txt")
+        log_tools = os.path.join(tmp, "loggertools")
+        os.makedirs(log_tools, exist_ok=True)
+        _gt(log_tools, "logger", 'echo "$*" >> "$ZP_LOGGER_LOG"\n')
+        env_geo = {**os.environ, "PATH": log_tools + os.pathsep + os.environ.get("PATH", ""),
+                   "ZP_LOGGER_LOG": logger_log}
+        mismatch = "geoip.metadb=" + "d" * 64 + ";geosite.dat=" + "e" * 64
+        r_h1 = subprocess.run(["sh", geo_sh, "geotest", mismatch], capture_output=True, text=True,
+                              timeout=60, env=env_geo)
+        lg1 = open(logger_log, encoding="utf-8").read() if os.path.exists(logger_log) else ""
+        check("geo_rev 与本机指纹不一致: 自动触发重取并留痕 (节流文件落地)",
+              r_h1.returncode == 0 and "分流数据库有更新" in lg1
+              and os.path.exists(os.path.join(geo_root, "geo.heal.at")),
+              f"rc={r_h1.returncode} " + (lg1 + (r_h1.stderr or ""))[:120])
+        r_h2 = subprocess.run(["sh", geo_sh, "geotest", mismatch], capture_output=True, text=True,
+                              timeout=60, env=env_geo)
+        lg2 = open(logger_log, encoding="utf-8").read() if os.path.exists(logger_log) else ""
+        check("节流: 5 分钟内再收到同样的不一致不重复刷面板",
+              lg2.count("分流数据库有更新") == 1, lg2.count("分流数据库有更新"))
+        # 指纹一致时不触发 (面板没换数据, 就别动)。哈希取**当前**文件内容 —— 触发后
+        # 文件可能已被重取换成面板那一版, 拿旧内容的哈希去比会误判成"不一致"。
+        same_rev = ";".join(
+            f"{n}={hashlib.sha256(open(os.path.join(geo_root, n), 'rb').read()).hexdigest()}"
+            for n in ("geoip.metadb", "geosite.dat"))
+        r_h3 = subprocess.run(["sh", geo_sh, "geotest", same_rev], capture_output=True, text=True,
+                              timeout=60, env=env_geo)
+        lg3 = open(logger_log, encoding="utf-8").read() if os.path.exists(logger_log) else ""
+        check("指纹一致: 不触发重取", lg3.count("分流数据库有更新") == 1,
+              lg3.count("分流数据库有更新"))
 
         # [9] 健康机器: tun / nft 都在的普通 OpenWrt → 阶梯应当仍然选 L1
         print("\n[9] 健康机器 (tun + nftables 都在): 阶梯选 tun, 行为与以前一致")
@@ -1732,14 +1915,68 @@ def main() -> int:
 
         # 1) 真正切过去 (CLI 没有 TTY → 后台跑, 进度写文件; 界面就是照它画进度的)
         entered = _run_cli("perf", "on")
-        for _ in range(60):                     # 最多等 ~30 秒
-            prog = ""
-            p_path = os.path.join(perf_root, "perf", "progress")
+        for _ in range(180):                    # 最多等 ~90 秒 —— 演练里 prepare 实测要 ~30 秒
+            prog = ""                           # (取分流数据 + 配置), 30 秒窗口刚好压线超时;
+            p_path = os.path.join(perf_root, "perf", "progress")   # 真机上面板慢时同样要耐心。
             if os.path.exists(p_path):
                 prog = open(p_path, encoding="utf-8").read()
             if "DONE=" in prog:
                 break
             time.sleep(0.5)
+        # 诊断: 首次切换若没成功, 无条件把 progress / why / caps 与面板 /c/perf/config 的
+        # 真实响应打出来 —— 演练里面板返回什么只有这一处能看到 (403 凭据 / 503 revision
+        # 未落定 / 面板挂起 / 别的)。
+        _why_now = ""
+        try:
+            _why_now = open(os.path.join(perf_root, "perf", "why"), encoding="utf-8").read()
+        except OSError:
+            pass
+        _caps_now = ""
+        try:
+            _caps_now = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
+        except OSError:
+            pass
+        if "DONE=" not in prog:
+            print(f"  [diag] progress: {prog.strip()[:200]!r}")
+            print(f"  [diag] why: {_why_now.strip()[:120]!r}")
+            print(f"  [diag] caps: {[l for l in _caps_now.splitlines() if l.startswith('perf')]}")
+            # 面板侧的 revision 状态: credentials_revision 若落后于 revision(state),
+            # /c/perf/config 会 503 (独立代理授权尚未确认应用)。
+            try:
+                _pst = json.load(open(os.path.join(panels[0].home, "data", "state.json"), encoding="utf-8"))
+                _prt = _pst.get("runtime") or {}
+                _pdevs = [(d.get("id", "")[:8], d.get("dataplane"))
+                          for d in (_pst.get("devices") or {}).values() if isinstance(d, dict)]
+                print(f"  [diag] panel credentials_revision={_prt.get('credentials_revision')} "
+                      f"status={_prt.get('status')} devices={_pdevs}")
+            except (OSError, ValueError) as _exc:
+                print(f"  [diag] 读不到面板 state ({_exc})")
+            import glob as _glob
+            import re as _re
+            _svc = sorted(_glob.glob(os.path.join(perf_root, "servers", "*.json")))
+            _cred_file = _svc[0] if _svc else os.path.join(perf_root, "device.json")
+            try:
+                _ct = open(_cred_file, encoding="utf-8").read()
+            except OSError:
+                _ct = ""
+            _mb, _mi, _ms = (_re.search(p, _ct) for p in
+                             (r'"base"\s*:\s*"([^"]*)"', r'"id"\s*:\s*"([^"]*)"', r'"secret"\s*:\s*"([^"]*)"'))
+            if _mb and _mi and _ms:
+                for _q in (f"{_mb.group(1)}/c/perf/config?id={_mi.group(1)}&lan=1&geo=0",
+                           f"{_mb.group(1)}/c/perf/geo/geoip.dat"):
+                    _diag_body = os.path.join(perf_root, "perf", "diag.body")
+                    _r = subprocess.run(
+                        ["curl", "-sS", "-m", "15", "-o", _diag_body, "-w", "%{http_code}",
+                         "-H", f"Authorization: Bearer {_ms.group(1)}", _q],
+                        capture_output=True, text=True)
+                    print(f"  [diag] GET {_q.split('.com', 1)[-1] if '.com' in _q else _q} -> "
+                          f"HTTP {(_r.stdout or '').strip()} rc={_r.returncode}")
+                    try:
+                        print(f"  [diag] body: {open(_diag_body, encoding='utf-8', errors='replace').read()[:200]}")
+                    except OSError:
+                        pass
+            else:
+                print(f"  [diag] 读不到面板凭据 ({_cred_file})")
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         check("切换是后台跑的, 进度落在文件里 (界面据此画动画)",
               "已开始切换" in entered.stdout and "DONE=" in prog,
@@ -1770,6 +2007,15 @@ def main() -> int:
         # 2) 出口不通时必须**自动退回** —— 家里不能被留在断网状态
         probe.close()
         _run_cli("perf", "off")
+        # perf off 与 perf on 同一条路 (cli 里都是后台切、进度写文件、命令立即返回)。
+        # 所以读 caps 之前必须等这次"切回"真的落定 (progress 里出现 DONE=) —— 否则读到的是
+        # 上一档的旧状态 (perf=1 / chosen=ebpf), "熄火"两条检查就会误红。
+        _leave_prog = os.path.join(perf_root, "perf", "progress")
+        for _ in range(60):
+            _lp = open(_leave_prog, encoding="utf-8").read() if os.path.exists(_leave_prog) else ""
+            if "DONE=" in _lp:
+                break
+            time.sleep(0.5)
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         check("熄火之后回到原来那一档 (perf=0, chosen 不再是 ebpf)",
               "perf=0" in p_caps and "chosen=ebpf" not in p_caps,

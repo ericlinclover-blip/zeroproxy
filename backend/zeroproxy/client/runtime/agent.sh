@@ -675,6 +675,7 @@ ensure_geo() {
             _tmp="$ZP_DIR/.geo-$$.part"
             if http_get_file "$_b/c/geo/$_g" "$_tmo" > "$_tmp" 2>/dev/null && [ -s "$_tmp" ]; then
                 mv "$_tmp" "$ZP_DIR/$_g"
+                geo_sha_store "$_g" 2>/dev/null || true
             else
                 rm -f "$_tmp"
                 _got=0
@@ -684,6 +685,61 @@ ensure_geo() {
         [ "$_got" = "1" ] && return 0
     done
     geo_ok
+}
+
+# ---------------------------------------------------------------- 分流数据自愈
+
+# 本机那份分流数据的 sha256 指纹 (与心跳里面板给的 geo_rev 比对)。没有摘要工具就
+# 如实不记 —— 自愈少一次, 好过记一个错的。
+geo_sha_store() {
+    _gs_f="$ZP_DIR/$1"
+    [ -s "$_gs_f" ] || return 1
+    _gs_s=""
+    if command -v sha256sum >/dev/null 2>&1; then
+        _gs_s="$(sha256sum "$_gs_f" 2>/dev/null | awk '{print $1}')"
+    elif command -v openssl >/dev/null 2>&1; then
+        _gs_s="$(openssl dgst -sha256 "$_gs_f" 2>/dev/null | sed -n 's/.*= //p')"
+    fi
+    [ -n "$_gs_s" ] || return 1
+    printf '%s\n' "$_gs_s" > "$ZP_DIR/$1.sha"
+}
+
+geo_sha_read() { cat "$ZP_DIR/$1.sha" 2>/dev/null | head -n1; }
+
+# 面板心跳里的 geo_rev (形如 "geoip.metadb=<sha>;geosite.dat=<sha>") 与本机指纹比对:
+# 不一致 = 面板那边换了新数据, 强制重取一次 —— 设备不必等 6 小时轮询, 用户不必手动
+# 执行 `zeroproxy geo` (无感的一部分)。节流 5 分钟: 一直下载失败时不每轮硬刷面板。
+# 老装机没有指纹记录: 当场补记一份再比 —— 避免升级后全体白下一遍。
+geo_heal_check() {
+    _gh_rev="$1"
+    [ -n "$_gh_rev" ] || return 0
+    _gh_mism=0
+    for _gh_g in $GEO_FILES; do
+        _gh_want=""
+        for _gh_kv in $(printf '%s' "$_gh_rev" | tr ';' ' '); do
+            case "$_gh_kv" in "${_gh_g}="*) _gh_want="${_gh_kv#${_gh_g}=}" ;; esac
+        done
+        [ -n "$_gh_want" ] || continue
+        _gh_have="$(geo_sha_read "$_gh_g")"
+        if [ -z "$_gh_have" ] && [ -s "$ZP_DIR/$_gh_g" ]; then
+            geo_sha_store "$_gh_g" 2>/dev/null || true
+            _gh_have="$(geo_sha_read "$_gh_g")"
+        fi
+        [ -n "$_gh_have" ] && [ "$_gh_have" != "$_gh_want" ] && _gh_mism=1
+    done
+    [ "$_gh_mism" = "1" ] || return 0
+    _gh_now="$(date +%s 2>/dev/null || echo 0)"
+    case "$_gh_now" in ''|*[!0-9]*) return 0 ;; esac
+    _gh_last="$(cat "$ZP_DIR/geo.heal.at" 2>/dev/null | head -n1)"
+    case "$_gh_last" in ''|*[!0-9]*) _gh_last=0 ;; esac
+    [ $((_gh_now - _gh_last)) -ge 300 ] || return 0
+    printf '%s\n' "$_gh_now" > "$ZP_DIR/geo.heal.at"
+    log "分流数据库有更新, 自动换新的"
+    ensure_geo force || true
+    for _gh_g in $GEO_FILES; do
+        [ -s "$ZP_DIR/$_gh_g" ] && geo_sha_store "$_gh_g" 2>/dev/null || true
+    done
+    return 0
 }
 
 # caps 里的一个键 (一行一个 key=value)。老版本 (schema 1) 的 caps 没有 chosen,
@@ -980,6 +1036,13 @@ while true; do
             continue
         fi
         # 修复4: 只要有一台成功应答, 就标记面板可达
+        # 分流数据自愈只在第一台成功应答时比 (geo 是全局的, 每台面板比一遍没有意义)。
+        if [ "$RESP_OK" = "0" ]; then
+            _georev="$(json_get "$RESP" geo_rev)"
+            if [ -n "$_georev" ]; then
+                geo_heal_check "$_georev" || true
+            fi
+        fi
         RESP_OK=1
         accept_diagnostic "$_b" "$RESP"
         installation_ack "$_b" "$RESP"

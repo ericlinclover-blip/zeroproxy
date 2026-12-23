@@ -32,6 +32,9 @@ type statusResp struct {
 	Covered string `json:"covered"`
 	Why     string `json:"why"`
 	IPv6    string `json:"ipv6"`
+	//: 转发卸载: 开着时 tproxy/redirect 档的已建立连接可能绕过代理直出 WAN (连接跟踪被
+	//: 卸载, 不再逐个过规则)。界面据此如实提示, 并提供一键修复 (offload-fix)。与原 cgi 同字段名。
+	Offload string `json:"offload"`
 	//: 数据面上真的过了多少包。规则在但 0 包 = 没人被接管 (多半是接口名不对),
 	//: 这个数字是界面上唯一能一眼看出来的"真的接管了"的证据。
 	Packets int `json:"packets"`
@@ -390,7 +393,7 @@ func handleAction(w http.ResponseWriter, r *http.Request, cfg serveConfig, actio
 	case "revert":
 		out, _ := run(probeTimeout, cfg.cli, "revert")
 		writeJSON(w, http.StatusOK, simpleResp{OK: true, Message: out})
-	case "add", "drop", "toggle", "refresh", "update", "update-log", "perf-on", "perf-off":
+	case "add", "drop", "toggle", "refresh", "offload-fix", "update", "update-log", "perf-on", "perf-off":
 		payload, err := readBody(r)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, simpleResp{Error: err.Error()})
@@ -454,6 +457,8 @@ func cliArgs(action string, payload map[string]any) ([]string, error) {
 		return []string{"off"}, nil
 	case "refresh":
 		return []string{"refresh"}, nil
+	case "offload-fix":
+		return []string{"offload-fix"}, nil
 	case "update":
 		return []string{"update"}, nil
 	case "update-log":
@@ -486,6 +491,8 @@ func currentStatus(cfg serveConfig) statusResp {
 		Why:         s.Why,
 		// IPv6 是泄漏面: 探不到就必须显示出来 (目标网站会看到真实的 v6 地址)
 		IPv6:        s.Caps.get("ipv6"),
+		// 转发卸载: 与 IPv6 同一个理由 —— 它会静默绕过代理, 必须显示出来
+		Offload:     s.Caps.get("offload"),
 		Packets:     s.Packets,
 		WAN:         s.WAN,
 		Client:      s.Version,

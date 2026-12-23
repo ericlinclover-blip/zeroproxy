@@ -184,7 +184,7 @@ from .config import paths
 #: 1.4.58: 区分 TLS 握手与证书验证错误，隔离性能日志函数，明确系统日志快照语义。  # noqa: RUF003
 #: 1.4.61: 并发有界心跳、逐面板控制意图缓存、断线退避与独立状态时效。
 #: 1.4.62: 安装接入可恢复配对、阶段遥测、能力优先、合并分发与并行分流资源。
-SCRIPT_VERSION = "1.4.64"
+SCRIPT_VERSION = "1.4.65"
 
 #: 固定的 mihomo 版本。固定而不是跟随最新, 是因为路由器端配置文件 (tun/dns/sniffer)
 #: 是按某一版的行为写的; 内核升级可能带来字段废弃, 那种问题在用户家里"全屋断网"
@@ -974,6 +974,27 @@ def geo_stale(name: str) -> bool:
         return (time.time() - os.path.getmtime(geo_file(name))) > GEO_TTL  # noqa: PTH204
     except OSError:
         return True
+
+
+def geo_rev_string() -> str:
+    """心跳里发给路由器的分流数据指纹 (geo_rev)。.
+
+    路由器拿它与本机副本的 sha256 比对: 面板后台换了新数据 (GEO_TTL 到期刷新) 时,
+    设备下一轮心跳就能发现并自动重取 —— 不必等 6 小时配置轮询, 也不必用户手动
+    `zeroproxy geo`。两份都就绪才发: 缺一份时设备走的是 geo=0 降级配置, 比较没有
+    意义。摘要走 X-ZP-Sha256 同一套缓存 (键含纳秒 mtime/ctime), 多台设备每 5~30 秒
+    一轮的心跳不会反复哈希 4 MB 文件。
+    .
+    """
+    parts: list[str] = []
+    for name in GEO_FILES:
+        if not geo_ready(name):
+            return ""
+        digest = core_sha256(geo_file(name))
+        if not digest:
+            return ""
+        parts.append(f"{name}={digest}")
+    return ";".join(parts)
 
 
 #: 后台取分流数据库的状态。与内核 (CORE_STATE) 同一套思路, 因为踩的是同一个坑:
@@ -2325,7 +2346,8 @@ def summary() -> dict:
 #:        两个入口 (cgi / zpcore) 都补 X-Frame-Options / CSP frame-ancestors / nosniff;
 #:        cgi status 补 packets 字段; zpcore 认 PATH_INFO 里的动作名 (与 cgi 对齐)。
 #: 1.4.0: exchange 原生心跳传输，整轮 12 秒预算，严格回执校验与逐面板隔离。  # noqa: RUF003
-AGENT_VERSION = os.environ.get("ZP_AGENT_VERSION", "1.4.0")
+#: 1.4.1: status 带 offload 字段; 认识 offload-fix 动作 (与 cgi / CLI 对齐 —— 转发卸载一键修复)。
+AGENT_VERSION = os.environ.get("ZP_AGENT_VERSION", "1.4.1")
 
 #: 小于这个大小的一律不当二进制 (一份正常的 zpcore.gz 约 2.5 MB)。演练里可以用
 #: ZP_AGENT_MIN_BYTES 调低。

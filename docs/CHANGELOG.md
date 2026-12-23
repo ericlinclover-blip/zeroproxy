@@ -5705,4 +5705,18 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **备注**: 26.12.22 对 `freedom.domainStrategy` 与 `blackhole` 出站另有两条弃用警告（自动兼容迁移，非错误），本次不动，待上游正式移除时再迁移。
 - 版本 5.3.5 → 5.3.6。
 
+### 8.200 v5.3.7: 路由器客户端「无感」加固 —— IPv6 泄漏守卫 / 转发卸载一键修复 / 分流数据自愈 (2026-12-23)
+
+- **背景**: `docs/ROUTER-CLIENT-ANALYSIS-2026-12-23.md` 逐行审查后, 客户端整体在第一梯队偏上, 但「无感通透」前端仍有 5 个 P0 差距。本版落地其中四项 (Wave A 无感加固)。
+- **IPv6 泄漏守卫 (REDIRECT 档)**: 没有 ip6tables 而有 nft 的老固件 (原厂 21.02 / 内核 5.4 一类) 上, 局域网设备的公网 IPv6 此前直接漏出。现在 `zp_redirect_v6_guard` 用 nft forward 链拒绝公网 v6 转发 (双栈应用回落 IPv4), 语义与 TPROXY 档的 `ZP_BLOCK_IPV6` 守卫完全一致; 有 ip6tables 时 v6 已被同一套规则接管, 守卫让位; direct 模板不拒绝 (用户明确选了不代理)。caps 与安装输出的 IPv6 描述同步更新 ("公网 v6 转发由守卫拒绝" 不再是 "直接出去")。
+- **转发卸载一键修复**: flow offloading 开着时, tproxy/redirect 档的已建立连接绕过 netfilter 直出 WAN (代理规则被静默跳过) —— 此前只有安装时一行提示。现在闭环: `zeroproxy offload` 如实报现状; `zeroproxy offload-fix` 只动 `flow_offloading` / `flow_offloading_hw` 两个 uci 键 + 提交 + 重载防火墙 (别的防火墙设置不碰), 重载后 agent 下一轮心跳幂等补数据面规则; LuCI/zpcore 界面在 offload=1 且档位为 tproxy/redirect 时自动出现「修复转发卸载」按钮, 点完重新拉 status; 面板设备卡显示「转发卸载」标签 (tooltip 指一键修复)。serve.go 的 status 带 `offload` 字段 (与原 cgi 同字段名), 三处 UI 服务动作集合一致 (有回归守卫断言)。
+- **分流数据自愈**: 面板心跳回包带 `geo_rev` (本机两份 geo 的 sha256 指纹, 摘要走 X-ZP-Sha256 同一套缓存, 多设备心跳不反复哈希 4 MB 文件); 路由器 agent 与本机副本指纹比对, 不一致自动重取一次 (节流 5 分钟, 一直失败不每轮硬刷) —— 面板后台按 GEO_TTL 换了分流数据后, 设备不必等 6 小时配置轮询, 也不必用户手动 `zeroproxy geo`。缺任意一份 geo 时不发 `geo_rev` (设备走 geo=0 降级配置, 比较没有意义)。老装机没有指纹记录: 当场补记再比, 避免升级后全体白下一遍。
+- **REDIRECT 档诚实化**: 界面证据文案写明 "仅接管局域网 TCP —— 语音、游戏与 QUIC 应用会不可用或回落, 需要 TUN 或 TPROXY 档" (面板设备卡 "仅 TCP" pill 同款 tooltip)。DoT 853 行为注释化: 外部目的 853 被透明代理、TLS 端到端 (行为正确); DoQ (UDP 853) REDIRECT 档拒绝、需 TUN/TPROXY; 把 DoT 指向路由器自身的少见配置如实拒绝, 不假装 853 监听。
+- **性能模式切换不再顶住调用方** (演练揪出来的真机隐患): `zeroproxy perf on/off` 无 TTY 时把切换丢到后台, 但后台子 shell 之前握着调用方的 stdout/stderr —— 经 cgi / 脚本调用时, 调用方的输出会被一直顶到切换结束 (最长约一分钟) 才放行, 界面上就是"点了开关半天没回音"。现在整组一起重定向到进度文件, 调用方立即返回, 进度照旧落文件供界面轮询。
+- **校验**: `scripts/router_install_check.py` 新增三组演练 —— v6 守卫三态 (无 ip6tables+nft 在 → 拒绝; 有 ip6tables → 让位; direct → 不拒绝)、offload-fix 只动两个 uci 键 + 已关时不动手、geo 自愈 (不一致触发 + 节流 + 指纹一致不触发); `test_router_onboarding.py` 新增 geo_rev 断言 (两份就绪时在、缺一份时不在); `test_devices.py` 的 "不改用户防火墙" 断言改为排除显式 offload-fix 动作 (安装/运行时自动路径仍然只探测不改动); serve.go 整包 `go build` / `go test` 全绿; ruff + mypy 0 错误; 全量 pytest 与隔离演练全绿。
+- **演练自身修四处旧账** (与本版功能无关, 但演练绿了才算数): ① "配置含全部节点" 写死 5 —— v5.1.0 起 IP 直连模式不启用 443 WS 入口 (vless-ws=False), 演练面板恰好用 IP 配置, 这条断言从 v5.1.0 起就是错的 (演练不进 CI, 一直没人跑到); 改为按面板 state 里实际启用的节点数比对。② perf on 的后台子 shell 握管道问题让演练子进程超时 (上一条 cli 修复同时治了它)。③ 演练面板 `ZP_GEODATA_AUTO=0`、镜像又指向关闭端口 → 面板那份 Xray 分流数据恒空, `/c/perf/geo` 恒回 503, 客户端取 geo 按 503 逐文件重试 (每个 55s), 性能模式 prepare 被拖 ~110s, 首切必败; 预置两份 ≥MIN_BYTES 的假分流数据, 让"面板已有分流数据"这条真实路径真的走通。④ CLI 的 `perf off` 后台切换后立即返回 (与 perf on 同一条路), 演练切回后马上读 caps 会读到上一档旧状态 (perf=1), "熄火"两条检查误红; 现在 perf off 后同样轮询 progress 里的 DONE= 再读状态。
+- **真机验证矩阵** (待做): 老固件 (无 ip6tables) 上确认 v6 守卫生效与双栈回落; 转发卸载开着时确认 offload-fix 后已建立连接恢复经过代理; 面板换 geo 后确认设备 5 分钟内自动重取。
+- **zpcore 制品**: serve.go 改了 (status 带 offload / 认识 offload-fix), dist/ 六个架构的预构建制品按 `scripts/build-agent.sh` 重建为 zpcore-1.4.1 并提交 —— 面板按 AGENT_VERSION 挑文件, 旧制品已删 (有回归守卫断言 dist 里不留旧版本)。
+- 版本 5.3.6 → 5.3.7; 路由器客户端 1.4.64 → 1.4.65; zpcore 1.4.0 → 1.4.1。
+
 ---
