@@ -216,12 +216,19 @@ final class ConnectionController: ObservableObject {
             let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
             try await engine.start(rawServerConfig: configData, panelHost: panelHost, takeover: takeoverMode)
 
-            if takeoverMode == .smartProxy {
-                let extra = panelHost.isEmpty ? [] : [panelHost]
-                SystemProxyManager.shared.enableSystemProxy(port: engine.mixedPort, extraBypass: extra)
-            } else {
-                SystemProxyManager.shared.disableSystemProxy()
-            }
+            // networksetup CLI (3 calls/service, each waitUntilExit ~50-300ms)
+            // runs OFF the main actor so the .connecting progress ring keeps
+            // sweeping instead of freezing right before the green snap.
+            let mode = takeoverMode
+            let engineRef = engine
+            let extra = panelHost.isEmpty ? [] : [panelHost]
+            await Task.detached(priority: .userInitiated) {
+                if mode == .smartProxy {
+                    SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
+                } else {
+                    SystemProxyManager.shared.disableSystemProxy()
+                }
+            }.value
 
             telemetry = TelemetrySnapshot(connectedSince: Date())
             phase = .connected
@@ -235,8 +242,11 @@ final class ConnectionController: ObservableObject {
                 await sendHeartbeatTick()
             }
         } catch {
-            SystemProxyManager.shared.disableSystemProxy()
-            engine.stop()
+            let engineRef = engine
+            await Task.detached(priority: .userInitiated) {
+                SystemProxyManager.shared.disableSystemProxy()
+                engineRef.stop()
+            }.value
             if case PanelClient.ClientError.revoked = error {
                 KeychainStore.shared.clear()
                 credential = nil
@@ -256,8 +266,19 @@ final class ConnectionController: ObservableObject {
 
     private func disconnectInternal(silent: Bool) async {
         if !silent { phase = .disconnecting }
-        SystemProxyManager.shared.disableSystemProxy()
-        engine.stop()
+        // Teardown is synchronous and heavy: 3 networksetup CLI calls per
+        // network service (each waitUntilExit, ~50-300ms) plus sing-box's
+        // SIGTERM wait loop (up to 1.2s) — and in TUN mode an osascript
+        // admin round-trip. Run it OFF the main actor so the .disconnecting
+        // animation (orb dimming, TimelineView frames, the menu bar mini-orb)
+        // keeps ticking instead of freezing and snapping to the end state.
+        // toggleConnection ignores clicks while .disconnecting, so no
+        // concurrent engine.start() can race this teardown.
+        let engineRef = engine
+        await Task.detached(priority: .userInitiated) {
+            SystemProxyManager.shared.disableSystemProxy()
+            engineRef.stop()
+        }.value
         telemetry.upBytesPerSec = 0
         telemetry.downBytesPerSec = 0
         telemetry.connectedSince = nil
@@ -432,10 +453,14 @@ final class ConnectionController: ObservableObject {
             if phase == .connected {
                 let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
                 try await engine.start(rawServerConfig: fresh, panelHost: panelHost, takeover: takeoverMode)
-                if takeoverMode == .smartProxy {
-                    let extra = panelHost.isEmpty ? [] : [panelHost]
-                    SystemProxyManager.shared.enableSystemProxy(port: engine.mixedPort, extraBypass: extra)
-                }
+                let mode = takeoverMode
+                let engineRef = engine
+                let extra = panelHost.isEmpty ? [] : [panelHost]
+                await Task.detached(priority: .userInitiated) {
+                    if mode == .smartProxy {
+                        SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
+                    }
+                }.value
                 await engine.triggerDelayProbe()
                 await refreshProxyTelemetry()
             }
@@ -450,10 +475,15 @@ final class ConnectionController: ObservableObject {
     private func handleNetworkShift() async {
         guard phase == .connected, let cred = credential else { return }
         phase = .reconnecting
-        if takeoverMode == .smartProxy {
-            let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
-            SystemProxyManager.shared.enableSystemProxy(port: engine.mixedPort, extraBypass: panelHost.isEmpty ? [] : [panelHost])
-        }
+        let mode = takeoverMode
+        let engineRef = engine
+        let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
+        let extra = panelHost.isEmpty ? [] : [panelHost]
+        await Task.detached(priority: .userInitiated) {
+            if mode == .smartProxy {
+                SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
+            }
+        }.value
         if !engine.isRunning {
             await recoverAfterDrop(reason: ZPStrings(lang: lang).networkRecovered())
             return
@@ -467,8 +497,13 @@ final class ConnectionController: ObservableObject {
     private func recoverAfterDrop(reason: String) async {
         guard credential != nil else { return }
         phase = .reconnecting
-        SystemProxyManager.shared.disableSystemProxy()
-        engine.stop()
+        // Same class as the toggle fix: keep the .reconnecting animation
+        // ticking while the proxy teardown + sing-box SIGTERM wait run.
+        let engineRef = engine
+        await Task.detached(priority: .userInitiated) {
+            SystemProxyManager.shared.disableSystemProxy()
+            engineRef.stop()
+        }.value
         try? await Task.sleep(nanoseconds: 500_000_000)
         await connect()
         if phase == .connected {
