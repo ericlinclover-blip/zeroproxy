@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.5**（补齐 **ZeroProxy for Mac v1.3 应用内无感在线自更新**闭环：后端新增 `__mac_app_version__`、`GET /c/mac/app/latest`、`GET /c/mac/app/download`（设备 Bearer 密钥鉴权，复用面板缓存分发）并在桌面端 25s 心跳中自动下发最新版本信息；Mac 原生客户端新增 `AppUpdater.swift`（旁路代理直连面板拉取更新包并实时展示进度条 → `ditto` 解包 → `codesign --verify` 与内嵌 `sing-box version` 双重校验 → 原子热替换 `ZeroProxy.app` 并清标重启，更新前处于连接态时重启后自动无缝恢复连接），主控台与菜单栏均集成液态玻璃更新横幅与手动检查更新入口。上一版 v5.3.4（Mac 一键免弹窗安装并自动配对命令 + Apple 公证钩子）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.6**（**Xray 26.12 兼容修复**：上游 v26.12.22 移除了嵌套 `settings.vnext[]` / `settings.servers[]` 出站写法，「服务核心」升级后深度体检临时客户端全部启动失败、4 个 Xray 节点显示「握手失败」——面板生成的所有出站配置改为扁平形式（`address`/`port`/`id`/`flow`/`encryption` 直接在 `settings` 下，25.12+ 全版本实测可用），新增结构回归守卫与真实二进制验收测试；上一版 v5.3.5（ZeroProxy for Mac v1.3 应用内无感在线自更新）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

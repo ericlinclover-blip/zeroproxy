@@ -24,6 +24,32 @@ def test_xray_error_reports_the_cause_after_a_long_banner(home: Any, monkeypatch
 
 
 @pytest.mark.skipif(not os.environ.get("ZP_XRAY_BIN"),reason="需要真实 xray 二进制 (ZP_XRAY_BIN)")
+def test_real_xray_accepts_every_generated_config(configured: Any, tmp_path: Any) -> Any:  # noqa: ANN401, ARG001
+    """服务端配置与深度体检客户端配置必须通过真实二进制的 `xray -test`。.
+
+    26.12.22 起嵌套 vnext/servers 出站形式被直接拒绝, 面板全部节点「握手失败」。
+    本测试用已安装的二进制对生成配置跑同款检查 —— 核心升级后它必须保持绿。
+    """
+    binary = services.bin_path("xray")
+    state = config.load_state()  # configured fixture 已完成 setup, uuid/密钥/证书齐备
+    state["chain"]["entries"] = [
+        {"id": "kernel-reality", "enabled": True, "transport": "reality",
+         "host": "hk.example.com", "port": 8443, "uuid": state["uuid"],
+         "sni": "www.microsoft.com", "sid": "", "pbk": "tB5T0AfZNaqE6ZK3MmuqvyVD9UAD2kD5JdIsuMxqkUg",
+         "local_port": 39001},
+    ]
+    documents = {"server": xray_config.build_xray_config(state)}
+    for node_id in ("vless-reality", "vless-xhttp", "vless-ws", "trojan"):
+        documents[f"client-{node_id}"] = services.client_config(state, node_id, 38123)
+    for name, document in documents.items():
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        proc = subprocess.run([binary, "-test", "-c", str(path)],  # noqa: S603
+                              capture_output=True, text=True, timeout=60, check=False)
+        assert proc.returncode == 0, f"{name}: {(proc.stdout + proc.stderr)[-300:]}"  # noqa: S101
+
+
+@pytest.mark.skipif(not os.environ.get("ZP_XRAY_BIN"),reason="需要真实 xray 二进制 (ZP_XRAY_BIN)")
 def test_real_xray_private_policy_blocks_mapped_ipv4_without_blocking_control(home: Any, tmp_path: Any) -> Any:  # noqa: ANN401, ARG001
     """test_real_xray_private_policy_blocks_mapped_ipv4_without_blocking_control。."""
     binary=services.bin_path("xray")

@@ -342,30 +342,20 @@ def chain_entry_outbound(entry: dict, state: dict | None = None) -> dict:
         return {
             "tag": f"chain-out-{entry['id']}",
             "protocol": "socks",
-            "settings": {
-                "servers": [
-                    {"address": "127.0.0.1", "port": int(entry.get("hy_socks_port") or 0)},
-                ],
-            },
+            # Xray 26.12 移除嵌套 settings.servers[] 写法; 扁平键位全版本可用。
+            "settings": {"address": "127.0.0.1", "port": int(entry.get("hy_socks_port") or 0)},
             "streamSettings": {"network": "tcp", "sockopt": _outbound_sockopt(state)},
         }
     return {
         "tag": f"chain-out-{entry['id']}",
         "protocol": "vless",
+        # Xray 26.12 移除嵌套 settings.vnext[] 写法; 扁平键位全版本可用。
         "settings": {
-            "vnext": [
-                {
-                    "address": entry["host"],
-                    "port": int(entry["port"]),
-                    "users": [
-                        {
-                            "id": entry["uuid"],
-                            "encryption": "none",
-                            "flow": "",
-                        },
-                    ],
-                },
-            ],
+            "address": entry["host"],
+            "port": int(entry["port"]),
+            "id": entry["uuid"],
+            "encryption": "none",
+            "flow": "",
         },
         "streamSettings": {
             "network": "tcp",

@@ -285,7 +285,7 @@ def test_entry_add_lands_in_config_and_subscription(client: Any, configured: Any
     inbound = next(i for i in cfg["inbounds"] if i["tag"] == nid)
     assert inbound["port"] == entry["local_port"]  # noqa: S101
     outbound = next(o for o in cfg["outbounds"] if o["tag"] == f"chain-out-{entry['id']}")
-    assert outbound["settings"]["vnext"][0]["address"] == entry["host"]  # noqa: S101
+    assert outbound["settings"]["address"] == entry["host"]  # noqa: S101
     rule = [r for r in cfg["routing"]["rules"] if r.get("outboundTag") == f"chain-out-{entry['id']}"][0]  # noqa: RUF015
     assert rule["inboundTag"] == [nid]  # noqa: S101
 
@@ -1003,8 +1003,8 @@ def test_entry_quic_transport_wiring(client: Any, configured: Any, monkeypatch: 
     cfg = xray_config.build_xray_config(config.load_state())
     outbound = next(o for o in cfg["outbounds"] if o["tag"] == f"chain-out-{entry['id']}")
     assert outbound["protocol"] == "socks"  # noqa: S101
-    assert outbound["settings"]["servers"][0]["port"] == entry["hy_socks_port"]  # noqa: S101
-    assert outbound["settings"]["servers"][0]["address"] == "127.0.0.1"  # noqa: S101
+    assert outbound["settings"]["port"] == entry["hy_socks_port"]  # noqa: S101
+    assert outbound["settings"]["address"] == "127.0.0.1"  # noqa: S101
     # 入口入站照旧是 VLESS Reality (客户端那一段不变)
     inbound = next(i for i in cfg["inbounds"] if i["tag"] == f"chain-{entry['id']}")
     assert inbound["streamSettings"]["security"] == "reality"  # noqa: S101
