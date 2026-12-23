@@ -32,6 +32,13 @@ struct MenuBarView: View {
                     unpairedMiniCard
                 }
 
+                if controller.updateState.availableVersion != nil {
+                    ZPUpdateBanner(state: controller.updateState, palette: palette, str: str) {
+                        controller.performSelfUpdate()
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 utilityDock
             }
             .padding(12)

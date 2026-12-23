@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from urllib.request import Request as URLRequest
 from urllib.request import urlopen
 
-from .. import __version__, update  # noqa: TID252
+from .. import __mac_app_version__, __version__, update  # noqa: TID252
 from .common import *  # noqa: F403
 from .panel import _dashboard_body, _landing_body
 
@@ -381,6 +381,45 @@ def _mac_install_script(base: str, code: str, deep_link: str, insecure: bool) ->
         "echo ''\n"
         'echo "✓ 安装完成: ${APP_DST}"\n'
         "echo '  如主窗口尚未自动完成绑定, 请等待 2 秒或在菜单栏点击 Z 图标查看。'\n"
+    )
+
+
+@router.get("/c/mac/app/latest")
+def mac_app_latest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
+    """已配对 Mac 设备查询最新客户端版本元数据（Bearer secret 鉴权）。."""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    return {
+        "version": __mac_app_version__,
+        "panel_version": __version__,
+        "download_path": "/c/mac/app/download",
+    }
+
+
+@router.get("/c/mac/app/download")
+def mac_app_device_download(device: str, request: Request, k: str = "", arch: str = "arm64") -> Any:  # noqa: ANN401
+    """已配对 Mac 设备在线自更新安装包下载（Bearer secret 鉴权，直接走面板缓存分发）。."""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    safe_arch = arch.strip().lower() if arch.strip().lower() in _MAC_APP_ARCHS else "arm64"
+    archive = _resolve_mac_app_archive(safe_arch, "zip")
+    if archive is None:
+        return _err("Mac 客户端更新包暂未就绪。", 404)
+    return FileResponse(
+        str(archive),
+        media_type="application/zip",
+        filename=f"ZeroProxy-macOS-{safe_arch}.zip",
+        headers={"cache-control": "private, max-age=300"},
     )
 
 
@@ -1257,7 +1296,7 @@ def client_install_report(payload: DeviceInstallIn, request: Request) -> Any:  #
         return {"ok": True, "installation": device_installation.view(device)}
 
 @router.post("/c/report")
-def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: ANN401, C901
+def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0912
     """设备心跳: 上报实际状态, 取回期望开关与配置版本。."""
     with config.locked():
         state = load_state()
@@ -1313,7 +1352,7 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
                 pass  # Malformed optional telemetry must never break the heartbeat.
         if changed:
             save_state(state)
-        return {
+        reply: dict[str, Any] = {
             "diagnostic_request": device_diagnostics.request_id(device),
             "installation_ack": installation_ack,
             "desired": bool(device["desired"]),
@@ -1327,6 +1366,12 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
             # 所以这个值就是本机 WAN 的出口地址。相等 = 探针没走代理 (见 README 8.86)。
             "ip": _client_ip(request),
         }
+        if device.get("kind") == "desktop":
+            reply["mac_app"] = {
+                "version": __mac_app_version__,
+                "download_path": "/c/mac/app/download",
+            }
+        return reply
 
 
 

@@ -29,6 +29,15 @@ struct MainWindowView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
 
+                if controller.updateState.availableVersion != nil {
+                    ZPUpdateBanner(state: controller.updateState, palette: palette, str: str) {
+                        controller.performSelfUpdate()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
                 // Main content stage (participates in soft-focus breath on zh/EN toggle)
                 VStack(spacing: 0) {
                     Spacer(minLength: 8)
@@ -562,6 +571,20 @@ struct MainWindowView: View {
                         .background(glassPill)
                 }
                 .buttonStyle(.plain)
+
+                Button {
+                    controller.checkForUpdates(userInitiated: true)
+                } label: {
+                    Label(controller.updateState == .checking ? str.checkingUpdate : "v\(ConnectionController.appVersion)", systemImage: "arrow.down.circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.sub)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(glassPill)
+                }
+                .buttonStyle(.plain)
+                .disabled(controller.updateState.isBusy)
+                .help(str.checkUpdate)
 
                 Spacer()
 

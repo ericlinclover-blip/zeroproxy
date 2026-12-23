@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.4**（新增 **Mac 客户端一键免弹窗安装与自动零参数配对** `GET /c/mac/{code}` + Apple 官方公证流水线钩子：在面板「设备 → 电脑」点击「一键安装到 Mac（免弹窗）」即可复制一行短命令，在 macOS 终端粘贴回车 5 秒完成下载、静默部署至 `/Applications/ZeroProxy.app`、清除隔离属性、注册 `zeroproxy://` 协议并自动唤起零参数绑定，彻底消除未公证浏览器下载 `.dmg` 的 Gatekeeper 拦截弹窗；同时保留 `.dmg` 图形化安装包下载与 `scripts/build-macos-app.sh` 中 `Developer ID Application` + `notarytool` + `stapler` 自动公证支持。上一版 v5.3.3（ZeroProxy for Mac v1.2 菜单栏「迷你光学驾驶舱」与专属品牌矢量状态图标）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.5**（补齐 **ZeroProxy for Mac v1.3 应用内无感在线自更新**闭环：后端新增 `__mac_app_version__`、`GET /c/mac/app/latest`、`GET /c/mac/app/download`（设备 Bearer 密钥鉴权，复用面板缓存分发）并在桌面端 25s 心跳中自动下发最新版本信息；Mac 原生客户端新增 `AppUpdater.swift`（旁路代理直连面板拉取更新包并实时展示进度条 → `ditto` 解包 → `codesign --verify` 与内嵌 `sing-box version` 双重校验 → 原子热替换 `ZeroProxy.app` 并清标重启，更新前处于连接态时重启后自动无缝恢复连接），主控台与菜单栏均集成液态玻璃更新横幅与手动检查更新入口。上一版 v5.3.4（Mac 一键免弹窗安装并自动配对命令 + Apple 公证钩子）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

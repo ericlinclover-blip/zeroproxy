@@ -219,6 +219,13 @@ struct ZPStrings {
     var standbyReadyLine: String { en ? "Keychain credential ready · Zero-password connect" : "独立密钥已就绪 · 零密码秒连" }
     var menuSpeedTip: String { en ? "Toggle live speed in Menu Bar" : "切换菜单栏旁显实时速率" }
     var quitTip: String { en ? "Quit ZeroProxy" : "退出 ZeroProxy" }
+    var checkUpdate: String { en ? "Check Update" : "检查更新" }
+    var checkingUpdate: String { en ? "Checking…" : "检查中…" }
+    func updateAvailable(_ v: String) -> String { en ? "New v\(v) ready" : "发现新版 v\(v)" }
+    var updateNowBtn: String { en ? "Update" : "立即更新" }
+    func downloadingUpdate(_ v: String, _ pct: Int) -> String { en ? "Downloading v\(v) · \(pct)%" : "正在下载 v\(v) · \(pct)%" }
+    var verifyingUpdate: String { en ? "Verifying signature…" : "正在校验签名…" }
+    var installingUpdate: String { en ? "Updating & relaunching…" : "正在无感替换并重启…" }
 }
 
 /// ZeroProxy's signature cobalt-to-indigo rounded-square `Z` monogram badge (matches web `.logo .mark`).
@@ -655,5 +662,103 @@ struct MiniLiquidOrb: View {
             ),
             lineWidth: 1.15
         )
+    }
+}
+
+/// Sleek Liquid Glass in-app update banner shared by Main Console and Menu Bar Cockpit.
+struct ZPUpdateBanner: View {
+    let state: AppUpdateState
+    let palette: ZPPalette
+    let str: ZPStrings
+    let onUpdate: () -> Void
+
+    var body: some View {
+        switch state {
+        case .available(let version, _):
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                Text(str.updateAvailable(version))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button(str.updateNowBtn) {
+                    onUpdate()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule().fill(
+                        LinearGradient(colors: [palette.accent, palette.accent2], startPoint: .leading, endPoint: .trailing)
+                    )
+                )
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7.5)
+            .background(bannerSurface)
+
+        case .downloading(let version, let progress):
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(str.downloadingUpdate(version, Int((progress * 100).rounded())))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.ink)
+                    Spacer()
+                }
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(palette.trackFill)
+                        Capsule()
+                            .fill(LinearGradient(colors: [palette.accent, palette.teal], startPoint: .leading, endPoint: .trailing))
+                            .frame(width: max(6, geo.size.width * CGFloat(min(1, max(0, progress)))))
+                    }
+                }
+                .frame(height: 4.5)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(bannerSurface)
+
+        case .verifying:
+            HStack(spacing: 7) {
+                ProgressView().controlSize(.small)
+                Text(str.verifyingUpdate)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.ink)
+                Spacer()
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(bannerSurface)
+
+        case .installing:
+            HStack(spacing: 7) {
+                ProgressView().controlSize(.small)
+                Text(str.installingUpdate)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.ok)
+                Spacer()
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background(bannerSurface)
+
+        default:
+            EmptyView()
+        }
+    }
+
+    private var bannerSurface: some View {
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+            .fill(palette.cardFillStrong)
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(palette.accent.opacity(0.36), lineWidth: 0.85)
+            )
     }
 }

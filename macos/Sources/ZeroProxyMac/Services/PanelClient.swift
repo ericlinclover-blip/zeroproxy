@@ -1,10 +1,16 @@
 import Foundation
 
+struct MacAppReleaseInfo: Decodable, Equatable {
+    let version: String
+    let download_path: String?
+}
+
 struct HeartbeatReply: Decodable {
     let desired: Bool?
     let rev: String?
     let name: String?
     let template: String?
+    let mac_app: MacAppReleaseInfo?
 }
 
 final class PanelClient {
@@ -149,6 +155,21 @@ final class PanelClient {
         let (data, resp) = try await session.data(for: req)
         try validateHTTP(resp: resp, data: data)
         return try JSONDecoder().decode(HeartbeatReply.self, from: data)
+    }
+
+    func fetchLatestMacApp(credential: DeviceCredential) async throws -> MacAppReleaseInfo {
+        guard let url = URL(string: "\(credential.panelURL)/c/mac/app/latest?device=\(credential.deviceId)") else {
+            throw ClientError.badURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(credential.secret)", forHTTPHeaderField: "Authorization")
+
+        let session = makeSession(insecure: credential.insecureTLS, timeout: 12)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp: resp, data: data)
+        return try JSONDecoder().decode(MacAppReleaseInfo.self, from: data)
     }
 
     private func validateHTTP(resp: URLResponse, data: Data) throws {

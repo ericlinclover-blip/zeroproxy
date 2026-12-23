@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.2.0"
+    static let appVersion = "1.3.0"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?
@@ -21,9 +21,11 @@ final class ConnectionController: ObservableObject {
     @Published var themeSweepGeneration: Int = 0
     @Published var isLangDipping = false
     @Published var showMenuBarSpeed: Bool = UserDefaults.standard.bool(forKey: "zp.menuBarSpeed")
+    @Published var updateState: AppUpdateState = .idle
 
     private let panelClient = PanelClient()
     private let engine = SingBoxEngine()
+    private let updater = AppUpdater()
     private let networkWatcher = NetworkWatcher()
     private let cachedConfigURL: URL
 
@@ -59,6 +61,26 @@ final class ConnectionController: ObservableObject {
         wireCallbacks()
         networkWatcher.start()
         startBackgroundTimers()
+
+        // Seamless post-update auto-reconnect & initial silent version check.
+        if credential != nil {
+            let shouldReconnect = UserDefaults.standard.bool(forKey: "zp.autoReconnectOnce")
+            if shouldReconnect {
+                UserDefaults.standard.removeObject(forKey: "zp.autoReconnectOnce")
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    await self.connect()
+                    if self.phase == .connected {
+                        self.showNotice(self.lang == .en ? "Updated to v\(Self.appVersion) · Reconnected" : "已更新至 v\(Self.appVersion)，连接已自动恢复")
+                    }
+                }
+            } else {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    await self.sendHeartbeatTick()
+                }
+            }
+        }
     }
 
     private func wireCallbacks() {
@@ -320,6 +342,74 @@ final class ConnectionController: ObservableObject {
         haptic(.alignment)
     }
 
+    // MARK: - In-App Self Update
+
+    func checkForUpdates(userInitiated: Bool) {
+        guard let cred = credential, !updateState.isBusy else { return }
+        if userInitiated {
+            updateState = .checking
+            haptic(.alignment)
+        }
+        Task {
+            do {
+                let info = try await panelClient.fetchLatestMacApp(credential: cred)
+                if AppUpdater.isNewer(remote: info.version, local: Self.appVersion) {
+                    updateState = .available(version: info.version, downloadPath: info.download_path ?? "/c/mac/app/download")
+                    if userInitiated {
+                        showNotice(lang == .en ? "New version v\(info.version) available" : "发现新版本 v\(info.version)，可一键更新")
+                    }
+                } else {
+                    updateState = .idle
+                    if userInitiated {
+                        showNotice(lang == .en ? "ZeroProxy v\(Self.appVersion) is up to date" : "当前 v\(Self.appVersion) 已是最新版本")
+                    }
+                }
+            } catch {
+                if userInitiated {
+                    updateState = .idle
+                    showNotice(lang == .en ? "Update check failed: \(error.localizedDescription)" : "检查更新失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func performSelfUpdate() {
+        guard let cred = credential,
+              case .available(let version, let path) = updateState else { return }
+        haptic(.alignment)
+        updateState = .downloading(version: version, progress: 0)
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let staged = try await self.updater.downloadAndVerify(credential: cred, downloadPath: path) { [weak self] frac in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if case .downloading(let v, _) = self.updateState {
+                            self.updateState = .downloading(version: v, progress: frac)
+                        }
+                    }
+                }
+                updateState = .verifying(version: version)
+                try? await Task.sleep(nanoseconds: 200_000_000)
+
+                updateState = .installing(version: version)
+                let wasConnected = phase == .connected || phase == .reconnecting
+                if wasConnected {
+                    UserDefaults.standard.set(true, forKey: "zp.autoReconnectOnce")
+                }
+
+                // Tear down system proxy & sing-box cleanly right before atomic swap
+                cleanupBeforeTermination()
+                try updater.launchAtomicSwapAndRelaunch(stagingRoot: staged.stagingRoot, stagedApp: staged.stagedApp)
+                NSApp.terminate(nil)
+            } catch {
+                updateState = .available(version: version, downloadPath: path)
+                showNotice(lang == .en ? "Update failed: \(error.localizedDescription)" : "更新未完成：\(error.localizedDescription)")
+            }
+        }
+    }
+
     func openPanelInBrowser() {
         guard let raw = credential?.panelURL, let url = URL(string: raw) else { return }
         NSWorkspace.shared.open(url)
@@ -419,6 +509,14 @@ final class ConnectionController: ObservableObject {
                 if phase == .connected {
                     await hotReloadConfig(reason: "服务器配置已更新，已无感热同步")
                 }
+            }
+            if let macApp = reply.mac_app,
+               !updateState.isBusy,
+               AppUpdater.isNewer(remote: macApp.version, local: Self.appVersion) {
+                updateState = .available(
+                    version: macApp.version,
+                    downloadPath: macApp.download_path ?? "/c/mac/app/download"
+                )
             }
         } catch PanelClient.ClientError.revoked {
             await disconnectInternal(silent: true)
