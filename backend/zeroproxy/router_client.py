@@ -184,7 +184,9 @@ from .config import paths
 #: 1.4.58: 区分 TLS 握手与证书验证错误，隔离性能日志函数，明确系统日志快照语义。  # noqa: RUF003
 #: 1.4.61: 并发有界心跳、逐面板控制意图缓存、断线退避与独立状态时效。
 #: 1.4.62: 安装接入可恢复配对、阶段遥测、能力优先、合并分发与并行分流资源。
-SCRIPT_VERSION = "1.4.66"
+#: 1.4.67: 更新闸门逐段比到第四段 (修订号不再被截断); shell 回退应答原子发布;
+#:         心跳健康位按现场证据上报 (不再恒 false); 安装上报弱网预算 + 一次重试。
+SCRIPT_VERSION = "1.4.67"
 
 #: 固定的 mihomo 版本。固定而不是跟随最新, 是因为路由器端配置文件 (tun/dns/sniffer)
 #: 是按某一版的行为写的; 内核升级可能带来字段废弃, 那种问题在用户家里"全屋断网"
@@ -2349,7 +2351,8 @@ def summary() -> dict:
 #: 1.4.1: status 带 offload 字段; 认识 offload-fix 动作 (与 cgi / CLI 对齐 —— 转发卸载一键修复)。
 #: 1.4.2: 局域网来源免令牌放行 (「无感」) —— authorized 新增第五检 lanSource;
 #:        能从局域网走到只绑内网地址的 zpcore 面前的, 就是自己家的设备, 不必再带 ?k= 令牌。
-AGENT_VERSION = os.environ.get("ZP_AGENT_VERSION", "1.4.2")
+#: 1.4.3: 面板超过 32 台时截断轮转 —— 以前第 33 台会让整轮失败、全量退回 shell 无界重跑。
+AGENT_VERSION = os.environ.get("ZP_AGENT_VERSION", "1.4.3")
 
 #: 小于这个大小的一律不当二进制 (一份正常的 zpcore.gz 约 2.5 MB)。演练里可以用
 #: ZP_AGENT_MIN_BYTES 调低。

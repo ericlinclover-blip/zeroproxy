@@ -5768,3 +5768,16 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 
 ---
 
+### 8.205 v5.3.12: 路由器客户端运行时自愈一批 —— 更新闸门 / >32 面板 / 原子发布 / 健康位 / 弱网上报 (2026-12-24)
+
+- **背景**: 对 docs/ROUTER-CLIENT-ANALYSIS-2026-12-23.md 逐项对 1.4.66 代码复核（其中 IPv6 守卫 / offload-fix / geo 自愈 / REDIRECT 诚实化 / perf 后台化已在 v5.3.7 修掉），仍有 5 项成立，本批修复。
+- **修复① (更新闸门截断, P1-13)**: `cli` 更新版本比较只看前三段 —— 面板只比本机旧一个修订（第四段不同）时被判成「同一版本」而跳过更新。抽成 `version_cmp()` 逐段比到底, 缺段按 0, 第四段修订号不再被截断。
+- **修复② (>32 面板整轮失败, P1-16)**: `zpcore exchange` 遇到第 33 台面板时整轮 return error —— agent.sh 见失败全量退回 shell 路径, 失去并发与原子写, 且每轮如此。改为截断 32 台 + 游标轮转 (servers 目录 `.exchange-cursor`), 溢出面板在后续轮次被覆盖, 每轮仍有界。新增 Go 测试 `TestExchangeOverflowTruncatesAndRotates` (单轮截断正确 + 两轮后尾部不饿死)。
+- **修复③ (shell 回退应答非原子, P1-9)**: `agent.sh` 回退路径 `printf > .response` 直写终名 —— 崩溃/断电留下半截回包, 消费方 (cat .response) 读到坏 JSON。改为 `.tmp` + `mv`, 与同文件 `remember_control` 及 zpcore 原生路径同一套惯例。
+- **修复④ (健康位恒 false, P1-6)**: 心跳 `"healthy":false` 写死 —— 面板侧 `devices.py` 靠 healthy+rev 推进 `applied_rev`, 设备「配置已应用」的状态永远生效不了; 「内核在跑但规则被外 force 清了」与「健康」在面板侧不可区分。新增 `datapath_healthy()`: 现场证据 (live.sh 数据面档位 ∈ {ebpf,tun,tproxy,redirect} + 覆盖 ≠ none + 代理进程在跑), 为真时连同在跑的 rev 一起上报 —— 面板旧契约 (healthy+rev ⇒ 该 rev 在跑) 与 applied_rev 一致, 不冲突。`test_upgrade_performance.py` 的钉住断言同步更新为新契约。
+- **修复⑤ (安装上报弱网, P1-12)**: `install_send` 1s 连接 / 2s 总预算, 弱 4G / 卫星 / 面板拥挤的链路上每次都超时, 面板永远看不到安装进度; 收尾那一次 completed/failed 上报单次无重试, 丢了就真丢了。与同文件 `http_get` 的弱网惯例对齐: 3s 连接 / 8s 总预算, 网络类失败重试一次 (报告幂等: 同一份 report.json, seq 不变, 重发无害), HTTP/证书类 (curl 22 / TLS 51,60) 原样返回 —— 面板已明确答复, 重试没意义。
+- **验证**: 全量 pytest **902 绿** / 17 跳 (真实内核二进制未提供, 与基线一致); `go test ./...` 全绿 (含新增截断轮转用例); ruff / mypy **0 错**; 隔离安装演练 **210/210 绿**; `sh -n` 语法检查 (cli / agent.sh / router-install.sh) 通过; version_cmp 与健康位拼接逐一 shell 探针核对; SHA256SUMS **127/127** 校验通过。
+- 版本: 面板 5.3.11 → 5.3.12; 客户端 SCRIPT_VERSION 1.4.66 → 1.4.67; zpcore AGENT_VERSION 1.4.2 → 1.4.3 (六架构 dist 重建, 旧 1.4.2 制品删除, dist/SHA256SUMS 与根 SHA256SUMS 更新)。
+
+---
+

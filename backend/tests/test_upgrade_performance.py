@@ -183,7 +183,11 @@ def test_secondary_panel_changes_trigger_real_provider_refresh_and_own_ack(tmp_p
     b=[r for r in reports if r["device"]=="b"][-1]
     assert a["applied_rev"]=="aaaaaaaaaaaaaaaa"  # noqa: S101
     assert b["applied_rev"]=="cccccccccccccccc"  # noqa: S101
-    assert a["healthy"] is False and b["healthy"] is False  # noqa: PT018, S101
+    # 健康位按现场证据上报 (P1-6 修复后): 这个场景数据面真的在跑 (tun/full/进程在),
+    # 且两台面板各自的配置都已应用 —— 所以是 true, 并同时报出在跑的 rev。
+    assert a["healthy"] is True and b["healthy"] is True  # noqa: PT018, S101
+    assert a["rev"] == "aaaaaaaaaaaaaaaa"  # noqa: S101
+    assert b["rev"] == "cccccccccccccccc"  # noqa: S101
     assert "b_example-cccccccccccccccc.yaml" in (home/"config.yaml").read_text()  # noqa: S101
     assert (home/"providers/b_example-bbbbbbbbbbbbbbbb.yaml").exists(),"keep previous snapshot for rollback"  # noqa: S101
 

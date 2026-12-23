@@ -192,22 +192,36 @@ install_stage() {
         "$(json_escape "$INSTALL_ERROR")" > "$INSTALL_WORK/report.new" && mv "$INSTALL_WORK/report.new" "$INSTALL_WORK/report.json")
 }
 
+# 上报发送 (P1-12): 弱网是常态而非例外 —— 旧版 1s 连接 / 2s 总预算, 在高延迟链路
+# (弱 4G / 卫星 / 面板拥挤) 上每次都超时, 面板永远看不到安装进度, 收尾那一次上报
+# (completed/failed) 丢了就真丢了。与 http_get 的弱网惯例对齐: 3s 连接 / 8s 总预算;
+# 网络类失败重试一次 (报告幂等: 同一份 report.json, seq 不变, 重发无害); HTTP/证书
+# 类失败 (curl 22 / TLS 51,60…) 原样返回 —— 面板已明确答复, 重试没意义。
 install_send() {
     [ -s "$INSTALL_WORK/report.json" ] || return 0
-    case "$HTTP" in
-        curl)
-            if [ "$TLS_OPTS" = insecure ]; then
-                curl -fsSk --connect-timeout 1 -m 2 -H 'Content-Type: application/json' --data-binary "@$INSTALL_WORK/report.json" "$ZP_BASE/c/install/report"
-            else
-                curl -fsS --connect-timeout 1 -m 2 -H 'Content-Type: application/json' --data-binary "@$INSTALL_WORK/report.json" "$ZP_BASE/c/install/report"
-            fi ;;
-        *)
-            if [ "$TLS_OPTS" = insecure ]; then
-                run_with_timeout 3 "$HTTP" -q --no-check-certificate -T 2 -O - --post-data "$(cat "$INSTALL_WORK/report.json")" "$ZP_BASE/c/install/report"
-            else
-                run_with_timeout 3 "$HTTP" -q -T 2 -O - --post-data "$(cat "$INSTALL_WORK/report.json")" "$ZP_BASE/c/install/report"
-            fi ;;
-    esac
+    _send_try=1
+    while :; do
+        _send_rc=0
+        case "$HTTP" in
+            curl)
+                if [ "$TLS_OPTS" = insecure ]; then
+                    curl -fsSk --connect-timeout 3 -m 8 -H 'Content-Type: application/json' --data-binary "@$INSTALL_WORK/report.json" "$ZP_BASE/c/install/report" || _send_rc=$?
+                else
+                    curl -fsS --connect-timeout 3 -m 8 -H 'Content-Type: application/json' --data-binary "@$INSTALL_WORK/report.json" "$ZP_BASE/c/install/report" || _send_rc=$?
+                fi ;;
+            *)
+                if [ "$TLS_OPTS" = insecure ]; then
+                    run_with_timeout 9 "$HTTP" -q --no-check-certificate -T 8 -O - --post-data "$(cat "$INSTALL_WORK/report.json")" "$ZP_BASE/c/install/report" || _send_rc=$?
+                else
+                    run_with_timeout 9 "$HTTP" -q -T 8 -O - --post-data "$(cat "$INSTALL_WORK/report.json")" "$ZP_BASE/c/install/report" || _send_rc=$?
+                fi ;;
+        esac
+        if [ "$_send_rc" = 0 ]; then return 0; fi
+        case "$_send_rc" in 22|51|60) return "$_send_rc" ;; esac
+        if [ "$_send_try" -ge 2 ]; then return "$_send_rc"; fi
+        _send_try=$((_send_try + 1))
+        sleep 1
+    done
 }
 
 install_reporter_start() {

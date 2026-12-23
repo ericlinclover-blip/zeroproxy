@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -153,5 +154,52 @@ func TestExchangeCertificateFallbackIsExplicit(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(spool, "panel.json.tls")); err != nil {
 		t.Fatal("legacy fallback not recorded")
+	}
+}
+func TestExchangeOverflowTruncatesAndRotates(t *testing.T) {
+	// More panels than one bounded round can serve: the round must still succeed
+	// (the old behavior failed the WHOLE round and the shell then re-ran every
+	// panel unbounded), and the tail must not starve across rounds.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"desired":true,"rev":"0123456789abcdef"}`))
+	}))
+	defer srv.Close()
+	servers, spool := t.TempDir(), t.TempDir()
+	const total = exchangePanelLimit + 8
+	for i := range total {
+		panelFixture(t, servers, spool, fmt.Sprintf("p%02d", i), srv.URL)
+	}
+	entries, err := os.ReadDir(servers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exchangeRound(context.Background(), servers, spool, entries, false); err != nil {
+		t.Fatal("overflow must truncate, not fail the round:", err)
+	}
+	served := 0
+	for i := range total {
+		if _, err := os.Stat(filepath.Join(spool, fmt.Sprintf("p%02d.json.response", i))); err == nil {
+			served++
+		}
+	}
+	if served != exchangePanelLimit {
+		t.Fatalf("round served %d panels, want %d", served, exchangePanelLimit)
+	}
+	// The next round rewrites every request (the shell does) and must serve the
+	// starved tail: rotation keeps the round bounded AND covers the whole list.
+	for i := range total {
+		panelFixture(t, servers, spool, fmt.Sprintf("p%02d", i), srv.URL)
+	}
+	entries, err = os.ReadDir(servers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exchangeRound(context.Background(), servers, spool, entries, false); err != nil {
+		t.Fatal(err)
+	}
+	for i := exchangePanelLimit; i < total; i++ {
+		if _, err := os.Stat(filepath.Join(spool, fmt.Sprintf("p%02d.json.response", i))); err != nil {
+			t.Fatalf("tail panel p%02d starved after two rounds: %v", i, err)
+		}
 	}
 }

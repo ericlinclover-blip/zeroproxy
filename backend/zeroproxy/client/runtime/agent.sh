@@ -477,6 +477,19 @@ perf_intending() {
     [ "$(sed -n '1p' "$ZP_DIR/perf/state" 2>/dev/null | tr -d '\r\n')" = "on" ]
 }
 
+# 数据面健康位 (P1-6): 现场判据, 与心跳 report 字段同一来源 —— 数据面真的在接管
+# (live.sh 说现场是哪一级、覆盖不为 none) 且代理进程在跑, 两者同时成立才为真。
+# 以前这里恒报 false: 「内核在跑但规则被外 force 清了」与「健康」在面板侧不可区分。
+# 依赖两个全局: DP_REPORT / COV_REPORT (心跳循环里先于调用方算好, 同一份现场)。
+datapath_healthy() {
+    proxy_up || return 1
+    case "$DP_REPORT" in
+        ebpf|tun|tproxy|redirect) ;;
+        *) return 1 ;;
+    esac
+    [ "$COV_REPORT" != "none" ]
+}
+
 flush_dns() { killall -HUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq reload 2>/dev/null || true; }
 
 # 本地控制口只用单次、短超时探测。这里不能复用 http_get: 后者面向面板网络，
@@ -884,7 +897,10 @@ exchange_panels() {
             case "$_ex_desired" in true|false) ;; *) exit 0 ;; esac
             case "$_ex_rev" in ''|*[!0-9a-f]*) exit 0 ;; esac
             [ "${#_ex_rev}" = 16 ] || exit 0
-            printf '%s' "$_ex_reply" > "$EXCHANGE_DIR/$_ex_name.response"
+            # 原子发布 (P1-9): 直接写终名时, 崩溃/断电会留下半截回包, 消费方
+            # (cat .response) 读到的是坏 JSON。与本文件其它发布点同一套 .tmp+rename。
+            printf '%s' "$_ex_reply" > "$EXCHANGE_DIR/$_ex_name.response.tmp"
+            mv "$EXCHANGE_DIR/$_ex_name.response.tmp" "$EXCHANGE_DIR/$_ex_name.response"
         ) &
     done
     wait
@@ -994,6 +1010,9 @@ while true; do
     DP_REPORT="$(zp_live_mode 2>/dev/null)"
     [ -n "$DP_REPORT" ] || DP_REPORT="$(datapath_flag)"
     COV_REPORT="$(actual_covered)"
+    # 数据面健康位 (P1-6): 现场判据一次算好, 所有面板共用 —— 它是全屋事实, 不是逐面板的。
+    HEALTHY_ALL=0
+    if datapath_healthy; then HEALTHY_ALL=1; fi
     # TUN + auto-redirect 没跑成时, "转发进/出 tun" 的放行规则是**易失**的 (直接插在 fw4
     # 的链上, 一次 `fw4 reload` 就没了)。内核在跑就顺手补一次 —— 幂等, 而且**按需**:
     # 健康机器 (autoredirect=1) 在这里一个 nft 都不会调用。少了它, 家里会静默地再断一次。
@@ -1022,7 +1041,14 @@ while true; do
         [ -z "$_own_staged" ] || BODY="$BODY"',"staged_rev":"'"$_own_staged"'"'
         [ -z "$_own_applied" ] || BODY="$BODY"',"applied_rev":"'"$_own_applied"'"'
         # A process alone is not evidence that a newly downloaded config is running.
-        BODY="$BODY"',"healthy":false'
+        # 健康位不再恒 false (P1-6): 现场证据 (datapath_healthy) 且本面板配置已应用 ——
+        # 两者都成立才报 true, 并同时报出在跑的 rev: 面板旧契约 (healthy+rev ⇒ 该 rev
+        # 在跑) 与 applied_rev 一致, 不冲突。
+        if [ "$HEALTHY_ALL" = "1" ] && [ -n "$_own_applied" ]; then
+            BODY="$BODY"',"rev":"'"$_own_applied"'"'',"healthy":true'
+        else
+            BODY="$BODY"',"healthy":false'
+        fi
         BODY="$BODY$(diagnostic_payload "$_b")$(installation_payload "$_b")"
         BODY="$BODY"',"report":'"$(report_fields_json)"'}'
         (umask 077; printf '%s' "$BODY" > "$EXCHANGE_DIR/$(basename "$_f").request")

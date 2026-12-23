@@ -308,6 +308,18 @@ file_sha256() {
     fi
 }
 
+# 版本比较: $1 < $2 → -1, 相等 → 0, $1 > $2 → 1。逐段比到底, 缺段按 0 (P1-13):
+# 第四段是修订号, 截断到三段会把「面板比本机旧一个修订」错判成「同一版本」。
+version_cmp() {
+    awk -v a="${1:-}" -v b="${2:-}" 'BEGIN{
+        n=split(a,x,"."); m=split(b,y,".");
+        lim=n; if (m>lim) lim=m;
+        for(i=1;i<=lim;i++){ x[i]+=0; y[i]+=0;
+            if (x[i]>y[i]) { print 1; exit }
+            if (x[i]<y[i]) { print -1; exit } }
+        print 0 }'
+}
+
 # 数据面上真的有流量经过吗 —— **规则存在 ≠ 有流量**。接口名写错 (L3 那一档最容易) 时
 # 规则照样"装得上", 却一个包都不命中; 而这是唯一能证明"真的接管了"的现场证据。
 # 输出两个数字: "总包数 DNS包数" (拿不到就给 0 0)。
@@ -1569,13 +1581,9 @@ EOF
             echo "取不到面板的安装脚本 (面板不可达?) —— 稍后再试, 或看 zeroproxy update-log"
             exit 1
         fi
-        # 版本比较 (a<b → -1, = → 0, > → 1)。只看前三位, 够用。
-        _cmp="$(awk -v a="$_panel_ver" -v b="$ZP_VERSION" 'BEGIN{
-            n=split(a,x,"."); m=split(b,y,".");
-            for(i=1;i<=3;i++){ x[i]+=0; y[i]+=0;
-                if (x[i]>y[i]) { print 1; exit }
-                if (x[i]<y[i]) { print -1; exit } }
-            print 0 }')"
+        # 版本比较 (a<b → -1, = → 0, > → 1)。逐段比到底 (P1-13): 截断到三段会让
+        # 第四段的修订号永远看不见。
+        _cmp="$(version_cmp "$_panel_ver" "$ZP_VERSION")"
         if [ "$_cmp" = "-1" ]; then
             rm -f "$_tmp"
             echo "面板上没有比本机更新的客户端 —— 这次没有开始更新。" >> "$_log"

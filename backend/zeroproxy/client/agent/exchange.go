@@ -18,12 +18,21 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const exchangeLimit = 64 << 10
+
+// One bounded control round serves at most this many panels. Overflow rotates
+// into later rounds (a cursor in the persistent servers directory picks the
+// window) instead of failing the whole round — the old behavior also made the
+// shell fall back to an unbounded re-run of every panel.
+const exchangePanelLimit = 32
+
+const exchangeCursorName = ".exchange-cursor"
 
 var revisionPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
@@ -70,7 +79,10 @@ func exchangeRound(ctx context.Context, servers, spool string, entries []os.DirE
 	insecureClient := &http.Client{Transport: insecureTransport, CheckRedirect: client.CheckRedirect}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 8)
-	count := 0
+	// Scan for the panels with a pending request this round, then serve at most
+	// exchangePanelLimit of them. Overflow rotates: the cursor keeps the window
+	// moving so the tail of the list does not starve while the round stays bounded.
+	var pending []os.DirEntry
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -80,14 +92,26 @@ func exchangeRound(ctx context.Context, servers, spool string, entries []os.DirE
 		if _, err := os.Stat(requestPath); err != nil {
 			continue
 		}
-		count++
-		if count > 32 {
-			wg.Wait()
-			return fmt.Errorf("too many panel requests")
+		pending = append(pending, entry)
+	}
+	if len(pending) > exchangePanelLimit {
+		n := len(pending)
+		offset := readExchangeCursor(servers) % n
+		if offset < 0 {
+			offset += n
 		}
+		rotated := make([]os.DirEntry, 0, n)
+		rotated = append(rotated, pending[offset:]...)
+		rotated = append(rotated, pending[:offset]...)
+		pending = rotated[:exchangePanelLimit]
+		writeExchangeCursor(servers, offset+exchangePanelLimit)
+	}
+	for _, entry := range pending {
+		name := entry.Name()
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			requestPath := filepath.Join(spool, name+".request")
 			responsePath := filepath.Join(spool, name+".response")
 			errorPath := filepath.Join(spool, name+".error")
 			os.Remove(responsePath)
@@ -157,6 +181,29 @@ func exchangeRound(ctx context.Context, servers, spool string, entries []os.DirE
 	}
 	wg.Wait()
 	return nil
+}
+
+// readExchangeCursor returns the last served window offset — a plain integer,
+// 0 when absent or unreadable (the first overflowing round then starts from the
+// top of the list).
+func readExchangeCursor(servers string) int {
+	blob, err := os.ReadFile(filepath.Join(servers, exchangeCursorName))
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(blob)))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+func writeExchangeCursor(servers string, n int) {
+	tmp := filepath.Join(servers, exchangeCursorName+".tmp")
+	if os.WriteFile(tmp, []byte(strconv.Itoa(n)), 0600) != nil {
+		return
+	}
+	_ = os.Rename(tmp, filepath.Join(servers, exchangeCursorName))
 }
 
 func readBoundedFile(path string) ([]byte, error) {
