@@ -463,14 +463,15 @@ struct MenuBarView: View {
     // MARK: - 5. Floating Glass Utility Dock Footer
 
     private var utilityDock: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             Button {
                 onOpenMainWindow()
             } label: {
                 Label(str.openConsole, systemImage: "macwindow")
                     .font(.system(size: 11.2, weight: .semibold))
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(palette.ink)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                     .background(glassPill)
             }
@@ -482,8 +483,9 @@ struct MenuBarView: View {
                 } label: {
                     Label(str.openPanel, systemImage: "safari")
                         .font(.system(size: 11.2, weight: .medium))
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(palette.sub)
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 6)
                         .background(glassPill)
                 }
