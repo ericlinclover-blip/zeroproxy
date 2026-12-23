@@ -226,6 +226,47 @@ struct ZPStrings {
     func downloadingUpdate(_ v: String, _ pct: Int) -> String { en ? "Downloading v\(v) · \(pct)%" : "正在下载 v\(v) · \(pct)%" }
     var verifyingUpdate: String { en ? "Verifying signature…" : "正在校验签名…" }
     var installingUpdate: String { en ? "Updating & relaunching…" : "正在无感替换并重启…" }
+
+    // MARK: Connection lifecycle toasts (bilingual — the controller follows ZPLang too)
+    func paired(_ domain: String) -> String { en ? "Paired · \(domain)" : "已自动完成绑定 · \(domain)" }
+    func unbound() -> String { en ? "Unpaired · local keychain credential cleared" : "已解除绑定并清除本机密钥" }
+    func unboundRemotely() -> String { en ? "This Mac was unbound on the panel" : "此 Mac 已在面板端解除绑定" }
+    func routingSwitched(_ mode: RoutingMode) -> String { en ? "Switched to \(routingTitle(mode))" : "已切换至\(routingTitle(mode))" }
+    func syncFailed(_ detail: String) -> String { en ? "Sync failed: \(detail)" : "同步暂未成功：\(detail)" }
+    func configHotSynced() -> String { en ? "Server config updated · hot-synced seamlessly" : "服务器配置已更新，已无感热同步" }
+    func networkRecovered() -> String { en ? "Reconnected seamlessly after network shift" : "网络切换后已自动恢复连接" }
+    func coreCrashed(_ code: Int32) -> String { en ? "Core exited unexpectedly (\(code)) · auto-recovering…" : "核心异常退出 (\(code))，正在自动恢复…" }
+
+    // MARK: Client-side error copy (bilingual; server messages pass through as-is)
+    var errPairUnrecognized: String {
+        en
+            ? "Unrecognized pairing info. Tap \"Connect My Mac\" in the panel (Devices → Desktop), or paste the pairing code."
+            : "无法识别的配对信息，请在 ZeroProxy 面板「设备 → 电脑」点击一键连接或复制配对码。"
+    }
+    var errPairChecksum: String {
+        en ? "Pairing code check failed (the copy may be incomplete). Copy the full code again."
+           : "配对码校验未通过（可能复制不完整），请重新复制完整配对码。"
+    }
+    var errPairExpired: String {
+        en ? "This pairing file has expired. Tap \"Connect My Mac\" in the panel again."
+           : "这份配对文件已过期，请在面板重新点击「一键连接我的 Mac」。"
+    }
+    var errBadPanelURL: String { en ? "Invalid panel URL" : "面板地址无效" }
+    var errRevoked: String { en ? "This device was unbound on the panel. Please pair again." : "该设备已在面板中被解绑，请重新绑定。" }
+    var errEngineMissing: String {
+        en ? "Bundled sing-box core not found. Rebuild the app with the packaging script."
+           : "未找到内嵌的 sing-box 代理核心，请使用打包脚本构建完整应用。"
+    }
+    func errEngineConfig(_ detail: String) -> String { en ? "Config check failed: \(detail)" : "配置校验未通过：\(detail)" }
+    func errEngineStart(_ detail: String) -> String { en ? "Core failed to start: \(detail)" : "核心启动失败：\(detail)" }
+    var errPrivCancelled: String {
+        en ? "Admin auth cancelled — Smart Proxy mode still works." : "已取消系统授权，可继续使用「无感智能代理」模式。"
+    }
+    var errUpdateURL: String { en ? "Invalid update URL" : "更新地址无效" }
+    var errCorruptArchive: String {
+        en ? "The downloaded update archive is incomplete. Please retry." : "下载的更新包不完整，请重试"
+    }
+    func errVerifyFailed(_ detail: String) -> String { en ? "Update verification failed: \(detail)" : "更新包校验失败：\(detail)" }
 }
 
 /// ZeroProxy's signature cobalt-to-indigo rounded-square `Z` monogram badge (matches web `.logo .mark`).

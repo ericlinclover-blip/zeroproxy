@@ -322,7 +322,10 @@ final class SingBoxEngine {
         proc.standardOutput = logHandle
         proc.standardError = logHandle
         proc.terminationHandler = { [weak self] finished in
-            guard let self, !self.intentionalStop else { return }
+            // Identity guard: a stale termination event from a process we already
+            // replaced (hot reload) must not masquerade as an unexpected exit —
+            // after stop() the stored process is nil or the NEW one.
+            guard let self, !self.intentionalStop, self.process === finished else { return }
             DispatchQueue.main.async {
                 self.onUnexpectedExit?(finished.terminationStatus)
             }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -259,4 +260,18 @@ def test_mac_in_app_update_heartbeat_and_device_download(client: Any, configured
     assert client.get(f"/c/mac/app/download?device={reg['id']}", headers={"Authorization": "Bearer wrong"}).status_code == 403  # noqa: PLR2004, S101
 
 
+def test_mac_client_self_reported_version_matches_panel() -> None:
+    """ConnectionController.appVersion must equal __mac_app_version__.
 
+    v5.3.11 bumped the panel's __mac_app_version__ to 1.3.3 but left the Swift
+    constant at 1.3.2: every client then self-reported 1.3.2, saw a permanent
+    "new version available" banner, and re-installing never silenced it.
+    """
+    from zeroproxy import __mac_app_version__  # noqa: PLC0415
+
+    src = (
+        REPO_ROOT / "macos" / "Sources" / "ZeroProxyMac" / "Services" / "ConnectionController.swift"
+    ).read_text(encoding="utf-8")
+    match = re.search(r'static let appVersion = "([^"]+)"', src)
+    assert match is not None, "appVersion constant not found in ConnectionController.swift"  # noqa: S101
+    assert match.group(1) == __mac_app_version__  # noqa: S101

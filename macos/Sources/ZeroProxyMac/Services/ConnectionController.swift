@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.3.2"
+    static let appVersion = "1.3.4"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?
@@ -100,7 +100,7 @@ final class ConnectionController: ObservableObject {
             guard let self else { return }
             guard self.phase == .connected || self.phase == .reconnecting else { return }
             Task { @MainActor in
-                await self.recoverAfterDrop(reason: "核心异常退出 (\(code))，正在自动恢复…")
+                await self.recoverAfterDrop(reason: ZPStrings(lang: self.lang).coreCrashed(code))
             }
         }
 
@@ -120,7 +120,7 @@ final class ConnectionController: ObservableObject {
             let ticket = try PairingTicket.parse(url: url)
             Task { await pair(with: ticket, autoConnect: true) }
         } catch {
-            showNotice(error.localizedDescription)
+            showNotice(noticeFor(error))
         }
     }
 
@@ -129,7 +129,7 @@ final class ConnectionController: ObservableObject {
             let ticket = try PairingTicket.parse(text: input)
             Task { await pair(with: ticket, autoConnect: true) }
         } catch {
-            showNotice(error.localizedDescription)
+            showNotice(noticeFor(error))
         }
     }
 
@@ -144,19 +144,21 @@ final class ConnectionController: ObservableObject {
 
         do {
             var cred = try await panelClient.pair(ticket: ticket, appVersion: Self.appVersion)
+            // Normalize BEFORE the keychain save: the persisted copy must carry the same
+            // rev the heartbeat reports, otherwise a restart replays an empty applied_rev.
+            cred.configRev = cred.configRev.isEmpty ? "initial" : cred.configRev
             let configData = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
             try configData.write(to: cachedConfigURL, options: .atomic)
             try KeychainStore.shared.save(cred)
-            cred.configRev = cred.configRev.isEmpty ? "initial" : cred.configRev
             credential = cred
             phase = .disconnected
-            showNotice("已自动完成绑定 · \(cred.domain)")
+            showNotice(ZPStrings(lang: lang).paired(cred.domain))
             if autoConnect {
                 await connect()
             }
         } catch {
-            phase = credential == nil ? .unpaired : .error(error.localizedDescription)
-            showNotice(error.localizedDescription)
+            phase = credential == nil ? .unpaired : .error(noticeFor(error))
+            showNotice(noticeFor(error))
         }
     }
 
@@ -168,7 +170,7 @@ final class ConnectionController: ObservableObject {
             credential = nil
             telemetry = TelemetrySnapshot()
             phase = .unpaired
-            showNotice("已解除绑定并清除本机密钥")
+            showNotice(ZPStrings(lang: lang).unbound())
         }
     }
 
@@ -240,9 +242,9 @@ final class ConnectionController: ObservableObject {
                 credential = nil
                 phase = .unpaired
             } else {
-                phase = .error(error.localizedDescription)
+                phase = .error(noticeFor(error))
             }
-            showNotice(error.localizedDescription)
+            showNotice(noticeFor(error))
         }
     }
 
@@ -282,7 +284,8 @@ final class ConnectionController: ObservableObject {
         UserDefaults.standard.set(mode.rawValue, forKey: "zp.routingMode")
         haptic(.alignment)
         if phase == .connected {
-            Task { await hotReloadConfig(reason: "已切换至\(mode.title)") }
+            let reason = ZPStrings(lang: lang).routingSwitched(mode)
+            Task { await hotReloadConfig(reason: reason) }
         }
     }
 
@@ -399,13 +402,17 @@ final class ConnectionController: ObservableObject {
                     UserDefaults.standard.set(true, forKey: "zp.autoReconnectOnce")
                 }
 
-                // Tear down system proxy & sing-box cleanly right before atomic swap
-                cleanupBeforeTermination()
+                // Launch the detached swap script FIRST: it waits for this PID to exit
+                // before touching the bundle, so teardown order relative to the swap is
+                // preserved — and if the script launch itself fails, the catch path below
+                // leaves timers/watchers alive instead of running zombie.
                 try updater.launchAtomicSwapAndRelaunch(stagingRoot: staged.stagingRoot, stagedApp: staged.stagedApp)
+                // Tear down system proxy & sing-box cleanly before termination
+                cleanupBeforeTermination()
                 NSApp.terminate(nil)
             } catch {
                 updateState = .available(version: version, downloadPath: path)
-                showNotice(lang == .en ? "Update failed: \(error.localizedDescription)" : "更新未完成：\(error.localizedDescription)")
+                showNotice(lang == .en ? "Update failed: \(noticeFor(error))" : "更新未完成：\(noticeFor(error))")
             }
         }
     }
@@ -434,7 +441,7 @@ final class ConnectionController: ObservableObject {
             }
             showNotice(reason)
         } catch {
-            showNotice("同步暂未成功：\(error.localizedDescription)")
+            showNotice(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
         }
     }
 
@@ -448,7 +455,7 @@ final class ConnectionController: ObservableObject {
             SystemProxyManager.shared.enableSystemProxy(port: engine.mixedPort, extraBypass: panelHost.isEmpty ? [] : [panelHost])
         }
         if !engine.isRunning {
-            await recoverAfterDrop(reason: "网络切换后已自动恢复连接")
+            await recoverAfterDrop(reason: ZPStrings(lang: lang).networkRecovered())
             return
         }
         await engine.triggerDelayProbe()
@@ -507,7 +514,7 @@ final class ConnectionController: ObservableObject {
                 credential = cred
                 try? KeychainStore.shared.save(cred)
                 if phase == .connected {
-                    await hotReloadConfig(reason: "服务器配置已更新，已无感热同步")
+                    await hotReloadConfig(reason: ZPStrings(lang: lang).configHotSynced())
                 }
             }
             if let macApp = reply.mac_app,
@@ -523,7 +530,7 @@ final class ConnectionController: ObservableObject {
             KeychainStore.shared.clear()
             credential = nil
             phase = .unpaired
-            showNotice("此 Mac 已在面板端解除绑定")
+            showNotice(ZPStrings(lang: lang).unboundRemotely())
         } catch {
             // Silent on transient network errors; next heartbeat retries automatically.
         }
@@ -538,6 +545,44 @@ final class ConnectionController: ObservableObject {
                 noticeBanner = nil
             }
         }
+    }
+
+    /// Bilingual rendering of client-side errors (the app's strings contract: every
+    /// user-facing message follows the current ZPLang). Server-provided messages pass
+    /// through untouched — the panel owns their localization.
+    private func noticeFor(_ error: Error) -> String {
+        let s = ZPStrings(lang: lang)
+        if let e = error as? PairingTicket.ParseError {
+            switch e {
+            case .unrecognized: return s.errPairUnrecognized
+            case .invalidChecksum: return s.errPairChecksum
+            case .expired: return s.errPairExpired
+            }
+        }
+        if let e = error as? PanelClient.ClientError {
+            switch e {
+            case .badURL: return s.errBadPanelURL
+            case .revoked: return s.errRevoked
+            case .serverError(_, let msg): return msg
+            }
+        }
+        if let e = error as? SingBoxEngine.EngineError {
+            switch e {
+            case .binaryMissing: return s.errEngineMissing
+            case .invalidConfig(let detail): return s.errEngineConfig(detail)
+            case .startFailed(let detail): return s.errEngineStart(detail)
+            case .privilegedCancelled: return s.errPrivCancelled
+            }
+        }
+        if let e = error as? AppUpdater.UpdateError {
+            switch e {
+            case .badURL: return s.errUpdateURL
+            case .serverError(_, let msg): return msg
+            case .corruptArchive: return s.errCorruptArchive
+            case .verificationFailed(let detail): return s.errVerifyFailed(detail)
+            }
+        }
+        return error.localizedDescription
     }
 
     private func haptic(_ pattern: NSHapticFeedbackManager.FeedbackPattern) {

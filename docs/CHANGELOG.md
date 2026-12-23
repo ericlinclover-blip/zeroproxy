@@ -5781,3 +5781,16 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 
 ---
 
+### 8.206 v5.3.13: Mac 客户端一批修复 —— 版本自报对齐 / 自更新时序 / 退出事件竞态 / 提示双语化 (2026-12-24)
+
+- **背景**: 通读 Mac 客户端全部 17 个 Swift 文件 (5162 行) 并与后端 (`clients.py` / `share_links.py` / `test_mac_client.py`) 交叉核对, 发现一批真实缺陷, 全部修复。
+- **修复① (版本自报滞后 → 无限更新循环, P1)**: v5.3.11 把 `__mac_app_version__` 抬到 1.3.3 时漏改 `ConnectionController.appVersion` (仍 1.3.2)。客户端心跳自报 1.3.2, 面板回包 `mac_app.version=1.3.3` → `AppUpdater.isNewer` 恒真 → 主窗口与气泡面板永远挂着「发现新版本」横幅; 且用户点更新重装 1.3.3 也无法消除 (自报版本不变, 循环重启)。**新增回归守卫** `test_mac_client_self_reported_version_matches_panel`: 解析 Swift 源码断言 `appVersion == __mac_app_version__`, 把「三处同抬」从散文规则变成确定性检查。
+- **修复② (自更新换装时序, P2)**: `performSelfUpdate` 原先先 `cleanupBeforeTermination()` 再 `launchAtomicSwapAndRelaunch()` —— 若脚本启动抛错, 定时器/网络监视器已被拆掉却不会退出, 应用以「僵尸」态继续运行 (无心跳无重连, 界面却显示正常)。改为先启动换装脚本 (脚本自等待本进程 PID 退出后才动 bundle, 时序不变), 失败时 catch 路径保留完整运行时状态可恢复。
+- **修复③ (热重载退出事件竞态, P2)**: `SingBoxEngine.terminationHandler` 只查 `intentionalStop` —— 热重载 (stop→start) 时旧进程迟到的退出事件会被误报为「核心异常退出」, 触发一次不必要的自愈重连并弹 toast。加进程同一性守卫 `self.process === finished`。
+- **修复④ (配对凭据 rev 规范化前置, P3)**: `pair()` 原先先 `KeychainStore.save(cred)` 再补 `configRev = "initial"` —— Keychain 里的副本带着空 rev, 重启后心跳以空 `applied_rev` 重放, 面板侧「配置已应用」状态判定被干扰。规范化移到 save 之前。
+- **修复⑤ (提示文案双语化 + langTip 方向)**: 项目规则是「每条用户可见文案走 ZPLang 三元」, 但连接控制器的 8 条 toast 与 4 类错误的 localizedDescription 均为纯中文 —— 英文模式下全部泄漏。收编进 `ZPStrings` (新增 17 条双语, 服务器下发文案保持原样透传由面板侧本地化); 新增 `noticeFor(_:)` 统一错误渲染入口; 修正 `langTip` 方向写反 (英文模式下提示「Switch to English」点击却切中文)。
+- **验证**: swift release 全量重建 (rm -rf .build) 零警告; 全量 pytest 全绿 (含新增守卫); ruff / mypy 0 错; 真机换装验证 —— /Applications 重启后系统代理 127.0.0.1:2080 生效、singbox.log 仅存量 store_rdrc 弃用 WARN (1.16 前无害)、气泡面板与主窗口渲染正常、中英切换 AX 实测双向渲染正确 (「安全加密已开启」↔「Protected & Accelerated」)。
+- 版本: 面板 5.3.12 → 5.3.13; Mac 客户端 1.3.3 → 1.3.4 (`__mac_app_version__` 与 Swift 常量同抬, dist 重建)。
+
+---
+
