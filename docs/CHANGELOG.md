@@ -5701,7 +5701,7 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - `chain._warm_one`: 链路预热客户端的 flow 写入路径同步改为 `settings.flow`。
   - 扁平形式经 25.12.8 / 26.3.27 / 26.11.9 / 26.12.22 四个真实二进制 `xray -test` 实测全通过，无需版本分支。
 - **回归守卫**: 新增 `test_every_generated_outbound_uses_the_flat_settings_format`（结构检查，无需二进制，CI 常绿）与 `test_real_xray_accepts_every_generated_config`（`ZP_XRAY_BIN` 门控，用真实二进制对服务端配置 + 4 份客户端配置跑 `xray -test`，正是 26.12.22 升级后失败的那道检查）；更新 6 处锁定嵌套形式的旧断言（test_chain / test_chain_repairs / test_panel / scripts/verify.py）。
-- **校验**: `ruff check` + `mypy` 0 错误；全量 `pytest backend/tests` 899+ 通过；三个真实二进制版本验收全绿。
+- **校验**: `ruff check` + `mypy` 0 错误；全量 `pytest backend/tests` 900 passed / 17 skipped；三个真实二进制版本验收全绿；同步发布 GitHub Release `v5.3.6`（Mac 客户端未变，安装包与 v5.3.5 相同）。
 - **备注**: 26.12.22 对 `freedom.domainStrategy` 与 `blackhole` 出站另有两条弃用警告（自动兼容迁移，非错误），本次不动，待上游正式移除时再迁移。
 - 版本 5.3.5 → 5.3.6。
 
