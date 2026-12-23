@@ -51,6 +51,7 @@ header() {
 fail() { header; printf '{"ok":false,"error":"%s"}\n' "$1"; exit 0; }
 
 # 鉴权: 满足任意一条即可
+#   ⓪ 局域网来源 (无感放行 —— 与 zpcore serve.go 的 lanSource 同一套语义, 两个入口一套)
 #   ① URL 里带一次性令牌 (?k=…)  —— `zeroproxy ui` 打印的就是它, 顺手种成 cookie
 #   ② 已经种下的令牌 cookie
 #   ③ 一个有效的 LuCI 会话 (走 LuCI 菜单进来的人)
@@ -67,6 +68,13 @@ if [ -n "$tok" ] && [ "$qk" = "$tok" ] && [ "$ck" != "$tok" ]; then
     printf 'Set-Cookie: zp_ui=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax\r\n' "$tok"
 fi
 ok=""
+# ⓪ 局域网来源: 直接放行 —— "无感"的落点。CGI 的 REMOTE_ADDR 是裸 IP (无端口);
+# 走 nginx+fcgiwrap 时可能是代理自身地址 (127.0.0.1), 同样是私网 —— 与 zpcore 只绑
+# 局域网地址是同一套逻辑 (两个入口一套语义)。测试里不设 REMOTE_ADDR, 这里 fail closed。
+case "${REMOTE_ADDR:-}" in
+    192.168.*|10.*|127.*) ok=1 ;;
+    172.1[6-9].*|172.2[0-9].*|172.3[01].*) ok=1 ;;
+esac
 if [ -n "$tok" ] && { [ "$qk" = "$tok" ] || [ "$ck" = "$tok" ]; }; then ok=1; fi
 if [ -z "$ok" ]; then
     sid="$(printf '%s' "${HTTP_COOKIE:-}" | tr ';' '\n' | sed -n 's/^ *sysauth[^=]*=\(.*\)$/\1/p' | head -n1)"

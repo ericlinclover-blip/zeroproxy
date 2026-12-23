@@ -196,3 +196,51 @@ func TestRouteRejectsGETAndAcceptsPOSTForToggle(t *testing.T) {
 		t.Fatalf("POST toggle invoked CLI with %q, want off", strings.TrimSpace(string(got)))
 	}
 }
+
+// 局域网来源直接放行是"无感"的落点: zpcore 只绑局域网地址, 家里的设备不该再要令牌。
+// 判据复用 isLANIP; 取不出主机 (空值、无端口、IPv6) 一律 fail closed, 交回令牌判断。
+func TestLanSource(t *testing.T) {
+	cases := []struct {
+		remoteAddr string
+		want       bool
+	}{
+		{"192.168.8.100:54321", true},
+		{"10.0.0.5:1234", true},
+		{"172.16.0.5:1234", true},
+		{"172.31.255.5:1234", true},
+		{"127.0.0.1:1234", true},
+		{"203.0.113.5:1234", false},
+		{"8.8.8.8:53", false},
+		{"172.32.0.5:1234", false},
+		{"", false},
+		{"192.168.8.100", false},
+		{"[fe80::1]:1234", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = tc.remoteAddr
+		if got := lanSource(req); got != tc.want {
+			t.Errorf("lanSource(%q) = %v, want %v", tc.remoteAddr, got, tc.want)
+		}
+	}
+}
+
+// 局域网来源 + 没带令牌 → authorized 放行。"一行命令即全流程"的落点。
+func TestAuthorizedLANSourceWithoutToken(t *testing.T) {
+	cfg := serveConfig{token: "test-token"}
+	req := httptest.NewRequest(http.MethodGet, "/cgi-bin/zeroproxy?a=status", nil)
+	req.RemoteAddr = "192.168.8.100:54321"
+	if !authorized(nil, req, cfg) {
+		t.Fatal("LAN source was rejected without a token")
+	}
+}
+
+// 非局域网来源 + 没带令牌/cookie/会话 → 仍然拒绝。令牌只是退到幕后, 没有白给。
+func TestAuthorizedRejectsWANSourceWithoutToken(t *testing.T) {
+	cfg := serveConfig{token: "test-token"}
+	req := httptest.NewRequest(http.MethodGet, "/cgi-bin/zeroproxy?a=status", nil)
+	req.RemoteAddr = "203.0.113.5:1234"
+	if authorized(nil, req, cfg) {
+		t.Fatal("WAN source was accepted without any credential")
+	}
+}

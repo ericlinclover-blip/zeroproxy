@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.7**（**路由器客户端「无感」加固**（客户端 v1.4.65）：① REDIRECT 档 IPv6 泄漏守卫 —— 没有 ip6tables 的老固件上，nft 拒绝公网 v6 转发、双栈应用回落 IPv4，不再静默漏出（与 TPROXY 档守卫语义一致）；② 转发卸载一键修复 —— `zeroproxy offload` 报现状、`zeroproxy offload-fix` 只动两个开关并重载防火墙，LuCI/zpcore 界面自动出现「修复转发卸载」按钮，面板设备卡显示「转发卸载」标签；③ 分流数据自愈 —— 心跳回包带 geo 指纹，面板换了分流数据后设备自动重取，不必等 6 小时轮询或手动 `zeroproxy geo`；④ REDIRECT 档局限在界面写明（语音/游戏/QUIC 需 TUN 或 TPROXY 档）。上一版 v5.3.6（Xray 26.12 兼容修复：出站 settings 全面扁平化）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.8**（**路由器本地界面「无感」授权**（客户端 v1.4.66 · zpcore 1.4.2）：局域网来源免令牌放行 —— zpcore 与 busybox cgi 两个授权入口都加了 lanSource 判据，能从局域网走到只绑内网地址的 zpcore 面前的就是自己家的设备、自动放行，「未授权 — 执行 zeroproxy ui 拿地址」那道墙在局域网场景基本消失；`?k=` 令牌降为幕后凭据，远程/非局域网来源仍用它兜底，面板「一键打开」链路不受影响。上一版 v5.3.7（路由器客户端「无感」加固：IPv6 泄漏守卫 / 转发卸载一键修复 / 分流数据自愈）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

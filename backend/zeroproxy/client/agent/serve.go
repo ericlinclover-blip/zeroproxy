@@ -169,9 +169,15 @@ func handleCGI(w http.ResponseWriter, r *http.Request, cfg serveConfig) {
 	handleAction(w, r, cfg, action)
 }
 
-// authorized 认三样东西: 地址里的 ?k= (顺手种成一年期的 cookie)、已种下的 cookie、
+// authorized 认五样东西: 局域网来源 (无感放行)、地址里的 ?k= (顺手种成一年期的 cookie)、已种下的 cookie、
 // 或 Authorization: Bearer。三者与原来的 cgi 是同一套语义 —— 用户看到的地址形状不变。
 func authorized(w http.ResponseWriter, r *http.Request, cfg serveConfig) bool {
+	// 局域网来源: 直接放行 —— "无感"的落点。zpcore 默认只绑局域网地址, 能从
+	// 局域网走到这里的都是自己家的设备, 不该再看到"未授权"页。放在最前 (最廉价
+	// 的判断); 测试里的空 RemoteAddr 会 fail closed, 落回下面的令牌判断。
+	if lanSource(r) {
+		return true
+	}
 	if given := r.URL.Query().Get("k"); given != "" {
 		if !constantEq(given, cfg.token) {
 			return false
@@ -192,10 +198,21 @@ func authorized(w http.ResponseWriter, r *http.Request, cfg serveConfig) bool {
 			return true
 		}
 	}
-	// 第四样: 一个有效的 **LuCI 会话**。为什么 zpcore 也要认它 —— 从 LuCI 菜单点进来的
+	// 第五样: 一个有效的 **LuCI 会话**。为什么 zpcore 也要认它 —— 从 LuCI 菜单点进来的
 	// 那个 iframe 是浏览器自己发的请求, **带不上令牌**; 用户能做的只有"先登录路由器后台"。
 	// 只认令牌的话, LuCI 固件上这一页永远显示未授权 (真机 GL-MT3000 / OpenWrt 24.10 实测)。
 	return luciSession(r)
+}
+
+// lanSource 判断请求是否来自局域网。复用 isLANIP (10/8, 172.16/12, 192.168/16,
+// 127/8)。RemoteAddr 形如 "192.168.8.100:54321"; 取不出主机部分 (空值、IPv6 等)
+// 一律当作非局域网, 交给后面的令牌 / 会话判断 —— fail closed。
+func lanSource(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	return isLANIP(host)
 }
 
 // luciSession 拿 `sysauth*` cookie 去问 ubus: 有效会话返回 JSON, 无效会话打印
@@ -484,13 +501,13 @@ func currentStatus(cfg serveConfig) statusResp {
 		}
 	}
 	return statusResp{
-		OK:          true,
-		Core:        s.Core,
-		Mode:        s.Mode,
-		Covered:     s.Covered,
-		Why:         s.Why,
+		OK:      true,
+		Core:    s.Core,
+		Mode:    s.Mode,
+		Covered: s.Covered,
+		Why:     s.Why,
 		// IPv6 是泄漏面: 探不到就必须显示出来 (目标网站会看到真实的 v6 地址)
-		IPv6:        s.Caps.get("ipv6"),
+		IPv6: s.Caps.get("ipv6"),
 		// 转发卸载: 与 IPv6 同一个理由 —— 它会静默绕过代理, 必须显示出来
 		Offload:     s.Caps.get("offload"),
 		Packets:     s.Packets,

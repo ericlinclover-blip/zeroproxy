@@ -1356,10 +1356,14 @@ def main() -> int:
                     except urllib.error.HTTPError as exc:
                         return exc.code, exc.read().decode()
 
+                #: lanSource (zpcore 1.4.2): 演练把 zpcore 绑到 127.0.0.1 并从它调用 —— 127/8
+                #: 属局域网, 正是「家里设备」的模拟, 免令牌放行。非局域网来源的 403 路径由单元测试
+                #: 覆盖 (serve_test.go 的 TestAuthorizedRejectsWANSourceWithoutToken、
+                #: test_runtime_scripts.py 的 test_luci_cgi_allows_lan_source_without_token)。
                 status_code, _ = zcall("?a=status")
-                check("未带令牌的数据接口一律 403", status_code == 403, status_code)
+                check("未带令牌, 局域网来源无感放行 (lanSource)", status_code == 200, status_code)
                 status_code, _ = zcall("?a=status&k=wrong")
-                check("令牌不对也是 403", status_code == 403, status_code)
+                check("令牌不对, 局域网来源仍放行 (lanSource 先短路, 令牌退居幕后)", status_code == 200, status_code)
                 status_code, zbody = zcall(f"?a=status&k={token}")
                 zdata = json.loads(zbody)
                 check("status 契约与原 cgi 一致 (含新的 mode / covered)",

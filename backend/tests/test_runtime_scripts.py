@@ -198,7 +198,7 @@ def test_luci_cgi_rejects_get_for_state_changing_actions(tmp_path: Any) -> Any: 
     assert not called.exists()  # noqa: S101
 
 
-def _run_cgi(tmp_path: Any, *, query: str, method: str, cookies: str, ubus_body: str = "", body: str = "") -> Any:  # noqa: ANN401, PLR0913
+def _run_cgi(tmp_path: Any, *, query: str, method: str, cookies: str, ubus_body: str = "", body: str = "", remote_addr: str = "") -> Any:  # noqa: ANN401, PLR0913
     """跑一份路径已改写的 cgi, 返回 (stdout, 被调到的 CLI 参数)。."""
     source = open(CGI, encoding="utf-8").read()  # noqa: PTH123
     zdir = tmp_path / "zp"
@@ -218,6 +218,7 @@ def _run_cgi(tmp_path: Any, *, query: str, method: str, cookies: str, ubus_body:
         "REQUEST_METHOD": method,
         "QUERY_STRING": query,
         "HTTP_COOKIE": cookies,
+        "REMOTE_ADDR": remote_addr,
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
     }
     if ubus_body:
@@ -293,6 +294,22 @@ def test_luci_cgi_status_reports_packets_and_security_headers(tmp_path: Any) -> 
         "X-Content-Type-Options: nosniff",
     ):
         assert header in out, out  # noqa: S101
+
+
+def test_luci_cgi_allows_lan_source_without_token(tmp_path: Any) -> Any:  # noqa: ANN401
+    """Cgi 也应放行局域网来源 (无感落点), 与 zpcore 的 lanSource 同一套语义。."""
+    # 局域网来源, 无令牌/cookie/会话: 应直接放行并正常执行 status。
+    out, _ = _run_cgi(
+        tmp_path, query="a=status", method="GET", cookies="",
+        remote_addr="192.168.8.100",
+    )
+    assert '"packets":0' in out, out  # noqa: S101
+    # 同样的请求换成非局域网来源: 无令牌即未授权 (fail closed)。
+    out, _ = _run_cgi(
+        tmp_path / "wan", query="a=status", method="GET", cookies="",
+        remote_addr="203.0.113.5",
+    )
+    assert "未授权" in out, out  # noqa: S101
 
 
 def test_luci_cgi_escapes_control_chars_and_unknown_action() -> Any:  # noqa: ANN401
