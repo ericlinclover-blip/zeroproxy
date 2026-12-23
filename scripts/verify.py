@@ -826,8 +826,8 @@ def main(argv: list[str] | None = None) -> int:
             record("中转端配置只含链式入站 + Stats API", tags_b == [f"chain-{entry['id']}", "api"], str(tags_b))
             out_b = next(o for o in cfg_b["outbounds"] if o["tag"] == f"chain-out-{entry['id']}")
             record("中转端出站指向落地端",
-                   out_b["settings"]["vnext"][0]["address"] == "127.0.0.1"
-                   and out_b["settings"]["vnext"][0]["port"] == exit_port,
+                   out_b["settings"]["address"] == "127.0.0.1"
+                   and out_b["settings"]["port"] == exit_port,
                    f"127.0.0.1:{exit_port} → 客户端端口 {entry['local_port']}")
 
             chain_procs.append(subprocess.Popen(

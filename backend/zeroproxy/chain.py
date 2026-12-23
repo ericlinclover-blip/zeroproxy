@@ -937,7 +937,8 @@ def _warm_one(binary: str, target: dict, timeout: float, state: dict | None = No
     local_cfg = client_config(target, socks_port, state=state)
     # Warmup connects to a local inbound, not the remote chain exit. The main
     # Reality inbound still requires Vision; chain inbounds use an empty flow.
-    local_cfg["outbounds"][0]["settings"]["vnext"][0]["users"][0]["flow"] = target.get("flow") or ""
+    # (扁平 settings 形式: Xray 26.12 起不再有 settings.vnext[] 嵌套。)
+    local_cfg["outbounds"][0]["settings"]["flow"] = target.get("flow") or ""
     with open(cfg_path, "w", encoding="utf-8") as fh:  # noqa: PTH123
         json.dump(local_cfg, fh)
     proc = subprocess.Popen(  # noqa: S603

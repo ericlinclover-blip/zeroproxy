@@ -1691,9 +1691,8 @@ def test_deep_probe_client_config_covers_every_tcp_node(home: Any) -> Any:  # no
         outbound = cfg_json["outbounds"][0]
         assert outbound["streamSettings"]["network"] == network  # noqa: S101
         if node_id != "trojan":
-            user = outbound["settings"]["vnext"][0]["users"][0]
-            assert user["id"] == state["uuid"]  # noqa: S101
-            assert user["flow"] == ("xtls-rprx-vision" if node_id == "vless-reality" else "")  # noqa: S101
+            assert outbound["settings"]["id"] == state["uuid"]  # noqa: S101
+            assert outbound["settings"]["flow"] == ("xtls-rprx-vision" if node_id == "vless-reality" else "")  # noqa: S101
         if node_id in ("vless-reality", "vless-xhttp"):
             rs = outbound["streamSettings"]["realitySettings"]
             assert rs["publicKey"] == state["reality"]["public_key"]  # noqa: S101
@@ -1725,6 +1724,44 @@ def test_deep_probe_never_emits_removed_allowinsecure(client: Any, configured: A
     state["cert"]["type"] = "letsencrypt"
     settings = services.client_config(state, "trojan", 1)["outbounds"][0]["streamSettings"]["tlsSettings"]
     assert settings == {"serverName": state["domain"]}  # noqa: S101
+
+
+def test_every_generated_outbound_uses_the_flat_settings_format(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """Xray 26.12 移除了嵌套的 settings.vnext[] / settings.servers[] 出站写法。.
+
+    残留嵌套形式时 26.12.22 起直接报 "feature removed", 深度体检的临时客户端
+    起不来, 全部节点显示「握手失败」—— 2026-12-23 核心升级后的故障模式。
+    扁平形式 (address/port/id 等直接在 settings 下) 在 25.12+ 全版本实测可用。
+    .
+    """
+    from zeroproxy import config as cfg  # noqa: PLC0415
+    from zeroproxy import services, xray_config  # noqa: PLC0415
+
+    state = cfg.load_state()
+    state["chain"]["entries"] = [
+        {"id": "flat-reality", "enabled": True, "transport": "reality",
+         "host": "hk.example.com", "port": 8443, "uuid": state["uuid"],
+         "sni": "www.microsoft.com", "sid": "", "pbk": "tB5T0AfZNaqE6ZK3MmuqvyVD9UAD2kD5JdIsuMxqkUg",
+         "local_port": 39001},
+        {"id": "flat-hy", "enabled": True, "transport": "hysteria2",
+         "host": "hk.example.com", "port": 443, "uuid": state["uuid"],
+         "sni": "www.microsoft.com", "sid": "", "pbk": "",
+         "local_port": 39002, "hy_socks_port": 39003},
+    ]
+
+    server_cfg = xray_config.build_xray_config(state)
+    for outbound in server_cfg["outbounds"]:
+        settings = outbound.get("settings") or {}
+        assert "vnext" not in settings, outbound.get("tag")  # noqa: S101
+        assert "servers" not in settings, outbound.get("tag")  # noqa: S101
+
+    for node_id in ("vless-reality", "vless-xhttp", "vless-ws", "trojan"):
+        client = services.client_config(state, node_id, 38123)
+        assert client is not None, node_id  # noqa: S101
+        for outbound in client["outbounds"]:
+            settings = outbound.get("settings") or {}
+            assert "vnext" not in settings, node_id  # noqa: S101
+            assert "servers" not in settings, node_id  # noqa: S101
 
 
 def test_client_tls_settings_survives_missing_cert(home: Any) -> Any:  # noqa: ANN401
@@ -4981,7 +5018,7 @@ def test_clash_reality_and_chain_flow_and_opts(configured: Any) -> Any:  # noqa:
 
     # 出站必须带嗅探对齐与出站 sockopt (TFO 仅保留在出站)
     chain_out = next(o for o in cfg["outbounds"] if o["tag"] == f"chain-out-{entry['id']}")
-    assert chain_out["settings"]["vnext"][0]["users"][0]["flow"] == ""  # noqa: S101
+    assert chain_out["settings"]["flow"] == ""  # noqa: S101
     assert chain_out["streamSettings"]["sockopt"]["tcpFastOpen"] is True  # noqa: S101
 
     # 其他协议审计

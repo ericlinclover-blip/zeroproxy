@@ -5691,3 +5691,18 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - 版本 5.3.4 → 5.3.5。
 
 ---
+
+### 8.199 v5.3.6: Xray 26.12 兼容 —— 出站 settings 全面扁平化, 修复服务核心升级后全节点握手失败 (2026-12-23)
+
+- **背景**: Xray v26.12.22（2026-12-22 发布）移除了嵌套的 `settings.vnext[]` / `settings.servers[]` 出站写法（上游 PR #7505 / #7599），旧配置直接被拒：`The feature VLESS outbound "settings.vnext" has been removed and migrated to flat "settings"`。通过面板「服务核心」把 Xray 升到 26.12.22 后，深度体检的临时客户端（用同一二进制起）全部启动失败，4 个 Xray 节点显示「握手失败」，只剩 Hysteria 2 的 UDP 监听探测为真（1/5）。服务端入站配置不受影响（入站 `settings.clients` 形式未变），真实流量无恙——坏的是面板生成的探测/链式出站配置。
+- **修复**: 面板生成的所有 Xray 出站一律改为扁平形式（`address` / `port` / `id` / `flow` / `encryption` 直接放在 `settings` 下）：
+  - `services.client_config`: 深度体检客户端 5 个分支（4×VLESS + Trojan），新增 `_flat_vless_settings` 统一渲染。
+  - `xray_config.chain_entry_outbound`: 链式中转出站（VLESS `vnext` 与 SOCKS `servers` 两种）。
+  - `chain._warm_one`: 链路预热客户端的 flow 写入路径同步改为 `settings.flow`。
+  - 扁平形式经 25.12.8 / 26.3.27 / 26.11.9 / 26.12.22 四个真实二进制 `xray -test` 实测全通过，无需版本分支。
+- **回归守卫**: 新增 `test_every_generated_outbound_uses_the_flat_settings_format`（结构检查，无需二进制，CI 常绿）与 `test_real_xray_accepts_every_generated_config`（`ZP_XRAY_BIN` 门控，用真实二进制对服务端配置 + 4 份客户端配置跑 `xray -test`，正是 26.12.22 升级后失败的那道检查）；更新 6 处锁定嵌套形式的旧断言（test_chain / test_chain_repairs / test_panel / scripts/verify.py）。
+- **校验**: `ruff check` + `mypy` 0 错误；全量 `pytest backend/tests` 899+ 通过；三个真实二进制版本验收全绿。
+- **备注**: 26.12.22 对 `freedom.domainStrategy` 与 `blackhole` 出站另有两条弃用警告（自动兼容迁移，非错误），本次不动，待上游正式移除时再迁移。
+- 版本 5.3.5 → 5.3.6。
+
+---

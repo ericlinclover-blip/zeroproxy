@@ -1224,12 +1224,26 @@ def client_tls_settings(state: dict) -> dict:
     return settings
 
 
+def _flat_vless_settings(address: str, port: int, uuid: str, flow: str) -> dict:
+    """扁平形式的 VLESS 出站 settings。.
+
+    Xray 26.12 起移除了嵌套的 `settings.vnext[]` 写法 (上游 PR #7505/#7599,
+    旧写法直接报 "feature removed" 错误); 扁平键位 (`address`/`port`/`id`/
+    `flow`/`encryption` 直接放在 settings 下) 在 ZeroProxy 支持的全部版本
+    (25.12+ 实测) 上都被接受。
+    """
+    return {"address": address, "port": port, "id": uuid, "encryption": "none", "flow": flow}
+
+
 def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
     """把一个节点渲染成最小可用的 Xray 客户端配置 (含本地 SOCKS 入站)。.
 
     这是面板"深度体检"用的: 客户端 → 节点 → 出站 走完整链路, Reality 的
     密钥 / SNI / 伪装目标 / 传输层任何一处不对都会连不通。Hysteria 2 需要
     hysteria 客户端, 这里不支持 (返回 None)。.
+
+    出站一律使用扁平 settings 形式 —— 深度体检的临时客户端用的就是服务器
+    当前安装的 xray 二进制, 26.12.22 起嵌套 vnext/servers 写法直接报错。
     .
     """
     reality = state["reality"]
@@ -1245,15 +1259,7 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
         # 深度体检走的就是这条完整链路 —— 落地端不通 / 参数不对会在这里暴露。
         outbound = {
             "protocol": "vless",
-            "settings": {
-                "vnext": [
-                    {
-                        "address": "127.0.0.1",
-                        "port": int(chain.get("local_port") or 0),
-                        "users": [{"id": uuid, "encryption": "none", "flow": ""}],
-                    },
-                ],
-            },
+            "settings": _flat_vless_settings("127.0.0.1", int(chain.get("local_port") or 0), uuid, ""),
             "streamSettings": {
                 "network": "tcp",
                 "security": "reality",
@@ -1269,8 +1275,7 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
     elif node_id == "vless-reality":
         outbound = {
             "protocol": "vless",
-            "settings": {"vnext": [{"address": "127.0.0.1", "port": int(ports["reality"]),
-                                    "users": [{"id": uuid, "encryption": "none", "flow": "xtls-rprx-vision"}]}]},
+            "settings": _flat_vless_settings("127.0.0.1", int(ports["reality"]), uuid, "xtls-rprx-vision"),
             "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {
                 **common, "publicKey": reality["public_key"], "shortId": reality["short_id"], "spiderX": "/"}},
         }
@@ -1278,8 +1283,7 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
         xhttp = state.get("xhttp", {})
         outbound = {
             "protocol": "vless",
-            "settings": {"vnext": [{"address": "127.0.0.1", "port": int(ports["xhttp"]),
-                                    "users": [{"id": uuid, "encryption": "none", "flow": ""}]}]},
+            "settings": _flat_vless_settings("127.0.0.1", int(ports["xhttp"]), uuid, ""),
             "streamSettings": {"network": "xhttp", "security": "reality",
                                "xhttpSettings": {"host": xhttp.get("host") or reality["server_name"],
                                                  "path": xhttp.get("path") or "/",
@@ -1293,8 +1297,7 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
 
         outbound = {
             "protocol": "vless",
-            "settings": {"vnext": [{"address": domain, "port": 443,
-                                    "users": [{"id": uuid, "encryption": "none", "flow": ""}]}]},
+            "settings": _flat_vless_settings(domain, 443, uuid, ""),
             "streamSettings": {"network": "ws", "security": "tls",
                                "wsSettings": {"path": WS_PATH, "headers": {"Host": domain}},
                                "tlsSettings": client_tls_settings(state)},
@@ -1302,8 +1305,9 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
     elif node_id == "trojan":
         outbound = {
             "protocol": "trojan",
-            "settings": {"servers": [{"address": domain, "port": int(ports["trojan"]),
-                                      "password": state.get("trojan_password", "")}]},
+            # 同上: 26.12 移除嵌套 servers 形式, 扁平 address/port/password 全版本可用。
+            "settings": {"address": domain, "port": int(ports["trojan"]),
+                         "password": state.get("trojan_password", "")},
             "streamSettings": {"network": "tcp", "security": "tls",
                                "tlsSettings": client_tls_settings(state)},
         }

@@ -266,7 +266,7 @@ def test_local_warmup_keeps_the_inbound_flow(configured: Any, monkeypatch: Any, 
         """spawn。."""
         with open(args[-1], encoding="utf-8") as fh:  # noqa: PTH123
             cfg = json.load(fh)
-        observed.append(cfg["outbounds"][0]["settings"]["vnext"][0]["users"][0]["flow"])
+        observed.append(cfg["outbounds"][0]["settings"]["flow"])
         return Proc()
     monkeypatch.setattr(chain.services, "tcp_connect_ms", lambda *args: (True, 1, "ok"))  # noqa: ARG005
     monkeypatch.setattr(chain.subprocess, "Popen", spawn)
