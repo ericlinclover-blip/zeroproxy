@@ -417,6 +417,17 @@ def main() -> int:
     # 没有 Go 就跳过: 面板发不出这一档, 装机退回原来的界面路径 (设计里的降级, 不是失败)。
     agent_dist = os.path.join(tmp, "agent-dist")
     os.makedirs(agent_dist, exist_ok=True)
+    # 本机架构 → 资产架构名 (x86_64→amd64, aarch64→arm64; 认不出的架构回落小写原名)。
+    # 演练给面板备资产 (mihomo stub / zpcore) 时要同时铺"真机目标档 (arm64)"与
+    # "本机档": 安装脚本的 detect_env 按 uname -m 定架构, CI 的 ubuntu 是 amd64 ——
+    # 只铺 arm64 一档时面板对 amd64 的请求全部落空 (2026-12-24 CI drill 连红的两个根因)。
+    # ZP_DRILL_HOST_ARCH 是演练自测旋钮: 在 arm64 机器上强制按 amd64 铺档, 复现
+    # CI (x86_64) 的安装路径 —— os.uname() 骗不过 PATH 里的假 uname, 只能显式给。
+    # 旋钮值与 uname 值过同一张映射表: 传 x86_64 / aarch64 这类机器名也认。
+    _arch_of = {"x86_64": "amd64", "aarch64": "arm64"}
+    _raw_arch = (os.environ.get("ZP_DRILL_HOST_ARCH", "").strip().lower()
+                 or os.uname().machine.lower())
+    _host_arch = _arch_of.get(_raw_arch, _raw_arch)
     go = find_go()
     agent_env: dict = {}
     if go:
@@ -445,9 +456,17 @@ def main() -> int:
         if built.returncode == 0 and runs.returncode == 0:
             with open(host_bin, "rb") as fh:
                 blob = fh.read()
-            with gzip.open(os.path.join(agent_dist, f"zpcore-arm64-{router_client.AGENT_VERSION}.gz"),
-                           "wb") as out:
-                out.write(blob)
+            # 两档: arm64 (真机目标档, 面板的文件名契约) + 本机档。install_zpcore 按
+            # $ARCH=uname -m 取 —— CI 上 ARCH=amd64, 此前只备 arm64 一档, 面板
+            # agent_ready("amd64") 找不到 zpcore-amd64-*.gz → /c/agent/bin/amd64 回 404
+            # → "本地控制面就绪" 恒 ✗ (CI drill 的第二个失败点; 基线日志里它被第一个
+            # 失败点掩盖 —— main 顺序 core 在 zpcore 之前, [1] 死在配置校验根本走不到
+            # install_zpcore)。本机构建出来的二进制恰好就是本机平台的 (CI 上即
+            # linux/amd64), 按本机架构命名名副其实。
+            for _arch in dict.fromkeys(("arm64", _host_arch)):
+                with gzip.open(os.path.join(agent_dist, f"zpcore-{_arch}-{router_client.AGENT_VERSION}.gz"),
+                               "wb") as out:
+                    out.write(blob)
             agent_env["ZP_AGENT_DIR"] = agent_dist
 
     panels = [Panel(PORT, os.path.join(tmp, "home-a"), "A", extra_env=agent_env),
@@ -474,7 +493,14 @@ def main() -> int:
                 check("面板把本地控制面制品发得出来", False,
                       f"HTTP {exc.code} · {exc.read().decode()[:90]}")
 
-        # 面板侧缓存一个"压缩过的假内核": 让安装脚本真的走 gzip 判定 + 解压 + 执行
+        # 面板侧缓存一份"压缩过的假内核": 让安装脚本真的走 gzip 判定 + 解压 + 执行。
+        # 放三档: arm64 (慢管演练段显式请求 /c/bin/arm64) + amd64 + 本机架构 (见 _host_arch)。
+        # 安装脚本按 uname -m 定架构 —— CI 的 ubuntu 是 amd64: 此前只放 arm64 一档,
+        # amd64 档没有缓存, 面板会真下 21 MB 的 mihomo, 它的 -t 会真去解析那份 22 B 的
+        # 假 GeoSite.dat (protobuf 解码失败) → 整次安装判失败 (2026-12-24 CI 红, 根因之一)。
+        # stub 的 -t 恒 0、假 geo 只被"文件在、配置按名字引用"判据消费 —— 这是演练的
+        # 既有设计 (本地 macOS arm64 一直如此跑 214/214), 放 stub 只是把同一设计铺到
+        # CI 的架构上, 不削弱任何覆盖面。
         cache = os.path.join(panels[0].home, "data", "client", "cores")
         os.makedirs(cache, exist_ok=True)
         stub = (
@@ -484,8 +510,9 @@ def main() -> int:
             '  *) while :; do sleep 60; done ;;\n'
             "esac\nexit 0\n"
         )
-        with gzip.open(os.path.join(cache, f"mihomo-arm64-{router_client.CORE_VERSION}.gz"), "wb") as fh:
-            fh.write(stub.encode())
+        for _arch in dict.fromkeys(("arm64", "amd64", _host_arch)):
+            with gzip.open(os.path.join(cache, f"mihomo-{_arch}-{router_client.CORE_VERSION}.gz"), "wb") as fh:
+                fh.write(stub.encode())
 
         # 面板侧再缓存两份分流数据库: 真机上是面板去 GitHub 取 (多镜像), 路由器只访问
         # 面板 —— 演练里预置好, 于是整条"路由器从面板取 geo"的链路真的跑一遍。
@@ -948,10 +975,13 @@ def main() -> int:
             check("失败时给出可执行的下一步",
                   "准备内核" in slow_out and "data/client/cores" in slow_out)
 
-            # 面板把内核准备好之后, 同一条安装命令一次装完 (先准备再发命令那条路)
-            with gzip.open(os.path.join(slow.home, "data", "client", "cores",
-                                        f"mihomo-arm64-{router_client.CORE_VERSION}.gz"), "wb") as fh:
-                fh.write(stub.encode())
+            # 面板把内核准备好之后, 同一条安装命令一次装完 (先准备再发命令那条路)。
+            # 与 panels[0] 同一套多档放置 (见上面 _host_arch 的注释): 安装脚本按
+            # uname -m 取 /c/bin/$ARCH —— 只放 arm64 一档时 CI (amd64) 在这里落空。
+            for _arch in dict.fromkeys(("arm64", "amd64", _host_arch)):
+                with gzip.open(os.path.join(slow.home, "data", "client", "cores",
+                                            f"mihomo-{_arch}-{router_client.CORE_VERSION}.gz"), "wb") as fh:
+                    fh.write(stub.encode())
             ok_ready, ready_out = run_install("core-ready", panel_=slow, root=fresh_root)
             check("面板准备好内核后, 同一条命令装完", ok_ready and "内核就绪" in ready_out)
         finally:
