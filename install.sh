@@ -80,7 +80,6 @@ SYSTEMD_DIR="${ZP_SYSTEMD_DIR:-/etc/systemd/system}"
 LETSENCRYPT_DIR="${ZP_LETSENCRYPT_DIR:-/etc/letsencrypt}"
 PANEL_PORT="${ZP_PORT:-8899}"
 BIND_PORT="${ZP_BIND_PORT:-9900}"
-XRAY_BIN="/usr/local/bin/xray"
 HYSTERIA_BIN="/usr/local/bin/hysteria"
 #: 代码包校验的总开关。默认严格: 取不到 / 对不上清单就中止。只有镜像临时没有清单、
 #: 而用户明确知情时才用 ZP_ALLOW_UNVERIFIED=1 跳过 (跳过会在终端和日志里留一条警告)。
@@ -517,7 +516,7 @@ fi
 DISTRO="${ID:-unknown}"
 case "$DISTRO" in
   ubuntu|debian|kali|linuxmint) info "系统: $PRETTY_NAME" ;;
-  openwrt|immortalwrt|lede|*wrt*|*openwrt*)
+  openwrt|immortalwrt|lede|*wrt*)
     # 这台机器是**路由器**, 而这个脚本装的是**面板** (服务器侧: nginx / systemd / certbot /
     # Python venv) —— 路由器上装不了, 也没有意义 (面板要一台有公网地址的服务器)。
     # 不说清楚的话, 用户在这一步拿到的是 "dpkg: command not found" 这种句子 (真机截图里
@@ -732,12 +731,10 @@ IFS=$'\t' read -r HY_TAG HY_URL HY_API_SHA <<< "$(printf '%s' "$HY_JSON" | parse
 [ -n "$HY_URL" ] || HY_URL="$GH/HyNetworks/hysteria/releases/latest/download/hysteria-linux-${HY_ARCH}"
 HY_TAG="${HY_TAG#app/}"; HY_TAG="${HY_TAG#v}"; HY_TAG="${HY_TAG:-latest}"
 HY_DL_OK=0
-HY_FROM_CDN=0
 if fetch_github_file "$HY_URL" /tmp/hysteria-dl; then
   HY_DL_OK=1
 elif curl -fsSL --connect-timeout 10 --max-time 180 -o /tmp/hysteria-dl "https://download.hysteria.network/app/latest/hysteria-linux-${HY_ARCH}" 2>/dev/null && [ -s /tmp/hysteria-dl ]; then
   HY_DL_OK=1
-  HY_FROM_CDN=1
 fi
 if [ "$HY_DL_OK" = "1" ]; then
   case "$HY_ARCH" in
@@ -911,6 +908,11 @@ rm -rf "$ZP_HOME/zeroproxy" "$ZP_HOME/static"
 cp -r "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
 cp -r "$SRC_DIR/backend/static" "$ZP_HOME/static"
 cp "$SRC_DIR/backend/requirements.txt" "$ZP_HOME/requirements.txt"
+# 锁版本清单 (uv pip compile 产出): 安装时优先用它 —— 线上依赖可重现,
+# 不会因为上游发了个新版本就让某次安装/升级装出另一套依赖。
+if [ -f "$SRC_DIR/backend/requirements-runtime.lock" ]; then
+  cp "$SRC_DIR/backend/requirements-runtime.lock" "$ZP_HOME/requirements-runtime.lock"
+fi
 rm -rf "$ZP_HOME/zeroproxy/__pycache__" "$ZP_HOME/zeroproxy"/*/__pycache__
 # .bak 等遗留件不随代码上服务器 (cp -r 整目录会把包目录里的历史备份一并带走)
 find "$ZP_HOME/zeroproxy" -name '*.bak' -delete
@@ -935,7 +937,11 @@ info "创建 Python 虚拟环境并安装依赖 ..."
 # 面板进程、apply、geodata 走的都是这个 venv 里的 python。
 "$PY" -m venv "$ZP_HOME/venv"
 "$ZP_HOME/venv/bin/pip" install -q --upgrade pip
-"$ZP_HOME/venv/bin/pip" install -q -r "$ZP_HOME/requirements.txt"
+if [ -f "$ZP_HOME/requirements-runtime.lock" ]; then
+  "$ZP_HOME/venv/bin/pip" install -q -r "$ZP_HOME/requirements-runtime.lock"   # 锁版本
+else
+  "$ZP_HOME/venv/bin/pip" install -q -r "$ZP_HOME/requirements.txt"
+fi
 
 # ---------------- 6a. 终端快捷管理 (z) ----------------
 # 面板密码只能在面板里改 —— 忘了就彻底进不去; 在线更新按钮也在面板里。SSH 是最后
@@ -943,7 +949,9 @@ info "创建 Python 虚拟环境并安装依赖 ..."
 # 生成逻辑在 Python 侧 (zeroproxy.cli install-shortcut), shell 里不再抄一遍;
 # `z` 已被别的东西占用时不覆盖, 只装长名字 zeroproxy 并说明。
 if [ -x "$ZP_HOME/venv/bin/python" ]; then
-  if ZP_HOME="$ZP_HOME" PYTHONPATH="$ZP_HOME" "$ZP_HOME/venv/bin/python" -m zeroproxy.cli install-shortcut; then
+  _zp_py="$ZP_HOME/venv/bin/python"
+  _zp_home="$ZP_HOME"
+  if ZP_HOME="$_zp_home" PYTHONPATH="$_zp_home" "$_zp_py" -m zeroproxy.cli install-shortcut; then
     info "面板登不进去时: SSH 到本机输入 z 即可改账号密码 / 在线更新"
   else
     warn "终端快捷命令 z 安装失败 (不影响面板, 可用 $ZP_HOME/venv/bin/python -m zeroproxy.cli)"

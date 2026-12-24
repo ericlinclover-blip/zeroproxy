@@ -1,0 +1,197 @@
+#!/usr/bin/env python3  # noqa: EXE001, RUF100
+"""发布收口: 推 main → 打 tag → 等 CI 绿 → 确认线上可见.
+
+为什么要有它: 版本号抬了、清单重建了、提交也做了, 但"没推上去 / 推上去 CI 红了 /
+线上还看不到新版本"—— 这三件事以前全靠人记得看。本脚本把"什么叫发布完成"写成
+一条命令的四步, 任意一步不成即非零退出, 不打"已发布"的旗。
+
+用法:
+    python3 scripts/release.py              # 完整四步 (当前版本 = __version__)
+    python3 scripts/release.py --dry-run    # 只做本地体检与打印计划
+    python3 scripts/release.py --no-wait    # 推 + 打 tag, 不等 CI / 线上可见
+    python3 scripts/release.py --timeout 1200
+.
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+INIT = ROOT / "backend" / "zeroproxy" / "__init__.py"
+CHANGELOG = ROOT / "docs" / "CHANGELOG.md"
+MANIFEST = ROOT / "SHA256SUMS"
+REPO = "ericlinclover-blip/zeroproxy"
+
+
+def run(args: list[str], *, cwd: Path = ROOT, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+    """跑一条命令 (文本模式, 不抛异常 —— 调用方看 returncode)."""
+    return subprocess.run(  # noqa: S603
+        args, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, check=False,
+    )
+
+
+def read_version() -> str:
+    """从 backend/zeroproxy/__init__.py 读 __version__ (版本号的唯一来源)."""
+    text = INIT.read_text(encoding="utf-8")
+    m = re.search(r'^__version__ = "(\d+\.\d+\.\d+)"$', text, re.MULTILINE)
+    if not m:
+        msg = f"{INIT} 里找不到 __version__"
+        raise SystemExit(msg)
+    return m.group(1)
+
+
+def check_local(version: str) -> list[str]:
+    """发布前的本地体检 —— 返回问题列表 (空 = 可以发)."""
+    problems: list[str] = []
+    status = run(["git", "status", "--porcelain"]).stdout.strip()
+    if status:
+        problems.append(f"工作树不干净, 先提交或清理:\n{status}")
+    branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+    if branch != "main":
+        problems.append(f"当前分支是 {branch!r}, 发布必须从 main 出发")
+    # CHANGELOG 最后一条 ### 标题的版本必须等于 __version__ (面板的版本门禁同一条规则)
+    headings = re.findall(r"^### \d+\.\d+ v(\d+\.\d+\.\d+)", CHANGELOG.read_text(encoding="utf-8"), re.MULTILINE)
+    if not headings or headings[-1] != version:
+        last = headings[-1] if headings else "(无)"
+        problems.append(f"CHANGELOG 最后一条版本标题是 {last}, __version__ 是 {version} —— 补一条对应条目")
+    # SHA256SUMS 必须与当前树一致 (装/升级靠它校验, 不同步 = 用户升级必失败)
+    with tempfile.NamedTemporaryFile(prefix="zp-sums-", suffix=".txt", delete=False) as tmp:
+        fresh = Path(tmp.name)
+    gen = run(["bash", str(ROOT / "scripts" / "gen_sha256sums.sh"), str(ROOT), str(fresh)])
+    if gen.returncode != 0:
+        problems.append(f"gen_sha256sums.sh 失败: {gen.stderr.strip()[:200]}")
+    else:
+        old = MANIFEST.read_text(encoding="utf-8").splitlines()
+        new = fresh.read_text(encoding="utf-8").splitlines()
+        if old != new:
+            diff = "\n".join(list(difflib.unified_diff(old, new, lineterm=""))[:12])
+            problems.append(f"SHA256SUMS 与工作树不一致, 先跑 scripts/bump_version.py 或 gen_sha256sums.sh:\n{diff}")
+    fresh.unlink(missing_ok=True)
+    return problems
+
+
+def step_push() -> bool:
+    """① 推 main."""
+    print("[1/4] git push origin main")  # noqa: T201
+    res = run(["git", "push", "origin", "main"], timeout=180)
+    if res.returncode != 0:
+        print(f"  失败: {res.stderr.strip()[:300]}", file=sys.stderr)  # noqa: T201
+        return False
+    print("  已推送")  # noqa: T201
+    return True
+
+
+def step_tag(version: str) -> bool:
+    """② 打并推 annotated tag vX.Y.Z (已存在则补推)."""
+    tag = f"v{version}"
+    print(f"[2/4] tag {tag}")  # noqa: T201
+    exists = run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"]).returncode == 0
+    if not exists:
+        created = run(["git", "tag", "-a", tag, "-m", f"{tag}: release"])
+        if created.returncode != 0:
+            print(f"  建 tag 失败: {created.stderr.strip()[:200]}", file=sys.stderr)  # noqa: T201
+            return False
+    pushed = run(["git", "push", "origin", tag], timeout=120)
+    if pushed.returncode != 0:
+        print(f"  推 tag 失败: {pushed.stderr.strip()[:200]}", file=sys.stderr)  # noqa: T201
+        return False
+    print(f"  已推送 {tag}")  # noqa: T201
+    return True
+
+
+def step_ci(head_sha: str, timeout: int) -> bool:
+    """③ 等 main 上对应 HEAD 的那次 CI run 跑完并必须 success."""
+    print(f"[3/4] 等 CI (head={head_sha[:8]}) ...")  # noqa: T201
+    deadline = time.time() + timeout
+    seen: str | None = None
+    while time.time() < deadline:
+        res = run([
+            "gh", "run", "list", "--branch", "main", "--limit", "10",
+            "--json", "databaseId,headSha,status,conclusion,displayTitle",
+        ], timeout=60)
+        try:
+            runs = json.loads(res.stdout or "[]")
+        except json.JSONDecodeError:
+            runs = []
+        match = next((r for r in runs if r.get("headSha") == head_sha), None)
+        if match is None:
+            time.sleep(10)
+            continue
+        seen = str(match.get("databaseId"))
+        if match.get("status") == "completed":
+            ok = match.get("conclusion") == "success"
+            print(f"  run {seen}: {match.get('conclusion')}")  # noqa: T201
+            return ok
+        time.sleep(15)
+    print(f"  超时 ({timeout}s): CI run={seen} 仍未完成", file=sys.stderr)  # noqa: T201
+    return False
+
+
+def step_visible(version: str, timeout: int) -> bool:
+    """④ 面板自己的版本检查必须看到新版本 (update.remote_version)."""
+    print(f"[4/4] 等线上可见 v{version} ...")  # noqa: T201
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        probe = (
+            "import sys; sys.path.insert(0, 'backend');"
+            "from zeroproxy import update; ok, ver, src = update.remote_version();"
+            "print(ver if ok else '')"
+        )
+        res = run([sys.executable, "-c", probe], timeout=90)
+        ver = res.stdout.strip()
+        if ver == version:
+            print(f"  线上版本 = {ver}")  # noqa: T201
+            return True
+        time.sleep(15)
+    print(f"  超时: 线上版本仍不是 {version} (镜像/raw 缓存? 稍后再跑 --no-wait 模式或重试)", file=sys.stderr)  # noqa: T201
+    return False
+
+
+def main() -> int:  # noqa: PLR0911
+    """Run the release close-out (CLI entry)."""
+    parser = argparse.ArgumentParser(description="ZeroProxy 发布收口: 推 main → tag → CI 绿 → 线上可见")
+    parser.add_argument("--dry-run", action="store_true", help="只做本地体检, 不推送")
+    parser.add_argument("--no-wait", action="store_true", help="推 main + tag 后即返回, 不等 CI / 线上版本")
+    parser.add_argument("--timeout", type=int, default=900, help="等待 CI 与线上可见的秒数 (默认 900)")
+    args = parser.parse_args()
+
+    version = read_version()
+    print(f"目标版本: v{version} ({REPO})")  # noqa: T201
+    problems = check_local(version)
+    if problems:
+        for p in problems:
+            print(f"✗ {p}", file=sys.stderr)  # noqa: T201
+        return 1
+    print("本地体检通过 (工作树干净 / main 分支 / CHANGELOG 对齐 / SHA256SUMS 一致)")  # noqa: T201
+    if args.dry_run:
+        print("dry-run: 不推送。")  # noqa: T201
+        return 0
+
+    if not step_push():
+        return 1
+    if not step_tag(version):
+        return 1
+    if args.no_wait:
+        print("已推 main 与 tag; 未等待 CI 与线上可见 (--no-wait)。")  # noqa: T201
+        return 0
+    head_sha = run(["git", "rev-parse", "HEAD"]).stdout.strip()
+    if not step_ci(head_sha, args.timeout):
+        print("✗ CI 未绿 —— 这次发布不算完成。", file=sys.stderr)  # noqa: T201
+        return 1
+    if not step_visible(version, args.timeout):
+        print("✗ 线上尚未可见 —— 发布不算完成。", file=sys.stderr)  # noqa: T201
+        return 1
+    print(f"✓ v{version} 发布完成 (main 已推 / tag 已打 / CI 绿 / 线上可见)")  # noqa: T201
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

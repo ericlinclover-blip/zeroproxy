@@ -29,7 +29,6 @@ ZP_PERF_INIT=/etc/init.d/zeroproxy-perf
 # 固件自己的 Web 服务发不出页面时用的兜底 httpd (见 install_ui)
 ZP_INIT_UI=/etc/init.d/zeroproxy-ui
 ZP_CLI=/usr/bin/zeroproxy
-ZP_SVC=zeroproxy
 
 # 内核健康检查用的本机控制口 (与 config.yaml 的 external-controller 一致)
 ZP_API=127.0.0.1:9090
@@ -46,7 +45,6 @@ HDRS="${TMPDIR:-/tmp}/.zp-http-hdrs.$$"
 ARCH=""
 #: 最近一次带状态码的请求结果 (http_fetch_to 会写它)
 HTTP_CODE=""
-DEPENDENCY_NOTE=""
 ACTIVE_MODE=""
 #: 固件版本与包管理器。OpenWrt 25.12 起包管理器从 opkg 换成了 apk, 而真机上存在**两代
 #: 混着出现**的组合 (厂商固件报 25.x 却只有 opkg; backport 的 24.10 里塞了 apk) ——
@@ -1115,7 +1113,12 @@ COVERED=""
 # 外部命令的报错往往是**多行** (nft 的第一行才是内核说的话, 第二行开始是命令回显 +
 # `^^^` 标记)。整段塞进面板/界面就成了一坨看不懂的东西 —— 真机截图里正是
 # "No such file or directoryadd rule inet zp_probe c ...^^^^^^^^"。只留第一行。
-err_line() { printf '%s' "$1" | head -n1 | tr -d '\r' | cut -c1-120; }
+# 一行 + 去 \r —— **不做按字节的 cut**: 裸 `cut -c` 在 GNU/Linux 上是按字节切,
+# 中文报错信息会被切成半个 UTF-8 序列, 写进 caps / 上报 JSON 后读的一方直接 decode 崩
+# (router_install_check 演练在 Linux 上就崩在这里)。路由上也没有 python3 可按字符切
+# (test_install_script_sticks_to_busybox_tools 盯着), 所以干脆不截 —— 这些话本来就是
+# 一行短句 (apk/nft 的报错), 留全了更好排障。
+err_line() { printf '%s' "$1" | head -n1 | tr -d '\r'; }
 
 # 内核主次版本是否 >= 给定值 (dae 那一级要看内核, 5.17 是它绑定 LAN 的下限)。
 kernel_ge() {
@@ -1374,7 +1377,7 @@ btf_from_panel() {
         fi
         # 面板失败时正文的第一行就是写给人看的原因 (404/502 的 body) —— 直接拿它当原因。
         # 不能用 show_body: 它是往 stderr 打的 (那是给人看的), 这里要的是字符串。
-        _body="$(sed -n '1p' "$_tmp" 2>/dev/null | tr -d '\r' | cut -c1-160 || true)"
+        _body="$(sed -n '1p' "$_tmp" 2>/dev/null | tr -d '\r' || true)"
         _err="${_body:-面板没有这一档的包 (HTTP ${HTTP_CODE:-?})}"
     done
     if [ "$_got" != "1" ]; then
@@ -1836,7 +1839,6 @@ install_deps() {
             note "标准模式那三级 (TUN / tproxy / redirect) 的判定要等熄火之后再跑安装命令才准"
             ;;
         *)
-            DEPENDENCY_NOTE="no-datapath"
             warn "TUN / tproxy / iptables REDIRECT 三条路都没探通 —— 全屋透明代理这次不会生效"
             if [ -n "$CAPS_WHY_TUN" ]; then note "tun: $CAPS_WHY_TUN"; fi
             if [ -n "$CAPS_WHY_TPROXY" ]; then note "tproxy: $CAPS_WHY_TPROXY"; fi

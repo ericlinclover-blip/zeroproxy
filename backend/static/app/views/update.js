@@ -322,6 +322,7 @@ function startUpdatePolling() {
   clearInterval(S.updateTimer);
   S.updatePollFailures = 0;
   S.updateTimer = setInterval(async () => {
+    if (document.hidden) return;   // 后台标签页不轮询
     try {
       S.updateInfo = await api("/api/update");
       S.updatePollFailures = 0;

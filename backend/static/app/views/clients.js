@@ -323,6 +323,7 @@ function scheduleDiagnostics() {
   const waitingForInstall = pairInfo && pairInfo.expires_at * 1000 > Date.now() && paired?.installation?.status !== "completed";
   if (!waitingForInstall && !items.some((d) => d.diagnostic?.state === "queued" || d.installation?.status === "running")) return;
   diagnosticTimer = setTimeout(async () => {
+    if (document.hidden) return scheduleDiagnostics();
     if (diagnosticPolling) return scheduleDiagnostics();
     diagnosticPolling = true;
     try {
@@ -810,6 +811,7 @@ async function prepareCore(arch) {
   clearInterval(coreTimer);
   let tries = 0;
   coreTimer = setInterval(async () => {
+    if (document.hidden) return;   // 后台标签页不轮询
     tries += 1;
     try {
       await refreshDevices();

@@ -27,7 +27,7 @@
 #  供应链校验: 下载代码包后用**同一 ref 的原始 raw 地址**另取一份仓库根 SHA256SUMS,
 #  逐文件比对后才会替换代码 (镜像只承担传输); 不一致立即中止并回滚。
 #  回滚是完整的运行版本回滚: 代码 + requirements.txt + systemd 单元 + 脚本自身 + state.json,
-#  回滚后 daemon-reload、重新落地配置并复验 /api/info; pip 已装依赖只前进不后退。
+#  回滚后 daemon-reload、重新落地配置并复验 /api/info; 依赖按升级前的 pip freeze 快照装回。
 # ============================================================
 set -Eeuo pipefail
 
@@ -228,6 +228,15 @@ STAMP="$(date +%Y%m%d-%H%M%S)-$$"
 info() { printf '\033[1;34m[ZeroProxy]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[ZeroProxy]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ZeroProxy]\033[0m %s\n' "$*"; }
+# 按字符截断 (最多 $1 个字符): GNU cut -c 按字节切会把中文切成半个 UTF-8 序列,
+# 落进 update.json 后前端 JSON.parse 失败。有 python3 就按字符切, 否则退回 cut。
+zp_clip() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import sys; print(sys.stdin.buffer.read().decode("utf-8", "ignore")[:int(sys.argv[1])], end="")' "$1"
+  else
+    cut -c1-"$1"
+  fi
+}
 fail() {
   # 面板内升级由 systemd-run 把标准输出和标准错误都丢进 /dev/null (update.py)。
   # 原因只 printf 的话, 面板只能看到 on_exit 改写后的「升级中断 (退出码 1)」。
@@ -533,7 +542,7 @@ on_exit() {
 #: 回滚必须是**完整的运行版本回滚** (P2-10): 代码 + 依赖清单 + systemd 单元 + 脚本自身
 #: + state.json 一起退回去, 然后 daemon-reload、重新落地配置、再验一次面板 readiness。
 #: 之前只回滚代码与 state, 于是"旧代码 + 新依赖 + 新单元"照样起不来, 而且失败得静悄悄。
-#: pip 已装依赖只前进不后退 (没有可靠的通用回退办法), 会在报告里明确写出来。
+#: 依赖回滚按升级前拍的 pip freeze 快照装回 (精确版本, 尽力而为; 失败会写进报告)。
 rollback() {
   ROLLED_BACK=1
   if [ -z "$CODE_BACKUP" ] || [ ! -d "$CODE_BACKUP" ]; then
@@ -549,6 +558,19 @@ rollback() {
   # 依赖清单与脚本自身
   if [ -f "$CODE_BACKUP/requirements.txt" ]; then
     cp -f "$CODE_BACKUP/requirements.txt" "$ZP_HOME/requirements.txt"
+  fi
+  if [ -f "$CODE_BACKUP/requirements-runtime.lock" ]; then
+    cp -f "$CODE_BACKUP/requirements-runtime.lock" "$ZP_HOME/requirements-runtime.lock"
+  else
+    rm -f "$ZP_HOME/requirements-runtime.lock"
+  fi
+  # 依赖回滚: 升级前拍的 pip freeze 快照按原样装回 (精确版本, 尽力而为)
+  if [ -f "$CODE_BACKUP/pip-freeze.txt" ] && [ -x "$VENV/bin/pip" ]; then
+    if "$VENV/bin/pip" install -q -r "$CODE_BACKUP/pip-freeze.txt" >>"$LOG_FILE" 2>&1; then
+      ok "依赖已按升级前快照回滚"
+    else
+      warn "依赖回滚未完全成功 (详见 $LOG_FILE)"
+    fi
   fi
   if [ -f "$CODE_BACKUP/upgrade.sh" ]; then
     cp -f "$CODE_BACKUP/upgrade.sh" "$ZP_HOME/upgrade.sh"
@@ -587,7 +609,7 @@ rollback() {
   else
     warn "已回滚代码 / 单元 / 依赖清单, 但面板 20 秒内仍未就绪。可操作提示:"
     warn "  1) journalctl -u zeroproxy -n 50   看进程为什么起不来"
-    warn "  2) $VENV/bin/pip install -r $ZP_HOME/requirements.txt   重装依赖 (pip 只前进不后退)"
+    warn "  2) $VENV/bin/pip install -r $ZP_HOME/requirements-runtime.lock   重装依赖 (或按备份里的 pip-freeze.txt 装回)"
     warn "  3) 备份在 $BACKUP_DIR; state.json 未被升级覆盖 (密钥/令牌原样保留)"
     warn "回滚后 apply: $ROLLBACK_APPLY"
   fi
@@ -612,7 +634,7 @@ run_step() { # run_step <名称> <命令...>
   # 第一条 `FAIL ...` 行挑出来写进 update.json —— 面板的失败横幅就能直接说清卡在
   # 哪一步、为什么, 不用让人去日志里翻那行 JSON。
   local reason
-  reason="$(printf '%s\n' "$out" | sed -n 's/^ *FAIL *\(.*\)$/\1/p' | head -1 | cut -c1-200)"
+  reason="$(printf '%s\n' "$out" | sed -n 's/^ *FAIL *\(.*\)$/\1/p' | head -1 | zp_clip 200)"
   [ -n "$reason" ] || reason="命令执行失败 (退出码 $rc), 详见日志"
   add_step false "$name" "$reason"
   tail -n 5 "$LOG_FILE" | sed 's/^/    /' >&2
@@ -675,6 +697,8 @@ fi
 # P2-10: 升级会改的**运行版本组成**全部一起备份 —— 只备份代码与 state 的话,
 # 回滚出来可能变成"旧代码 + 新依赖 + 新 systemd 单元", 面板照样起不来。
 [ -f "$ZP_HOME/requirements.txt" ] && cp -f "$ZP_HOME/requirements.txt" "$CODE_BACKUP/requirements.txt"
+[ -f "$ZP_HOME/requirements-runtime.lock" ] && cp -f "$ZP_HOME/requirements-runtime.lock" "$CODE_BACKUP/requirements-runtime.lock"
+
 [ -f "$ZP_HOME/upgrade.sh" ] && cp -f "$ZP_HOME/upgrade.sh" "$CODE_BACKUP/upgrade.sh"
 [ -f "$ZP_HOME/uninstall.sh" ] && cp -f "$ZP_HOME/uninstall.sh" "$CODE_BACKUP/uninstall.sh"
 if [ -d "$SYSTEMD_DIR" ]; then
@@ -685,7 +709,7 @@ if [ -d "$SYSTEMD_DIR" ]; then
     [ -f "$_u" ] && cp -f "$_u" "$CODE_BACKUP/systemd/" 2>/dev/null || true
   done
 fi
-# pip 依赖只前进不后退: 记一份升级前的 freeze, 失败时至少能对照/手工装回
+# 升级前的已装依赖快照: rollback 时按它装回 (快照里是精确版本)
 "$VENV/bin/pip" freeze > "$CODE_BACKUP/pip-freeze.txt" 2>/dev/null || true
 # 只保留最近 5 次备份, 避免长期占盘
 if ls -1dt "$BACKUP_DIR"/code-* >/dev/null 2>&1; then
@@ -775,6 +799,9 @@ rm -rf "$ZP_HOME/zeroproxy" "$ZP_HOME/static"
 cp -r "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
 cp -r "$SRC_DIR/backend/static" "$ZP_HOME/static"
 cp "$SRC_DIR/backend/requirements.txt" "$ZP_HOME/requirements.txt"
+if [ -f "$SRC_DIR/backend/requirements-runtime.lock" ]; then
+  cp "$SRC_DIR/backend/requirements-runtime.lock" "$ZP_HOME/requirements-runtime.lock"
+fi
 rm -rf "$ZP_HOME/zeroproxy/__pycache__" "$ZP_HOME/zeroproxy"/*/__pycache__
 # .bak 等遗留件不随代码上服务器 (cp -r 整目录会把包目录里的历史备份一并带走)
 find "$ZP_HOME/zeroproxy" -name '*.bak' -delete
@@ -794,7 +821,11 @@ rm -rf /tmp/zp-upgrade.tar.gz /tmp/zp-upgrade-src /tmp/zp.SHA256SUMS
 add_step true "安装新代码" "v$FROM_VERSION → v$TO_VERSION ($ZP_HOME)"
 
 # ---------- 4. 依赖 ----------
-run_step "同步 Python 依赖" "$VENV/bin/pip" install -q -r "$ZP_HOME/requirements.txt"
+if [ -f "$ZP_HOME/requirements-runtime.lock" ]; then
+  run_step "同步 Python 依赖" "$VENV/bin/pip" install -q -r "$ZP_HOME/requirements-runtime.lock"
+else
+  run_step "同步 Python 依赖" "$VENV/bin/pip" install -q -r "$ZP_HOME/requirements.txt"
+fi
 run_step "重载 systemd 单元" systemctl daemon-reload
 # 同步低延迟内核网络参数 (仅真实 Linux 且 /etc/sysctl.d 可写时生效, 演练环境自动跳过)
 if [ -z "${ZP_SYSCTL_SKIP:-}" ] && [ -d /etc/sysctl.d ] && [ -w /etc/sysctl.d ] && [ -r /proc/sys/net/ipv4/tcp_congestion_control ]; then
@@ -838,11 +869,12 @@ fi
 # 幂等, 内容随本版本刷新。条件与 build_plan 里那条一模一样 (清单要对得上号)。
 if [ "$(id -u)" -eq 0 ] && [ -x "$VENV/bin/python" ]; then
   begin_step "安装终端快捷命令 (z)"
-  if ZP_HOME="$ZP_HOME" PYTHONPATH="$ZP_HOME" "$VENV/bin/python" \
+  _zp_home="$ZP_HOME"
+  if ZP_HOME="$_zp_home" PYTHONPATH="$_zp_home" "$VENV/bin/python" \
       -m zeroproxy.cli install-shortcut >/tmp/zp-shortcut.log 2>&1; then
-    add_step true "安装终端快捷命令 (z)" "$(tail -1 /tmp/zp-shortcut.log | cut -c1-120)"
+    add_step true "安装终端快捷命令 (z)" "$(tail -1 /tmp/zp-shortcut.log | zp_clip 120)"
   else
-    add_step false "安装终端快捷命令 (z)" "$(tail -1 /tmp/zp-shortcut.log | cut -c1-120)"
+    add_step false "安装终端快捷命令 (z)" "$(tail -1 /tmp/zp-shortcut.log | zp_clip 120)"
   fi
   rm -f /tmp/zp-shortcut.log
 fi

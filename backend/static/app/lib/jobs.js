@@ -184,7 +184,19 @@ export async function reportDroppedChange(error) {
     }
     return !!result;
   } : undefined;
-  if (!await syncAfterDrop(verify)) result = undefined;
+  const refreshed = await syncAfterDrop(verify);
+  if (!error.operation) {
+    // 没有操作标识的写 (没带 X-ZP-Operation): 无法按 operation 逐项核对,
+    // 但 syncAfterDrop 已经把重连后的真实状态刷回界面 —— 如实说"已刷新、未核对",
+    // 而不是一律套用"结果待确认, 勿重复提交" (即使重连已成功)。
+    if (refreshed === null) {
+      toast("操作结果待确认，请先核对任务和目标状态，勿重复提交", { kind: "error" });
+    } else {
+      toast(confirmationNotice("已重新连接并刷新最新状态；该操作没有可核对的凭据，请确认结果是否符合预期"));
+    }
+    return false;
+  }
+  if (!refreshed) result = undefined;
   if (result?.state === "awaiting_confirmation") {
     toast(confirmationNotice("已重新连接，已核对服务器应用结果"));
     return true;

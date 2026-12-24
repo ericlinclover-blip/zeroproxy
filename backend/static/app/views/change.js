@@ -36,7 +36,9 @@ export function renderChangePanel() {
     dismiss.disabled = busy || dismiss.hidden;
   };
   tick();
-  if (active.has(change.state)) timer = setInterval(() => { tick(); poll(); }, 1000);
+  // 标签页在后台时不 tick 也不轮询 (省电/省请求); 回来时 tick 会按 deadline
+  // 重算剩余秒数, 服务端看门狗照常在跑。
+  if (active.has(change.state)) timer = setInterval(() => { if (document.hidden) return; tick(); poll(); }, 1000);
 }
 async function poll() {
   if (polling || busy) return;

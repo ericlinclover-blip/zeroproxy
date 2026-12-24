@@ -188,7 +188,9 @@ from .config import paths
 #:         心跳健康位按现场证据上报 (不再恒 false); 安装上报弱网预算 + 一次重试。
 #: 1.4.68: 局域网免令牌收紧 —— 只放行只读动作; 写动作要令牌或页面 GET 时种的 zp_ui cookie,
 #:         并校验 Origin / Host (防 DNS rebinding) / JSON 请求体 (zpcore 与 LuCI cgi 同步)。
-SCRIPT_VERSION = "1.4.68"
+#: 1.4.69: 清掉运行时脚本里的死变量 (SLEEP/STATE/APPLY_CONFIG_LOCK/ZP_SVC/DEPENDENCY_NOTE),
+#:         shellcheck -S warning 门禁进 CI。
+SCRIPT_VERSION = "1.4.69"
 
 #: 固定的 mihomo 版本。固定而不是跟随最新, 是因为路由器端配置文件 (tun/dns/sniffer)
 #: 是按某一版的行为写的; 内核升级可能带来字段废弃, 那种问题在用户家里"全屋断网"

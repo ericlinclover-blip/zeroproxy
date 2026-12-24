@@ -15,7 +15,7 @@ export async function api(path, opts = {}) {
   }
   let operation;
   if (options.method && ["POST", "DELETE"].includes(options.method.toUpperCase()) &&
-      (/^\/api\/nodes\/[^/]+\/(enabled|toggle)$/.test(path) || path === "/api/hysteria/hopping" ||
+      (path === "/api/settings" || /^\/api\/nodes\/[^/]+\/(enabled|toggle)$/.test(path) || path === "/api/hysteria/hopping" ||
        path === "/api/chain/exit" || /^\/api\/chain\/entries(?:\/[^/]+(?:\/pair)?)?$/.test(path) ||
        path === "/api/wireguard/settings" || /^\/api\/wireguard\/peers(?:\/[^/]+(?:\/rotate)?)?$/.test(path))) {
     options.headers = new Headers(options.headers || {});

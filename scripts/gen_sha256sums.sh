@@ -43,7 +43,7 @@ sha256_file() {
 #:   * 路由器侧整套分发物 (router-install.sh / runtime / luci / agent 制品)
 #: 顺序统一由 LC_ALL=C sort 决定, 保证同一棵树每次生成的结果完全一样。
 list_files() {
-  printf '%s\n' install.sh upgrade.sh uninstall.sh dev.sh backend/requirements.txt
+  printf '%s\n' install.sh upgrade.sh uninstall.sh dev.sh backend/requirements.txt backend/requirements-runtime.lock
   find systemd -maxdepth 1 -type f -name '*.service' 2>/dev/null || true
   find backend/zeroproxy -type f -name '*.py' ! -path '*/__pycache__/*' 2>/dev/null || true
   find backend/static -type f 2>/dev/null || true

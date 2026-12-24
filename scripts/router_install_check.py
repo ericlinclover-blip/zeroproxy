@@ -543,7 +543,9 @@ def main() -> int:
             # ZP_BTF_MIN_BYTES 同理: [13] 那一节的假 BTF 包也只有几百字节。
             env = {**os.environ, "ZP_CORE_MIN_BYTES": "16", "ZP_BTF_MIN_BYTES": "16",
                    **(extra or {})}
-            proc = subprocess.run(["sh", path], capture_output=True, text=True, env=env)
+            # errors="replace": 脚本里 cut -c 按字节截断中文时会留下半个 UTF-8 序列 ——
+            # 那是被截断的日志文本, 不该让整场演练以 UnicodeDecodeError 崩掉 (Linux/GNU cut 必现)。
+            proc = subprocess.run(["sh", path], capture_output=True, text=True, errors="replace", env=env)
             print(f"---- 安装输出 ({label}) ----")
             print(proc.stdout.strip())
             if proc.returncode:

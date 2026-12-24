@@ -10,7 +10,6 @@
 #   6. 配置重载时只在核心运行时才 restart, 关闭状态不重启 (已在原代码中, 此处加强)
 #   7. 心跳状态机: 稳定/不稳定两态, 稳定态延长心跳间隔降低开销
 
-SLEEP=15              # 基础心跳间隔
 SLEEP_UNSTABLE=5      # 不稳定时的心跳间隔 (配置变更/刚启动)
 SLEEP_STABLE=30       # 稳定后的最长心跳间隔
 ZP_DIR=/etc/zeroproxy
@@ -21,7 +20,6 @@ SERVERS="$ZP_DIR/servers"
 #: 老版本只有一个 device.json; 首次运行时迁移成 servers/ 下的一条。
 DEV="$ZP_DIR/device.json"
 CONF="$ZP_DIR/config.yaml"
-STATE="$ZP_DIR/state"
 #: 分流数据库 (mihomo 的 GEOSITE / GEOIP 规则要用)。缺了**不是**跳过那几条规则, 而是
 #: 整份配置加载失败 —— 而 mihomo 会当场去 GitHub 拉, 装机时这台路由器还没有任何代理
 #: 可用, 真机上就是 `can't download MMDB: context deadline exceeded`。所以和内核一样
@@ -583,8 +581,6 @@ switch_core() {
 # ---------------------------------------------------------------- 修复2: apply_config 增加超时限制与去重
 # 原来: mihomo -t 可能卡很久 (配置大/文件系统慢), 阻塞心跳循环
 # 修复: 限制超时 30 秒; 增加本轮已拉配置的标记, 防止同一轮心跳多次拉取
-APPLY_CONFIG_LOCK=""
-
 apply_config() {
     # 分流数据库不在就先补一次: 上一次装机降级 (面板取不到上游) 或被人清过时, 这里
     # 自动回到完整分流 —— 用户不用再登录路由器做任何事。

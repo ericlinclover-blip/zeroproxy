@@ -464,7 +464,8 @@ def test_login_rate_limit(client: Any, configured: Any, monkeypatch: Any) -> Any
     """
     import zeroproxy.routes.common as routes_common  # noqa: PLC0415
 
-    clock = {"now": time.time()}
+    # 整数起点: 封禁时长是 int(now)+block, 带小数的时间会让"还剩多少秒"随机被截成 0。
+    clock = {"now": float(int(time.time()))}
     monkeypatch.setattr(routes_common.time, "time", lambda: clock["now"])
 
     client.post("/api/logout")

@@ -1963,6 +1963,31 @@ export const PATTERNS = Object.freeze([
   { "src": "^(.*?)\\ 个$", "en": "$1 item(s)" },
   { "src": "^(.*?)分钟$", "en": "$1 min" },
   { "src": "^当前\\ (.*?)$", "en": "Current: $1" },
+  // ---- v5.3.15: 错误 toast 拼接串 (toast("保存失败: " + e.message) 这类) ----
+  // 这些是「前缀 + 动态原因」的拼接: 前缀静态锚定进正则, 动态原因交给 $1 递归查表
+  // (查不到就原样保留 —— 后端/浏览器给的英文或中文原句, 总比整句中文强)。
+  { "src": "^保存失败: (.+)$", "en": "Save failed: $1" },
+  { "src": "^操作失败: (.+)$", "en": "Action failed: $1" },
+  { "src": "^应用失败: (.+)$", "en": "Apply failed: $1" },
+  { "src": "^诊断失败: (.+)$", "en": "Diagnosis failed: $1" },
+  { "src": "^修复失败: (.+)$", "en": "Repair failed: $1" },
+  { "src": "^检测失败: (.+)$", "en": "Check failed: $1" },
+  { "src": "^测速失败: (.+)$", "en": "Speed test failed: $1" },
+  { "src": "^连接失败: (.+)$", "en": "Connection failed: $1" },
+  { "src": "^轮换失败: (.+)$", "en": "Rotation failed: $1" },
+  { "src": "^删除失败: (.+)$", "en": "Delete failed: $1" },
+  { "src": "^添加失败: (.+)$", "en": "Add failed: $1" },
+  { "src": "^更新失败: (.+)$", "en": "Update failed: $1" },
+  { "src": "^启用失败: (.+)$", "en": "Enable failed: $1" },
+  { "src": "^开启失败: (.+)$", "en": "Enable failed: $1" },
+  { "src": "^关闭失败: (.+)$", "en": "Disable failed: $1" },
+  { "src": "^生成失败: (.+)$", "en": "Generation failed: $1" },
+  { "src": "^重发失败: (.+)$", "en": "Resend failed: $1" },
+  { "src": "^清空失败: (.+)$", "en": "Clear failed: $1" },
+  { "src": "^读操作记录失败: (.+)$", "en": "Failed to read the activity log: $1" },
+  { "src": "^读取配置失败: (.+)$", "en": "Failed to read config: $1" },
+  { "src": "^换域名失败: (.+)$", "en": "Domain change failed: $1" },
+  { "src": "^本次变更回滚失败：(.+)$", "en": "Rollback of this change failed: $1" },
 ]);
 
 /**

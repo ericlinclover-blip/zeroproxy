@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.14**（**信任边界收紧 + Mac 客户端三个 P0**：路由器本地控制面（zpcore 与 LuCI cgi 同一套语义）的「局域网免令牌」收紧为只放行只读动作 —— 写动作需令牌 / 页面 GET 时种下的 `zp_ui` cookie / LuCI root 会话，并校验 Origin 与 Host 同源（防 DNS rebinding）、请求体为 JSON；Mac 客户端自愈不再永久卡在「无感自愈中」、退出/连接失败不再关掉全机系统代理（按快照还原用户原代理与 bypass 列表）、TUN 内核存活监控 + 停不干净如实报错 + 心跳不再谎报 healthy；安装/升级内核拿不到官方 SHA-256 时 fail-closed 拒绝安装未校验的二进制。Mac 客户端 1.3.5，路由器客户端 1.4.68，zpcore 1.4.4。上一版 v5.3.12/13（路由器运行时自愈 + Mac 客户端一批修复）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.15**（**内环与发布加固**：CI 新增四个门禁 —— shellcheck（6k 行 shell）+ 离线升级演练 + 路由器安装全栈演练（`router_install_check.py`）+ Mac 客户端 `swift build`；运行时依赖锁版本（`backend/requirements-runtime.lock` 进安装/升级/回滚，回滚按升级前 pip freeze 装回）；`scripts/release.py` 发布四步（体检 → 推 main → 打 tag → 等 CI 绿 → 等线上版本可见）；前端错误 toast 英文补漏 + `.dot.warn` + 后台标签页不轮询；`/api/settings` 写请求带操作凭据。路由器客户端 1.4.69。上一版 v5.3.14（信任边界收紧 + Mac 客户端三个 P0）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 
