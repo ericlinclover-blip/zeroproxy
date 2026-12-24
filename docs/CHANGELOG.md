@@ -5859,3 +5859,10 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **关闭过渡态充能** (`LiquidOrbSwitch`): `.disconnecting` 阶段能量 0.35 → **0.90** (与 `.connecting` 同级), orbSpec 配色从「关」的暗色组移入与 `.connecting` 同一亮蓝组 —— .power-down 过渡与 .power-up 过渡同样充能发亮 (此前关闭是暗淡退场、启动是明亮充能, 观感一暗一亮不对称)。power 符号保持旋转方向区分 (sparkle=接入 / power=断开)。
 - **版本**: 面板 5.4.0 → **5.4.1**; Mac 客户端 1.3.7 → **1.3.8** (`__mac_app_version__` 与 Swift 常量同抬, dist 重建)。
 - **验证**: swift build 绿; 真机录屏逐帧核对 —— 关闭过渡态亮蓝 (t2.0/t3.45)、关闭落位两圈蓝靛冲击波外扩 (t3.8/t4.0)、启动落位冲击波 (t11.5/t12.0), 开关两态收尾对称。
+
+### 8.212 v5.4.2: Mac 客户端总开关关闭时中心图案与启动一致 (sparkle 星芒) (2026-12-24)
+
+- **创始人反馈**: 总开关关闭时 orb 中心的图案应和点击启动时一样。此前启动过渡态显示 sparkle 星芒, 关闭过渡态却显示 power 电源符 —— 两态中心图案不一致。
+- **修法** (`LiquidOrbSwitch` + `ThemeSystem` 迷你 orb): `.disconnecting` 阶段的 `glyphName` 从 "power" 移入 "sparkle" 组 —— 关闭过渡态与启动过渡态同样显示旋转的 sparkle 星芒。主窗与菜单栏迷你 orb 两处同步修改。静止态 (已连接 / 已断开) 仍为 power 符不变。
+- **版本**: 面板 5.4.1 → **5.4.2**; Mac 客户端 1.3.8 → **1.3.9** (`__mac_app_version__` 与 Swift 常量同抬, dist 重建)。
+- **验证**: swift build 绿; 真机录屏核对关闭过渡态中心为 sparkle 星芒。

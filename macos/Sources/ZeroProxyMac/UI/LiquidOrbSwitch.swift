@@ -395,8 +395,8 @@ struct LiquidOrbSwitch: View {
     private var glyphName: String {
         switch phase {
         case .unpaired: return "link"
-        case .pairing, .connecting, .reconnecting: return "sparkle"
-        case .disconnecting, .connected, .disconnected, .error: return "power"
+        case .pairing, .connecting, .reconnecting, .disconnecting: return "sparkle"
+        case .connected, .disconnected, .error: return "power"
         }
     }
 
