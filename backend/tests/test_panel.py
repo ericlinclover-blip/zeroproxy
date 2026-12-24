@@ -456,8 +456,17 @@ def test_dashboard_requires_auth(client: Any, configured: Any) -> Any:  # noqa: 
     assert client.get("/api/dashboard").status_code == 401  # noqa: PLR2004, S101
 
 
-def test_login_rate_limit(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
-    """test_login_rate_limit。."""
+def test_login_rate_limit(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """登录限流按 2^n 秒退避, 封禁期间正确口令也不放行.
+
+    用可控时钟代替真实时间 —— 以前这里靠真实墙钟: 第 4 次失败后封禁只有 2 秒, CI 忙时
+    两次请求间隔超过 2 秒, 最后一条断言就随机拿到 200 (main 上真的红过一次)。
+    """
+    import zeroproxy.routes.common as routes_common  # noqa: PLC0415
+
+    clock = {"now": time.time()}
+    monkeypatch.setattr(routes_common.time, "time", lambda: clock["now"])
+
     client.post("/api/logout")
     bad = {"username": USERNAME, "password": "nope"}
     for _ in range(3):
@@ -465,11 +474,15 @@ def test_login_rate_limit(client: Any, configured: Any) -> Any:  # noqa: ANN401,
     fourth = client.post("/api/login", json=bad)
     assert fourth.status_code == 401  # noqa: PLR2004, S101
     assert int(fourth.headers["Retry-After"]) > 0      # 开始封禁  # noqa: S101
+    clock["now"] += 0.5
     blocked = client.post("/api/login", json=bad)
     assert blocked.status_code == 429  # noqa: PLR2004, S101
     assert int(blocked.headers["Retry-After"]) > 0  # noqa: S101
     # 封禁期间即使密码正确也不放行
     assert client.post("/api/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 429  # noqa: PLR2004, S101
+    # 封禁到期 (2s) 后恢复
+    clock["now"] += 10
+    assert client.post("/api/login", json={"username": USERNAME, "password": PASSWORD}).status_code == 200  # noqa: PLR2004, S101
 
 
 def test_login_success_and_logout_all(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
