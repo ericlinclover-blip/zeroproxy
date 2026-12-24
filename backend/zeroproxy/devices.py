@@ -336,7 +336,10 @@ def touch(state: dict, device: dict, info: dict, *, heartbeat: bool = True) -> b
         changed = True
     report = info.get("report")
     if isinstance(report, dict):
-        fresh = {}
+        # 注解值域为联合 (与 apply.py 的快照字典同款): 不注解时 mypy 会按首次赋值
+        # (int/float 支) 推断成 dict[str, int | float], why 的 str 赋值就报
+        # [assignment] —— 9053072 把推导式改成循环时丢的就是这个推断。
+        fresh: dict[str, int | float | str] = {}
         for k, v in list(report.items())[:20]:
             if isinstance(v, (int, float, bool)):
                 fresh[str(k)[:32]] = v
