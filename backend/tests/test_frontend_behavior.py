@@ -202,6 +202,17 @@ def test_backup_ui_uses_post_and_optional_encryption() -> Any:  # noqa: ANN401
     assert 'style="' not in src  # noqa: S101
 
 
+def test_session_revoke_goes_through_open_confirm() -> Any:  # noqa: ANN401
+    """踢出 / 退出本机会话不可恢复, 与其它危险按钮一致: 点击先弹确认再发 DELETE。."""
+    src = _read(os.path.join(APP, "views", "panel.js"))  # noqa: PTH118
+    # 渲染模板带 data-revoke-self: handler 据此区分「退出本机」与「踢出」两套确认文案
+    assert 'data-revoke-self="${item.current ? "1" : ""}"' in src  # noqa: S101
+    seg = src.split("[data-revoke-sid]")[1].split("const rotateBtn")[0]
+    assert "openConfirm({" in seg  # noqa: S101
+    assert seg.index("openConfirm({") < seg.index('method: "DELETE"')  # noqa: S101
+    assert 'btn.dataset.revokeSelf === "1"' in seg  # noqa: S101
+
+
 def test_update_result_card_has_scoped_selector() -> Any:  # noqa: ANN401
     """升级结果卡单独包一层: `.banner` 不能再被"远端版本源不可达"那条 info 条抢答。."""
     upd = _read(os.path.join(APP, "views", "update.js"))  # noqa: PTH118

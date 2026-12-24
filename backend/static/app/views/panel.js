@@ -495,7 +495,7 @@ function sessionsAndSubCard(d) {
           <div><b>${esc(item.ua || "浏览器会话")}</b>${item.current ? ' <span class="pill ok">本机</span>' : ""}</div>
           <div class="muted fs-xs">IP ${esc(item.ip || "unknown")} · 登录于 ${item.created ? esc(fmtTime(item.created)) : "—"} · ID ${esc(item.sid)}</div>
         </div>
-        <button type="button" class="btn ghost small danger" data-revoke-sid="${escAttr(item.sid)}">${item.current ? "退出本机" : "踢出"}</button>
+        <button type="button" class="btn ghost small danger" data-revoke-sid="${escAttr(item.sid)}" data-revoke-self="${item.current ? "1" : ""}">${item.current ? "退出本机" : "踢出"}</button>
       </div>`).join("")
     : `<div class="muted fs-sm">暂无可展示的活跃会话</div>`;
 
@@ -518,22 +518,34 @@ function sessionsAndSubCard(d) {
 
 function bindSessionsAndSub(d) {
   document.querySelectorAll("[data-revoke-sid]").forEach((btn) => {
-    btn.onclick = async () => {
+    btn.onclick = () => {
       const sid = btn.dataset.revokeSid;
-      btn.disabled = true;
-      try {
-        const res = await api(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
-        if (res.revoked_self) {
-          toast("已退出当前会话");
-          setTimeout(() => location.reload(), 600);
-          return;
-        }
-        toast("已踢出该登录会话");
-        await reloadDash(true);
-      } catch (e) {
-        toast("操作失败: " + e.message);
-        btn.disabled = false;
-      }
+      // 踢出 / 退出本机都是不可恢复的动作 (会话直接作废), 与其它危险按钮一致先弹确认。
+      // 正文写成两个完整静态变体而不是插值拼接: i18n 按整段文本匹配词典。
+      const self = btn.dataset.revokeSelf === "1";
+      openConfirm({
+        title: self ? "退出本机登录?" : "踢出这台设备?",
+        okLabel: self ? "退出本机" : "踢出",
+        html: `<div class="qr-sub">${self
+          ? "当前页面会立即失去面板登录态, 并跳转到登录页 —— 需要用账号密码重新登录。会话踢出后不能恢复, 只能重新登录。"
+          : "这台设备的面板登录态立即失效, 需要重新输入账号密码。会话踢出后不能恢复, 只能重新登录。"}</div>`,
+        onOk: async () => {
+          btn.disabled = true;
+          try {
+            const res = await api(`/api/sessions/${encodeURIComponent(sid)}`, { method: "DELETE" });
+            if (res.revoked_self) {
+              toast("已退出当前会话");
+              setTimeout(() => location.reload(), 600);
+              return;
+            }
+            toast("已踢出该登录会话");
+            await reloadDash(true);
+          } catch (e) {
+            toast("操作失败: " + e.message);
+            btn.disabled = false;
+          }
+        },
+      });
     };
   });
 
