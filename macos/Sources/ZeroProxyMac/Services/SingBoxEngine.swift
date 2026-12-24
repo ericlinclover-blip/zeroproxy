@@ -59,6 +59,15 @@ final class SingBoxEngine {
         return process?.isRunning == true
     }
 
+    /// 进程是否还活着。`kill(pid, 0)` 对 root 持进程会返回 EPERM —— 那也是"活着"，
+    /// 只认 == 0 会把还在跑的 TUN 内核判成已退出。
+    private func processExists(_ pid: Int32) -> Bool {
+        if kill(pid, 0) == 0 {
+            return true
+        }
+        return errno == EPERM
+    }
+
     func locateBinary() -> URL? {
         var candidates: [URL] = []
         if let res = Bundle.main.resourceURL {
@@ -84,7 +93,9 @@ final class SingBoxEngine {
         guard let binary = locateBinary() else {
             throw EngineError.binaryMissing
         }
-        stop()
+        guard stop() else {
+            throw EngineError.startFailed("旧内核仍在运行（可能取消了管理员授权），未启动新内核")
+        }
         intentionalStop = false
         apiSecret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
 
@@ -111,13 +122,20 @@ final class SingBoxEngine {
         startTrafficStream()
     }
 
-    func stop() {
+    /// 停止内核。返回"是否确认已经停干净"：TUN 停止要走一次管理员授权，
+    /// 用户取消授权或 osascript 报错时内核仍在跑 —— 调用方必须据此如实上报状态
+    /// （不能把 phase 置成 .disconnected 让界面撒谎）。
+    @discardableResult
+    func stop() -> Bool {
         intentionalStop = true
         stopTrafficStream()
 
+        var stopped = true
         if isPrivilegedTun {
-            stopPrivilegedTun()
-            isPrivilegedTun = false
+            stopped = stopPrivilegedTun()
+            if stopped {
+                isPrivilegedTun = false
+            }
         }
 
         if let proc = process {
@@ -131,8 +149,13 @@ final class SingBoxEngine {
                     kill(proc.processIdentifier, SIGKILL)
                 }
             }
-            process = nil
+            if proc.isRunning {
+                stopped = false
+            } else {
+                process = nil
+            }
         }
+        return stopped
     }
 
     func queryActiveProxy() async -> (node: String, latencyMs: Int?) {
@@ -354,17 +377,43 @@ final class SingBoxEngine {
         }
     }
 
-    private func stopPrivilegedTun() {
-        guard let pid = readTunPID() else { return }
-        let cmd = "kill -TERM \(pid) 2>/dev/null || true; rm -f \(shellEscape(pidURL.path))"
+    private func stopPrivilegedTun() -> Bool {
+        guard let pid = readTunPID() else {
+            // 没有 pid 文件 / 进程已不在 —— 清掉残留文件即视为已停。
+            try? FileManager.default.removeItem(at: pidURL)
+            return true
+        }
+        let cmd = "kill -TERM \(pid) 2>/dev/null || true"
         let script = "do shell script \(appleScriptQuote(cmd)) with administrator privileges"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = ["-e", script]
         proc.standardOutput = Pipe()
         proc.standardError = Pipe()
-        try? proc.run()
-        proc.waitUntilExit()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+        } catch {
+            return false
+        }
+        // 授权框被取消 / osascript 报错：terminationStatus != 0，内核还在跑。
+        guard proc.terminationStatus == 0 else {
+            return false
+        }
+        // kill -TERM 是异步的：等内核真正退出（最多 1.5s）再算数。
+        let deadline = Date().addingTimeInterval(1.5)
+        while Date() < deadline {
+            if !processExists(pid) {
+                try? FileManager.default.removeItem(at: pidURL)
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let gone = !processExists(pid)
+        if gone {
+            try? FileManager.default.removeItem(at: pidURL)
+        }
+        return gone
     }
 
     private func readTunPID() -> Int32? {
@@ -372,7 +421,7 @@ final class SingBoxEngine {
               let pid = Int32(text), pid > 0 else {
             return nil
         }
-        return kill(pid, 0) == 0 ? pid : nil
+        return processExists(pid) ? pid : nil
     }
 
     private func waitUntilReady(timeout: TimeInterval) async -> Bool {

@@ -1356,14 +1356,46 @@ def main() -> int:
                     except urllib.error.HTTPError as exc:
                         return exc.code, exc.read().decode()
 
-                #: lanSource (zpcore 1.4.2): 演练把 zpcore 绑到 127.0.0.1 并从它调用 —— 127/8
-                #: 属局域网, 正是「家里设备」的模拟, 免令牌放行。非局域网来源的 403 路径由单元测试
-                #: 覆盖 (serve_test.go 的 TestAuthorizedRejectsWANSourceWithoutToken、
-                #: test_runtime_scripts.py 的 test_luci_cgi_allows_lan_source_without_token)。
+                #: 局域网免令牌 (zpcore 1.4.2, v5.3.8): 演练把 zpcore 绑到 127.0.0.1 并从它调用 ——
+                #: 127/8 属局域网, 正是「家里设备」的模拟。**只对只读动作放行**: 写动作会以 root
+                #: 跑 CLI, 必须有令牌 / 页面 GET 时种的 zp_ui cookie / LuCI 会话 (v5.3.14 收紧:
+                #: 以前写动作也免令牌, 任意网页可跨站 POST 驱动)。
                 status_code, _ = zcall("?a=status")
-                check("未带令牌, 局域网来源无感放行 (lanSource)", status_code == 200, status_code)
+                check("未带令牌, 局域网来源只读动作无感放行 (lanSource)", status_code == 200, status_code)
                 status_code, _ = zcall("?a=status&k=wrong")
-                check("令牌不对, 局域网来源仍放行 (lanSource 先短路, 令牌退居幕后)", status_code == 200, status_code)
+                check("只读动作的令牌不参与判定 (lanSource 先短路, 令牌退居幕后)", status_code == 200, status_code)
+                status_code, _ = zcall("?a=toggle", "POST", {"on": True})
+                check("写动作 + 局域网来源 + 无凭据 → 403 (不再免令牌)", status_code == 403, status_code)
+                page_req = urllib.request.Request(zbase + "/")
+                with urllib.request.urlopen(page_req, timeout=5) as resp:
+                    page_cookie = resp.headers.get("Set-Cookie", "")
+                check("页面 GET 给局域网浏览器种 zp_ui cookie (写动作的凭据)",
+                      "zp_ui=" in page_cookie and "HttpOnly" in page_cookie, page_cookie[:60])
+                cookie_req = urllib.request.Request(
+                    zbase + "/cgi-bin/zeroproxy?a=toggle", method="POST",
+                    data=json.dumps({"on": True}).encode(),
+                    headers={"Content-Type": "application/json", "Cookie": "zp_ui=" + token},
+                )
+                try:
+                    with urllib.request.urlopen(cookie_req, timeout=15) as resp:
+                        cookie_code, cookie_body = resp.status, resp.read().decode()
+                except urllib.error.HTTPError as exc:
+                    cookie_code, cookie_body = exc.code, exc.read().decode()
+                check("带上种下的 cookie 的写动作放行 (无感不变)",
+                      cookie_code == 200 and json.loads(cookie_body).get("ok") is True,
+                      f"{cookie_code} {cookie_body.strip()[:60]}")
+                cross_req = urllib.request.Request(
+                    zbase + "/cgi-bin/zeroproxy?a=toggle", method="POST",
+                    data=json.dumps({"on": True}).encode(),
+                    headers={"Content-Type": "application/json", "Cookie": "zp_ui=" + token,
+                             "Origin": "http://evil.example"},
+                )
+                try:
+                    with urllib.request.urlopen(cross_req, timeout=15) as resp:
+                        cross_code = resp.status
+                except urllib.error.HTTPError as exc:
+                    cross_code = exc.code
+                check("跨站 Origin 的写动作被拒 (403)", cross_code == 403, cross_code)
                 status_code, zbody = zcall(f"?a=status&k={token}")
                 zdata = json.loads(zbody)
                 check("status 契约与原 cgi 一致 (含新的 mode / covered)",

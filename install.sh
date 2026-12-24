@@ -700,7 +700,12 @@ if [ -n "$XRAY_SHA_EXPECT" ]; then
   fi
   ok "Xray 压缩包 SHA256 校验通过 ($XRAY_SHA_SRC)"
 else
-  warn "未获取到 Xray 官方 SHA256 (设 $XRAY_SHA_ENV=<hex> 可钉死; 本次只校验 zip 结构, 实际 ${XRAY_ZIP_SHA:-未知})"
+  if [ "${ZP_ALLOW_UNVERIFIED:-0}" = "1" ]; then
+    warn "未获取到 Xray 官方 SHA256 (ZP_ALLOW_UNVERIFIED=1 显式放行; 实际 ${XRAY_ZIP_SHA:-未知})"
+  else
+    fail "未获取到 Xray 官方 SHA256 —— 无法验证下载的内核, 拒绝安装未校验的二进制。
+       设置 $XRAY_SHA_ENV=<hex> 钉死摘要, 或 ZP_ALLOW_UNVERIFIED=1 明确跳过校验 (不推荐)。"
+  fi
 fi
 unzip -t /tmp/xray.zip >/dev/null 2>&1 \
   || fail "Xray 压缩包结构校验失败 (反代可能回了一页 HTML): $XRAY_URL"
@@ -741,7 +746,7 @@ if [ "$HY_DL_OK" = "1" ]; then
   esac
   HY_SHA_EXPECT="${!HY_SHA_ENV:-}"
   HY_SHA_SRC="$HY_SHA_ENV"
-  if [ -z "$HY_SHA_EXPECT" ] && [ -n "$HY_API_SHA" ] && [ "$HY_FROM_CDN" = "0" ]; then
+  if [ -z "$HY_SHA_EXPECT" ] && [ -n "$HY_API_SHA" ]; then
     HY_SHA_EXPECT="$HY_API_SHA"
     HY_SHA_SRC="GitHub Release API digest (${HY_TAG})"
   fi
@@ -749,6 +754,10 @@ if [ "$HY_DL_OK" = "1" ]; then
   if [ -n "$HY_SHA_EXPECT" ] && [ "$(printf '%s' "$HY_SHA_EXPECT" | tr 'A-F' 'a-f')" != "$HY_DL_SHA" ]; then
     fail "Hysteria 产物 SHA256 与 $HY_SHA_SRC 不一致 (期望 $HY_SHA_EXPECT, 实际 ${HY_DL_SHA:-无法计算})
        下载源可能被篡改, 拒绝继续部署。"
+  fi
+  if [ -z "$HY_SHA_EXPECT" ] && [ "${ZP_ALLOW_UNVERIFIED:-0}" != "1" ]; then
+    fail "未获取到 Hysteria 官方 SHA256 —— 无法验证下载的内核, 拒绝安装未校验的二进制。
+       设置 $HY_SHA_ENV=<hex> 钉死摘要, 或 ZP_ALLOW_UNVERIFIED=1 明确跳过校验 (不推荐)。"
   fi
   cp -f /tmp/hysteria-dl "$HYSTERIA_BIN.tmp" 2>/dev/null && chmod +x "$HYSTERIA_BIN.tmp" 2>/dev/null || true
   if [ -x "$HYSTERIA_BIN.tmp" ] && "$HYSTERIA_BIN.tmp" version >/dev/null 2>&1; then

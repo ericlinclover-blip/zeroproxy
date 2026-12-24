@@ -5795,3 +5795,17 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 
 ---
 
+
+---
+
+### 8.207 v5.3.14: 信任边界收紧 —— 路由器局域网免令牌只放行只读动作 / Mac 客户端自愈与系统代理三个 P0 / 内核升级 fail-closed (2026-12-24)
+
+- **背景**: 对全仓做了一次只读深度审计 (安全 / 前端 / 后端与发布 / macOS 客户端四路), 本版先落地 6 条 P0 中的可当日验证项。
+- **修复① (路由器本地控制面跨站 → root CLI, P0)**: v5.3.8 的「局域网来源免令牌放行」对**写动作**也生效, 而 zpcore (`serve.go`) 与 LuCI cgi 两个入口都不校验 Origin / Host / Content-Type —— 任意网页可用无预检的跨站 POST (`text/plain` + 合法 JSON 体) 或 DNS rebinding 触发 root 级 `add`/`drop`/`toggle`/`perf-on`/`update`/`offload-fix` (cgi 还把 nginx+fcgiwrap 的 127.0.0.1 也当成了局域网)。
+  新契约 (两个入口同一套语义): 局域网免令牌**只对只读动作** (`status`/`log`/`update-log`/`proxies`/`clients`/`doctor`/`mode`) 成立, 且 Host 必须是 IP 字面量或本地名 (单标签 / `*.lan` / `*.local` / `*.home.arpa` / `*.internal` / `*.localdomain`) 防 DNS rebinding; 写动作必须有令牌 / Bearer / LuCI root 会话 / 或**页面 GET 时种下的 `zp_ui` cookie** (SameSite=Lax, HttpOnly —— 局域网里打开页面仍"无感", 同源 fetch 自动带上, 跨站带不上), 并强制 Origin 与 Host 同源、`Sec-Fetch-Site` 非 cross-site、请求体为 JSON; cgi 不再把 `127.*` 视作局域网。`hostTrusted`/`zp_host_ok` 同语义 (Go 6 例单测 + 4 组 cgi 行为用例 + 安装演练 4 条新检查)。
+- **修复② (Mac 客户端自愈永久卡死, P0)**: `recoverAfterDrop()` 先把 `phase = .reconnecting` 再 `await connect()`, 而 `connect()` 首行 `guard !phase.isBusy` —— `.reconnecting.isBusy == true`, 立即返回, 状态永远停在「无感自愈中」(内核崩溃 / 网络切换两条入口都命中)。拆出 `connectInternal()` (不查 busy), 自愈路径走它, 并加 `isRecovering` 单飞守卫。
+- **修复③ (Mac 客户端 exit/失败会关全机系统代理 + 抹掉用户 bypass, P0)**: `disableSystemProxy()` 在无记录时回退到「所有网络服务」, 而菜单栏退出 + `applicationWillTerminate` 会调两次、`connect()` 任何失败也调 —— 用户自己的系统代理被关掉; `-setproxybypassdomains` 覆盖原 bypass 列表且从不恢复。改为: 无记录 no-op; 所有入口串行化 (`DispatchQueue`); 开启前按服务快照原代理端点与 bypass (`-getwebproxy`/`-getsecurewebproxy`/`-getsocksfirewallproxy`/`-getproxybypassdomains`), 断开时按快照回写; networksetup 结果逐条检查, 失败的服务保留记录下次启动重试 (自愈不再失忆); 冷启动清理移出主线程。
+- **修复④ (Mac 客户端 TUN 生命周期失控, P0)**: TUN 进程以 root/nohup 启动, 没有 `terminationHandler` —— 崩溃后 phase 仍 `.connected`、心跳继续报 `healthy`; 停止 TUN 需再走一次管理员授权, `try?` 吞掉失败后仍置 `.disconnected` (流量仍被接管); `kill(pid,0)` 对 root 进程返回 EPERM, `readTunPID()` 因此把小内核判成已退出。修法: `processExists()` 认 EPERM; `stop()` 返回是否停干净 (`stopPrivilegedTun` 检查 osascript 退出码并等进程真正消失), 停不干净时 `phase = .error` 并提示 (`ZPStrings.engineStuck`, 双语); 8s 遥测轮询加内核存活检查, 不在则触发自愈; 心跳 `healthy` 改为 `phase == .connected && engine.isRunning`; `start()` 旧内核停不干净即拒绝启动。
+- **修复⑤ (供应链 fail-closed, P1)**: `install.sh` 取不到 Xray / Hysteria 官方 SHA-256 时从 warn 改为 **fail**(拒绝安装未校验二进制, 显式 `ZP_ALLOW_UNVERIFIED=1` 才放行); Hysteria 的 CDN 回退路径不再跳过 API digest; `upgrade.sh` 内核升级新增 `fetch_release_digest` (只信任 api.github.com release JSON 的 `assets[].digest`, 镜像不提供摘要), 拿不到摘要就不安装该内核并记 step false。
+- **验证**: 全量 pytest **904 通过 / 17 跳过**; `go test ./...` 全绿 (含新增 4 个用例); ruff / mypy 0 错; `sh -n install.sh upgrade.sh cgi` 通过; 离线安装演练 `router_install_check.py` **214/214**; Mac 客户端 `swift build` 零警告 + dist 重建 (1.3.5); SHA256SUMS 127/127。
+- 版本: 面板 5.3.13 → 5.3.14; 客户端 SCRIPT_VERSION 1.4.67 → 1.4.68; zpcore AGENT_VERSION 1.4.3 → 1.4.4 (六架构 dist 重建, 旧 1.4.3 制品删除); Mac 客户端 1.3.4 → 1.3.5 (`__mac_app_version__` 与 Swift 常量同抬, dist 重建)。

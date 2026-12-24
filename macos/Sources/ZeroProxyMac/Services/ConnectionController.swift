@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.3.4"
+    static let appVersion = "1.3.5"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?
@@ -32,6 +32,7 @@ final class ConnectionController: ObservableObject {
     private var heartbeatTimer: Timer?
     private var proxyPollTimer: Timer?
     private var noticeTask: Task<Void, Never>?
+    private var isRecovering = false
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -49,7 +50,11 @@ final class ConnectionController: ObservableObject {
         }
 
         // Crash safety: never leave macOS stuck on a dead proxy from an abnormal exit.
-        SystemProxyManager.shared.cleanupStaleProxyIfNeeded()
+        // Off the main actor: each stale service costs 3 networksetup forks (~50-300ms),
+        // which would otherwise block the first frame / menu bar icon after launch.
+        Task.detached(priority: .userInitiated) {
+            SystemProxyManager.shared.cleanupStaleProxyIfNeeded()
+        }
 
         if let saved = KeychainStore.shared.load() {
             credential = saved
@@ -188,11 +193,18 @@ final class ConnectionController: ObservableObject {
     }
 
     func connect() async {
+        guard !phase.isBusy else { return }
+        await connectInternal()
+    }
+
+    /// 真正执行连接。自愈路径（已把 phase 置成 .reconnecting）必须走这里 ——
+    /// connect() 的 isBusy 守卫会把 .reconnecting 当成"忙"直接返回，
+    /// 导致内核崩溃 / 网络切换后永远停在"无感自愈中"。
+    private func connectInternal() async {
         guard let cred = credential else {
             phase = .unpaired
             return
         }
-        guard !phase.isBusy else { return }
         phase = .connecting
         haptic(.alignment)
 
@@ -275,14 +287,24 @@ final class ConnectionController: ObservableObject {
         // toggleConnection ignores clicks while .disconnecting, so no
         // concurrent engine.start() can race this teardown.
         let engineRef = engine
-        await Task.detached(priority: .userInitiated) {
+        let stopped = await Task.detached(priority: .userInitiated) { () -> Bool in
             SystemProxyManager.shared.disableSystemProxy()
-            engineRef.stop()
+            return engineRef.stop()
         }.value
         telemetry.upBytesPerSec = 0
         telemetry.downBytesPerSec = 0
         telemetry.connectedSince = nil
         telemetry.rateHistory = Array(repeating: 0, count: 28)
+        if !stopped {
+            // TUN 停止需要管理员授权，取消授权 / osascript 失败时内核仍在接管流量 ——
+            // 界面必须如实报错，不能显示"已断开"。
+            let msg = ZPStrings(lang: lang).engineStuck()
+            phase = .error(msg)
+            if !silent {
+                showNotice(msg)
+            }
+            return
+        }
         phase = credential == nil ? .unpaired : .disconnected
         if !silent {
             Task { await sendHeartbeatTick() }
@@ -495,7 +517,9 @@ final class ConnectionController: ObservableObject {
     }
 
     private func recoverAfterDrop(reason: String) async {
-        guard credential != nil else { return }
+        guard credential != nil, !isRecovering else { return }
+        isRecovering = true
+        defer { isRecovering = false }
         phase = .reconnecting
         // Same class as the toggle fix: keep the .reconnecting animation
         // ticking while the proxy teardown + sing-box SIGTERM wait run.
@@ -505,7 +529,9 @@ final class ConnectionController: ObservableObject {
             engineRef.stop()
         }.value
         try? await Task.sleep(nanoseconds: 500_000_000)
-        await connect()
+        // connectInternal, not connect(): phase is .reconnecting (isBusy == true),
+        // so connect() would return immediately and leave us stuck forever.
+        await connectInternal()
         if phase == .connected {
             showNotice(reason)
         }
@@ -526,6 +552,12 @@ final class ConnectionController: ObservableObject {
 
     private func refreshProxyTelemetry() async {
         guard phase == .connected else { return }
+        // 8s 一次的内核存活检查: TUN 进程崩溃没有 terminationHandler (root/nohup 启动),
+        // 以前此时 phase 仍是 .connected、心跳继续报 healthy —— 实际全网已断。
+        if !engine.isRunning {
+            await recoverAfterDrop(reason: ZPStrings(lang: lang).coreCrashed(-1))
+            return
+        }
         let info = await engine.queryActiveProxy()
         telemetry.activeNode = info.node
         if let ms = info.latencyMs {
@@ -538,7 +570,7 @@ final class ConnectionController: ObservableObject {
         do {
             let reply = try await panelClient.sendHeartbeat(
                 credential: cred,
-                actual: phase == .connected,
+                actual: phase == .connected && engine.isRunning,
                 appliedRev: cred.configRev,
                 activeNode: telemetry.activeNode,
                 takeoverMode: takeoverMode,

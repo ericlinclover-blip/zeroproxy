@@ -50,6 +50,25 @@ header() {
 }
 fail() { header; printf '{"ok":false,"error":"%s"}\n' "$1"; exit 0; }
 
+# zp_host_ok: Host 头必须是 IP 字面量或本地名 (单标签 / *.lan / *.local / *.home.arpa …)。
+# 局域网免令牌 / 种 cookie 之前的校验 —— 防 DNS rebinding: 攻击者域名解析到路由器 IP
+# 后 Host 仍是外站名, 不能享受"局域网自己人"的待遇。与 zpcore serve.go 的 hostTrusted 同语义。
+zp_host_ok() {
+    _h="$(printf '%s' "${HTTP_HOST:-}" | tr 'A-Z' 'a-z')"
+    _h="${_h%%:*}"
+    case "$_h" in
+        ""|*[!a-z0-9.-]*) return 1 ;;
+        *.lan|*.local|*.home.arpa|*.internal|*.localdomain) return 0 ;;
+        *.*)
+            case "$_h" in
+                *[!0-9.]*) return 1 ;;
+                *) return 0 ;;
+            esac
+            ;;
+        *) return 0 ;;
+    esac
+}
+
 # 鉴权: 满足任意一条即可
 #   ⓪ 局域网来源 (无感放行 —— 与 zpcore serve.go 的 lanSource 同一套语义, 两个入口一套)
 #   ① URL 里带一次性令牌 (?k=…)  —— `zeroproxy ui` 打印的就是它, 顺手种成 cookie
@@ -68,12 +87,14 @@ if [ -n "$tok" ] && [ "$qk" = "$tok" ] && [ "$ck" != "$tok" ]; then
     printf 'Set-Cookie: zp_ui=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax\r\n' "$tok"
 fi
 ok=""
-# ⓪ 局域网来源: 直接放行 —— "无感"的落点。CGI 的 REMOTE_ADDR 是裸 IP (无端口);
-# 走 nginx+fcgiwrap 时可能是代理自身地址 (127.0.0.1), 同样是私网 —— 与 zpcore 只绑
-# 局域网地址是同一套逻辑 (两个入口一套语义)。测试里不设 REMOTE_ADDR, 这里 fail closed。
+# ⓪ 局域网来源: **只对只读动作**放行 (见下面 is_ro 处的判定 —— 写动作会以 root 跑 CLI,
+# 不能只凭"来源在局域网"就给任何网页提供跨站 POST 的通道)。
+# 127.* 不算局域网: 走 nginx+fcgiwrap 时 REMOTE_ADDR 是代理自身地址, 不代表客户端在局域网。
+# 测试里不设 REMOTE_ADDR, 这里 fail closed。
+lanip=""
 case "${REMOTE_ADDR:-}" in
-    192.168.*|10.*|127.*) ok=1 ;;
-    172.1[6-9].*|172.2[0-9].*|172.3[01].*) ok=1 ;;
+    192.168.*|10.*) lanip=1 ;;
+    172.1[6-9].*|172.2[0-9].*|172.3[01].*) lanip=1 ;;
 esac
 if [ -n "$tok" ] && { [ "$qk" = "$tok" ] || [ "$ck" = "$tok" ]; }; then ok=1; fi
 if [ -z "$ok" ]; then
@@ -124,6 +145,11 @@ case "$want" in
 esac
 act="$(printf '%s' "$QS" | tr '&' '\n' | sed -n 's/^a=//p' | head -n1)"
 if [ -z "$act" ] && [ -z "$want" ]; then
+    # 局域网里的浏览器用普通地址打开页面: 种一份 zp_ui cookie —— 之后同源写动作靠它
+    # 做凭据 (不再靠"来源在局域网"放行写动作)。Host 不可信 (DNS rebinding) 时不种。
+    if [ -n "$lanip" ] && zp_host_ok && [ -n "$tok" ] && [ "$ck" != "$tok" ]; then
+    printf 'Set-Cookie: zp_ui=%s; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax\r\n' "$tok"
+    fi
     printf 'Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n'
     sec_headers
     printf '\r\n'
@@ -132,8 +158,8 @@ if [ -z "$act" ] && [ -z "$want" ]; then
 fi
 
 
-# 页面与脚本本身不需要授权; 只有下面的数据接口要。
-[ -n "$ok" ] || fail "未授权 — 在路由器上执行 zeroproxy ui 拿到带令牌的地址"
+# 页面与脚本本身不需要授权; 只有下面的数据接口要 (鉴权判定落在动作名解析之后 ——
+# 局域网免令牌只对只读动作成立)。
 
 # ---------------------------------------------------------------- 工具
 BODY="$(cat 2>/dev/null || true)"
@@ -182,6 +208,35 @@ case "$action" in
         fi
         ;;
 esac
+
+# 鉴权 (与 zpcore serve.go 的 authorized 同一套语义):
+#   ⓪ 只读动作 + 局域网来源 + Host 是本地 IP/名字 → 免令牌 (看状态"无感")
+#   ① ?k= 令牌 ② 已种的 zp_ui cookie ③ LuCI root 会话 (上面已算进 ok)
+is_ro=""
+case "$action" in status|log|update-log|proxies|clients|doctor|mode) is_ro=1 ;; esac
+if [ -z "$ok" ] && [ -n "$lanip" ] && [ "$is_ro" = "1" ] && zp_host_ok; then ok=1; fi
+[ -n "$ok" ] || fail "未授权 — 在路由器上执行 zeroproxy ui 拿到带令牌的地址"
+
+# 写动作的跨站防护 (纵深防御, 令牌/cookie 已是第一道; 与 zpcore writeGuard 同一组):
+#   - Sec-Fetch-Site 不能是 cross-site; 带了 Origin 就必须与 Host 同源;
+#   - 请求体必须是 JSON (表单 / text/plain 的 sendBeacon 编不出 application/json).
+if [ -z "$is_ro" ]; then
+    case "${HTTP_SEC_FETCH_SITE:-}" in
+        ""|same-origin|same-site|none) ;;
+        *) fail "跨站请求被拒绝" ;;
+    esac
+    if [ -n "${HTTP_ORIGIN:-}" ]; then
+        _oh="$(printf '%s' "$HTTP_ORIGIN" | tr 'A-Z' 'a-z' | sed -e 's#^[a-z][a-z0-9+.-]*://##' -e 's#/.*$##')"
+        _hh="$(printf '%s' "${HTTP_HOST:-}" | tr 'A-Z' 'a-z')"
+        if [ "$_oh" != "$_hh" ]; then
+            fail "来源与站点不一致, 已拒绝"
+        fi
+    fi
+    case "${CONTENT_TYPE:-}" in
+        ""|application/json*) ;;
+        *) fail "请求体必须是 JSON (Content-Type: application/json)" ;;
+    esac
+fi
 
 run_cli() {
     if [ -x "$CLI" ]; then

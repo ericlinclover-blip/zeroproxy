@@ -198,7 +198,7 @@ def test_luci_cgi_rejects_get_for_state_changing_actions(tmp_path: Any) -> Any: 
     assert not called.exists()  # noqa: S101
 
 
-def _run_cgi(tmp_path: Any, *, query: str, method: str, cookies: str, ubus_body: str = "", body: str = "", remote_addr: str = "") -> Any:  # noqa: ANN401, PLR0913
+def _run_cgi(tmp_path: Any, *, query: str, method: str, cookies: str, ubus_body: str = "", body: str = "", remote_addr: str = "", host: str = "", extra_env: dict[str, str] | None = None) -> Any:  # noqa: ANN401, PLR0913
     """跑一份路径已改写的 cgi, 返回 (stdout, 被调到的 CLI 参数)。."""
     source = open(CGI, encoding="utf-8").read()  # noqa: PTH123
     zdir = tmp_path / "zp"
@@ -219,8 +219,11 @@ def _run_cgi(tmp_path: Any, *, query: str, method: str, cookies: str, ubus_body:
         "QUERY_STRING": query,
         "HTTP_COOKIE": cookies,
         "REMOTE_ADDR": remote_addr,
+        "HTTP_HOST": host,
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
     }
+    if extra_env:
+        env.update(extra_env)
     if ubus_body:
         bindir = tmp_path / "ubusbin"
         bindir.mkdir(exist_ok=True)
@@ -297,19 +300,72 @@ def test_luci_cgi_status_reports_packets_and_security_headers(tmp_path: Any) -> 
 
 
 def test_luci_cgi_allows_lan_source_without_token(tmp_path: Any) -> Any:  # noqa: ANN401
-    """Cgi 也应放行局域网来源 (无感落点), 与 zpcore 的 lanSource 同一套语义。."""
-    # 局域网来源, 无令牌/cookie/会话: 应直接放行并正常执行 status。
+    """局域网免令牌只对只读动作成立 (与 zpcore 的 authorized 同一套语义).
+
+    v5.3.8 曾把整套写动作 (root 级 CLI) 也开放给任意局域网来源, 且两个入口都不校验
+    Origin/Host/Content-Type —— 任意网页可跨站 POST 驱动它们。新契约: 读无感放行 (且
+    Host 必须是本地 IP/名字), 写动作必须有令牌 / 页面 GET 时种的 zp_ui cookie / LuCI 会话。
+    """
+    # 只读 + 局域网 + Host 是局域网 IP: 免令牌放行。
     out, _ = _run_cgi(
         tmp_path, query="a=status", method="GET", cookies="",
-        remote_addr="192.168.8.100",
+        remote_addr="192.168.8.100", host="192.168.8.1",
     )
     assert '"packets":0' in out, out  # noqa: S101
     # 同样的请求换成非局域网来源: 无令牌即未授权 (fail closed)。
     out, _ = _run_cgi(
         tmp_path / "wan", query="a=status", method="GET", cookies="",
-        remote_addr="203.0.113.5",
+        remote_addr="203.0.113.5", host="203.0.113.5",
     )
     assert "未授权" in out, out  # noqa: S101
+    # DNS rebinding: 局域网来源但 Host 是外站名 → 不免令牌。
+    out, _ = _run_cgi(
+        tmp_path / "rebind", query="a=status", method="GET", cookies="",
+        remote_addr="192.168.8.100", host="evil.example",
+    )
+    assert "未授权" in out, out  # noqa: S101
+    # 走 nginx+fcgiwrap 时 REMOTE_ADDR 是 127.0.0.1 —— 不代表客户端在局域网, 不算免令牌。
+    out, _ = _run_cgi(
+        tmp_path / "loopback", query="a=status", method="GET", cookies="",
+        remote_addr="127.0.0.1", host="192.168.8.1",
+    )
+    assert "未授权" in out, out  # noqa: S101
+
+
+def test_luci_cgi_write_actions_need_credential_and_same_origin(tmp_path: Any) -> Any:  # noqa: ANN401
+    """写动作: 局域网来源 + 无凭据 → 未授权; 页面 GET 种 cookie 后可写; 跨站/非 JSON 被拒。."""
+    lan = {"remote_addr": "192.168.8.100", "host": "192.168.8.1"}
+    # 局域网 + 无凭据的 toggle: 未授权, 且没有执行 CLI。
+    out, invoked = _run_cgi(
+        tmp_path / "nolancred", query="a=toggle", method="POST", cookies="", body='{"on":true}', **lan,
+    )
+    assert "未授权" in out, out  # noqa: S101
+    assert invoked == ""  # noqa: S101
+    # 页面 GET 给局域网浏览器种 zp_ui cookie (无感写动作的凭据)。
+    out, _ = _run_cgi(tmp_path / "page", query="", method="GET", cookies="", **lan)
+    assert "Set-Cookie:" in out, out  # noqa: S101
+    assert "zp_ui=" in out, out  # noqa: S101
+    # 拿这份 cookie 的写请求放行 (同源 Origin)。
+    out, invoked = _run_cgi(
+        tmp_path / "cookie", query="a=toggle", method="POST", cookies="zp_ui=test-token",
+        body='{"on":"yes"}', extra_env={"CONTENT_TYPE": "application/json", "HTTP_ORIGIN": "http://192.168.8.1"}, **lan,
+    )
+    assert '"ok":true' in out, out  # noqa: S101
+    assert invoked.strip() == "on", (out, invoked)  # noqa: S101
+    # 跨站 Origin (即便带了 cookie) 被拒。
+    out, invoked = _run_cgi(
+        tmp_path / "cross", query="a=toggle", method="POST", cookies="zp_ui=test-token",
+        body='{"on":"yes"}', extra_env={"CONTENT_TYPE": "application/json", "HTTP_ORIGIN": "http://evil.example"}, **lan,
+    )
+    assert "已拒绝" in out, out  # noqa: S101
+    assert invoked == ""  # noqa: S101
+    # text/plain 的跨站 beacon 被拒。
+    out, invoked = _run_cgi(
+        tmp_path / "plain", query="a=toggle", method="POST", cookies="zp_ui=test-token",
+        body='{"on":"yes"}', extra_env={"CONTENT_TYPE": "text/plain"}, **lan,
+    )
+    assert "JSON" in out, out  # noqa: S101
+    assert invoked == ""  # noqa: S101
 
 
 def test_luci_cgi_escapes_control_chars_and_unknown_action() -> Any:  # noqa: ANN401

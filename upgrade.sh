@@ -321,6 +321,30 @@ fetch_gh_asset() {
   return 1
 }
 
+# fetch_release_digest <owner/repo> <asset 名正则> → 打印官方 sha256 (拿不到就空)
+# 只信任 api.github.com release JSON 的 assets[].digest 字段: 镜像/反代只负责传输,
+# 不提供摘要 —— 否则"摘要与产物同源"等于没校验。
+fetch_release_digest() {
+  local repo="$1" pat="$2" json=""
+  command -v python3 >/dev/null 2>&1 || return 0
+  json="$(curl -fsSL --max-time 20 "$GH_API/repos/$repo/releases/latest" 2>/dev/null || true)"
+  [ -n "$json" ] || return 0
+  printf '%s' "$json" | python3 -c '
+import json, re, sys
+pat = re.compile(sys.argv[1])
+try:
+    rel = json.loads(sys.stdin.read() or "{}")
+except Exception:
+    sys.exit(0)
+for a in rel.get("assets") or []:
+    name = str(a.get("name") or "")
+    digest = str(a.get("digest") or "").strip().lower()
+    if pat.search(name) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        print(digest[7:])
+        break
+' "$pat" 2>/dev/null || true
+}
+
 # install_units <源码目录>: 落 systemd 单元; ZP_HOME 非默认值时同步替换单元里的路径
 install_units() {
   local src="$1" f base repl
@@ -841,21 +865,33 @@ if [ "$ZP_UPDATE_CORE" = "1" ]; then
   begin_step "升级 Xray Core"
   if fetch_gh_asset "XTLS/Xray-core/releases/latest/download/$XRAY_ASSET" /tmp/xray.zip; then
     case "$HY_ARCH" in
-      arm64) _xray_sha_env="ZP_XRAY_SHA256_ARM64" ;;
-      *)     _xray_sha_env="ZP_XRAY_SHA256_AMD64" ;;
+      arm64) _xray_sha_env="ZP_XRAY_SHA256_ARM64" ; _xray_asset_pat="^Xray-linux-arm64(-v8a)?\.zip$" ;;
+      *)     _xray_sha_env="ZP_XRAY_SHA256_AMD64" ; _xray_asset_pat="^Xray-linux-64\.zip$" ;;
     esac
     _xray_expect="${!_xray_sha_env:-}"
+    _xray_src="$_xray_sha_env"
+    if [ -z "$_xray_expect" ]; then
+      _xray_expect="$(fetch_release_digest XTLS/Xray-core "$_xray_asset_pat")"
+      _xray_src="GitHub Release API digest"
+    fi
     _xray_sha="$(sha256_file /tmp/xray.zip 2>/dev/null || true)"
     if [ -n "$_xray_expect" ] && [ "$(printf '%s' "$_xray_expect" | tr 'A-F' 'a-f')" != "$_xray_sha" ]; then
-      warn "Xray 压缩包 SHA256 与 $_xray_sha_env 不一致, 保留现有版本"
+      warn "Xray 压缩包 SHA256 与 $_xray_src 不一致, 保留现有版本"
       add_step false "升级 Xray Core" "SHA256 校验失败, 已保留现有版本"
+    elif [ -z "$_xray_expect" ] && [ "${ZP_ALLOW_UNVERIFIED:-0}" != "1" ]; then
+      # fail-closed: 没有可信摘要就不装 —— "只 warn 然后解压到 /usr/local/bin" 等于
+      # 把镜像投毒直接变成 root 代码执行 (旧行为)。
+      warn "拿不到 Xray 官方 SHA256, 未安装 (实际 ${_xray_sha:-未知})"
+      add_step false "升级 Xray Core" "拿不到官方 SHA256, 已保留现有版本 (可设 $_xray_sha_env=<hex> 或 ZP_ALLOW_UNVERIFIED=1)"
     elif unzip -t /tmp/xray.zip >/dev/null 2>&1 \
          && unzip -oq /tmp/xray.zip -d /usr/local/bin && chmod +x /usr/local/bin/xray; then
-      add_step true "升级 Xray Core" "$(/usr/local/bin/xray version 2>/dev/null | head -1)"
+      _xray_note="SHA256 ✓ $_xray_src"
+      [ -n "$_xray_expect" ] || _xray_note="未校验 ZP_ALLOW_UNVERIFIED=1"
+      add_step true "升级 Xray Core" "$(/usr/local/bin/xray version 2>/dev/null | head -1) [$_xray_note]"
     else
       add_step false "升级 Xray Core" "压缩包解不开, 已保留现有版本"
     fi
-    [ -n "$_xray_expect" ] || warn "未固定 Xray SHA256 (设 $_xray_sha_env=<hex> 可钉死; 实际 ${_xray_sha:-未知})"
+    [ -n "$_xray_expect" ] || warn "未校验 Xray SHA256 (实际 ${_xray_sha:-未知}; 由 ZP_ALLOW_UNVERIFIED=1 显式放行)"
   else
     warn "Xray 下载失败 (镜像与直连都不通), 保留现有版本"
     add_step false "升级 Xray Core" "下载失败, 已保留现有版本"
@@ -876,30 +912,40 @@ if [ "$ZP_UPDATE_CORE" = "1" ]; then
       *)     _hy_sha_env="ZP_HYSTERIA_SHA256_AMD64" ;;
     esac
     _hy_expect="${!_hy_sha_env:-}"
+    _hy_src="$_hy_sha_env"
+    if [ -z "$_hy_expect" ]; then
+      _hy_expect="$(fetch_release_digest HyNetworks/hysteria "^hysteria-linux-${HY_ARCH}(-v[0-9]+(\.[0-9]+)*)?(\.tar\.gz)?$")"
+      _hy_src="GitHub Release API digest"
+    fi
     _hy_sha="$(sha256_file /tmp/hysteria-dl 2>/dev/null || true)"
     if [ -n "$_hy_expect" ] && [ "$(printf '%s' "$_hy_expect" | tr 'A-F' 'a-f')" != "$_hy_sha" ]; then
-      warn "Hysteria 产物 SHA256 与 $_hy_sha_env 不一致, 保留现有版本"
+      warn "Hysteria 产物 SHA256 与 $_hy_src 不一致, 保留现有版本"
       add_step false "升级 Hysteria 2" "SHA256 校验失败, 已保留现有版本"
+    elif [ -z "$_hy_expect" ] && [ "${ZP_ALLOW_UNVERIFIED:-0}" != "1" ]; then
+      warn "拿不到 Hysteria 官方 SHA256, 未安装 (实际 ${_hy_sha:-未知})"
+      add_step false "升级 Hysteria 2" "拿不到官方 SHA256, 已保留现有版本 (可设 $_hy_sha_env=<hex> 或 ZP_ALLOW_UNVERIFIED=1)"
     else
       cp -f /tmp/hysteria-dl /usr/local/bin/hysteria.tmp 2>/dev/null && chmod +x /usr/local/bin/hysteria.tmp 2>/dev/null || true
+      _hy_note="SHA256 ✓ $_hy_src"
+      [ -n "$_hy_expect" ] || _hy_note="未校验 ZP_ALLOW_UNVERIFIED=1"
       if [ -x /usr/local/bin/hysteria.tmp ] && /usr/local/bin/hysteria.tmp version >/dev/null 2>&1; then
         mv -f /usr/local/bin/hysteria.tmp /usr/local/bin/hysteria
         _hy_ver="$(/usr/local/bin/hysteria version 2>/dev/null | grep -iE 'version|v[0-9]' | head -1 | sed 's/^[ \t]*//')"
         [ -n "$_hy_ver" ] || _hy_ver="Hysteria 2"
-        add_step true "升级 Hysteria 2" "$_hy_ver"
+        add_step true "升级 Hysteria 2" "$_hy_ver [$_hy_note]"
       elif tar -tzf /tmp/hysteria-dl >/dev/null 2>&1 \
            && tar -xzf /tmp/hysteria-dl -C /tmp hysteria \
            && install -m 755 /tmp/hysteria /usr/local/bin/hysteria; then
         _hy_ver="$(/usr/local/bin/hysteria version 2>/dev/null | grep -iE 'version|v[0-9]' | head -1 | sed 's/^[ \t]*//')"
         [ -n "$_hy_ver" ] || _hy_ver="Hysteria 2"
-        add_step true "升级 Hysteria 2" "$_hy_ver"
+        add_step true "升级 Hysteria 2" "$_hy_ver [$_hy_note]"
       else
         warn "Hysteria 产物校验失败 (非有效可执行文件), 保留现有版本"
         add_step false "升级 Hysteria 2" "产物校验失败, 已保留现有版本"
       fi
       rm -f /usr/local/bin/hysteria.tmp 2>/dev/null || true
     fi
-    [ -n "$_hy_expect" ] || warn "未固定 Hysteria SHA256 (设 $_hy_sha_env=<hex> 可钉死; 实际 ${_hy_sha:-未知})"
+    [ -n "$_hy_expect" ] || warn "未校验 Hysteria SHA256 (实际 ${_hy_sha:-未知}; 由 ZP_ALLOW_UNVERIFIED=1 显式放行)"
   else
     warn "Hysteria 2 下载失败 (镜像、直连与官方源都不通), 保留现有版本"
     add_step false "升级 Hysteria 2" "下载失败, 已保留现有版本"

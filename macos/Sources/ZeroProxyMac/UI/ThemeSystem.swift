@@ -236,6 +236,7 @@ struct ZPStrings {
     func configHotSynced() -> String { en ? "Server config updated · hot-synced seamlessly" : "服务器配置已更新，已无感热同步" }
     func networkRecovered() -> String { en ? "Reconnected seamlessly after network shift" : "网络切换后已自动恢复连接" }
     func coreCrashed(_ code: Int32) -> String { en ? "Core exited unexpectedly (\(code)) · auto-recovering…" : "核心异常退出 (\(code))，正在自动恢复…" }
+    func engineStuck() -> String { en ? "Engine still running (authorization cancelled?) · retry disconnect" : "内核未能停止（可能取消了管理员授权），请重试断开" }
 
     // MARK: Client-side error copy (bilingual; server messages pass through as-is)
     var errPairUnrecognized: String {

@@ -225,13 +225,123 @@ func TestLanSource(t *testing.T) {
 	}
 }
 
-// 局域网来源 + 没带令牌 → authorized 放行。"一行命令即全流程"的落点。
-func TestAuthorizedLANSourceWithoutToken(t *testing.T) {
+// 局域网来源免令牌只对只读动作成立: 看状态无感放行, 且 Host 必须是本地 IP / 本地名。
+// (v5.3.8 把整套写动作也开放给了局域网来源 → 任意网页能跨站 POST 驱动 root 级 CLI。)
+func TestAuthorizedLANSourceReadOnlyWithoutToken(t *testing.T) {
 	cfg := serveConfig{token: "test-token"}
 	req := httptest.NewRequest(http.MethodGet, "/cgi-bin/zeroproxy?a=status", nil)
 	req.RemoteAddr = "192.168.8.100:54321"
-	if !authorized(nil, req, cfg) {
-		t.Fatal("LAN source was rejected without a token")
+	req.Host = "192.168.8.1:7878"
+	if !authorized(nil, req, cfg, true) {
+		t.Fatal("LAN source was rejected for a read-only action without a token")
+	}
+}
+
+// 写动作没有这种待遇: 局域网来源 + 无令牌 → 拒绝; 页面 GET 时种的 zp_ui cookie 才是凭据。
+func TestAuthorizedLANSourceNeedsCredentialForWrites(t *testing.T) {
+	cfg := serveConfig{token: "test-token"}
+	req := httptest.NewRequest(http.MethodPost, "/cgi-bin/zeroproxy?a=toggle", strings.NewReader(`{"on":true}`))
+	req.RemoteAddr = "192.168.8.100:54321"
+	req.Host = "192.168.8.1:7878"
+	if authorized(nil, req, cfg, false) {
+		t.Fatal("LAN write without any credential was accepted")
+	}
+	withCookie := httptest.NewRequest(http.MethodPost, "/cgi-bin/zeroproxy?a=toggle", strings.NewReader(`{"on":true}`))
+	withCookie.RemoteAddr = "192.168.8.100:54321"
+	withCookie.Host = "192.168.8.1:7878"
+	withCookie.AddCookie(&http.Cookie{Name: "zp_ui", Value: "test-token"})
+	if !authorized(nil, withCookie, cfg, false) {
+		t.Fatal("LAN write with the seeded cookie was rejected")
+	}
+}
+
+// DNS rebinding: 攻击者域名解析到路由器 IP 后 Host 仍是外站名, 不能享受局域网免令牌。
+func TestHostTrustedRejectsRebindingHost(t *testing.T) {
+	cases := map[string]bool{
+		"192.168.8.1:7878":  true,
+		"127.0.0.1:7878":    true,
+		"[::1]:7878":        true,
+		"openwrt.lan":       true,
+		"router":            true,
+		"evil.example":      false,
+		"evil.example:7878": false,
+		"":                  false,
+	}
+	for host, want := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/cgi-bin/zeroproxy?a=status", nil)
+		req.Host = host
+		if got := hostTrusted(req); got != want {
+			t.Errorf("hostTrusted(%q) = %v, want %v", host, got, want)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/cgi-bin/zeroproxy?a=status", nil)
+	req.RemoteAddr = "192.168.8.100:1"
+	req.Host = "evil.example:7878"
+	if authorized(nil, req, serveConfig{token: "test-token"}, true) {
+		t.Fatal("DNS-rebinding host was accepted without a token")
+	}
+}
+
+// 页面 GET 给局域网里的浏览器种一份 zp_ui cookie (无感写动作的凭据); Host 不可信时不种。
+func TestSeedUICookieOnlyForTrustedLANHost(t *testing.T) {
+	cfg := serveConfig{token: "test-token"}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.168.8.100:54321"
+	req.Host = "192.168.8.1:7878"
+	rec := httptest.NewRecorder()
+	route(rec, req, cfg)
+	seeded := false
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "zp_ui" && c.Value == "test-token" && c.HttpOnly && c.SameSite == http.SameSiteLaxMode {
+			seeded = true
+		}
+	}
+	if !seeded {
+		t.Fatalf("zp_ui cookie was not seeded for a LAN page view: %v", rec.Header())
+	}
+	rebind := httptest.NewRequest(http.MethodGet, "/", nil)
+	rebind.RemoteAddr = "192.168.8.100:54321"
+	rebind.Host = "evil.example:7878"
+	rec2 := httptest.NewRecorder()
+	route(rec2, rebind, cfg)
+	for _, c := range rec2.Result().Cookies() {
+		if c.Name == "zp_ui" {
+			t.Fatal("cookie was seeded for an untrusted Host")
+		}
+	}
+}
+
+// 写动作的跨站防护: 跨站 Origin / Sec-Fetch-Site=cross-site / 非 JSON 请求体一律拒。
+func TestWriteGuardRejectsCrossSiteAndNonJSON(t *testing.T) {
+	cfg := serveConfig{token: "test-token"}
+	call := func(origin, site, ct string) int {
+		req := httptest.NewRequest(http.MethodPost, "/cgi-bin/zeroproxy?a=toggle&k=test-token", strings.NewReader(`{"on":true}`))
+		req.RemoteAddr = "192.168.8.100:54321"
+		req.Host = "192.168.8.1:7878"
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if site != "" {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		rec := httptest.NewRecorder()
+		route(rec, req, cfg)
+		return rec.Code
+	}
+	if code := call("http://192.168.8.1:7878", "same-origin", "application/json"); code != http.StatusOK {
+		t.Fatalf("same-origin write status = %d, want 200", code)
+	}
+	if code := call("http://evil.example", "cross-site", "application/json"); code != http.StatusForbidden {
+		t.Fatalf("cross-site Origin write status = %d, want 403", code)
+	}
+	if code := call("", "cross-site", "application/json"); code != http.StatusForbidden {
+		t.Fatalf("cross-site fetch-metadata write status = %d, want 403", code)
+	}
+	if code := call("http://192.168.8.1:7878", "same-origin", "text/plain"); code != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain write status = %d, want 415", code)
 	}
 }
 
@@ -240,7 +350,7 @@ func TestAuthorizedRejectsWANSourceWithoutToken(t *testing.T) {
 	cfg := serveConfig{token: "test-token"}
 	req := httptest.NewRequest(http.MethodGet, "/cgi-bin/zeroproxy?a=status", nil)
 	req.RemoteAddr = "203.0.113.5:1234"
-	if authorized(nil, req, cfg) {
+	if authorized(nil, req, cfg, true) {
 		t.Fatal("WAN source was accepted without any credential")
 	}
 }

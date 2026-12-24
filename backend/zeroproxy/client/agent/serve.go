@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -119,6 +121,7 @@ func route(w http.ResponseWriter, r *http.Request, cfg serveConfig) {
 	case r.URL.Path == "/favicon.ico":
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/", r.URL.Path == "/index.html":
+		seedUICookie(w, r, cfg)
 		serveStatic(w, cfg, "index.html")
 	case r.URL.Path == "/app.js":
 		serveStatic(w, cfg, "app.js")
@@ -154,13 +157,14 @@ func handleCGI(w http.ResponseWriter, r *http.Request, cfg serveConfig) {
 	}
 	if action == "" {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			seedUICookie(w, r, cfg)
 			serveStatic(w, cfg, "index.html")
 			return
 		}
 		writeJSON(w, http.StatusMethodNotAllowed, simpleResp{Error: "缺少 a= 参数"})
 		return
 	}
-	if !authorized(w, r, cfg) {
+	if !authorized(w, r, cfg, readOnlyAction(action)) {
 		writeJSON(w, http.StatusForbidden, simpleResp{
 			Error: "未授权 — 在路由器上执行 zeroproxy ui 拿到带令牌的地址",
 		})
@@ -169,13 +173,69 @@ func handleCGI(w http.ResponseWriter, r *http.Request, cfg serveConfig) {
 	handleAction(w, r, cfg, action)
 }
 
-// authorized 认五样东西: 局域网来源 (无感放行)、地址里的 ?k= (顺手种成一年期的 cookie)、已种下的 cookie、
-// 或 Authorization: Bearer。三者与原来的 cgi 是同一套语义 —— 用户看到的地址形状不变。
-func authorized(w http.ResponseWriter, r *http.Request, cfg serveConfig) bool {
-	// 局域网来源: 直接放行 —— "无感"的落点。zpcore 默认只绑局域网地址, 能从
-	// 局域网走到这里的都是自己家的设备, 不该再看到"未授权"页。放在最前 (最廉价
-	// 的判断); 测试里的空 RemoteAddr 会 fail closed, 落回下面的令牌判断。
-	if lanSource(r) {
+// readOnlyAction 是"看一眼"的动作: 局域网来源免令牌只对这几个放行。
+// 其余 (toggle / add / drop / perform / update / offload-fix …) 都会以 root 跑 CLI,
+// 必须带令牌 / cookie / Bearer / LuCI root 会话。
+func readOnlyAction(action string) bool {
+	switch action {
+	case "status", "log", "update-log", "proxies", "clients", "doctor", "mode":
+		return true
+	default:
+		return false
+	}
+}
+
+// hostTrusted 防 DNS rebinding: 局域网免令牌之前, Host 必须是 IP 字面量或本地名。
+// 攻击者把 evil.com 解析到路由器 IP 后, Host 仍是 evil.com —— 不能享受免令牌。
+func hostTrusted(r *http.Request) bool {
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if host == "" {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if !strings.Contains(host, ".") {
+		return true // 单标签名: openwrt / router
+	}
+	for _, suffix := range []string{".lan", ".local", ".home.arpa", ".internal", ".localdomain"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// seedUICookie 给局域网里打开页面的浏览器种一份 zp_ui cookie —— 这是"无感"写动作的凭据:
+// 页面 GET 走局域网免令牌, cookie 之后随同源 fetch 一起带上; 跨站请求带不上
+// (SameSite=Lax), 再有 Origin/Sec-Fetch-Site 校验兜底。
+func seedUICookie(w http.ResponseWriter, r *http.Request, cfg serveConfig) {
+	if cfg.token == "" || !lanSource(r) || !hostTrusted(r) {
+		return
+	}
+	if c, err := r.Cookie("zp_ui"); err == nil && c.Value == cfg.token {
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: "zp_ui", Value: cfg.token, Path: "/",
+		MaxAge: 31536000, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// authorized 认五样东西: 只读动作的局域网来源 (无感放行, 且 Host 必须是本地 IP/名字)、
+// 地址里的 ?k= (顺手种成一年期的 cookie)、已种下的 cookie、Authorization: Bearer、
+// 或一个有效的 LuCI root 会话。cgi 是同一套语义 —— 用户看到的地址形状不变。
+//
+// 写动作 (readOnly=false) 不享受局域网免令牌: v5.3.8 把整套 root 级 CLI 动作
+// (add/drop/toggle/perf-on/update) 开放给任意局域网来源, 而两个入口都不校验
+// Origin/Host/Content-Type —— 任意网页能跨站 POST 驱动它们 (也可 DNS rebinding)。
+// 浏览器在局域网里的凭据来自页面 GET 时种下的 zp_ui cookie (seedUICookie)。
+func authorized(w http.ResponseWriter, r *http.Request, cfg serveConfig, readOnly bool) bool {
+	if readOnly && lanSource(r) && hostTrusted(r) {
 		return true
 	}
 	if given := r.URL.Query().Get("k"); given != "" {
@@ -325,10 +385,15 @@ func serveStatic(w http.ResponseWriter, cfg serveConfig, name string) {
 }
 
 func handleAction(w http.ResponseWriter, r *http.Request, cfg serveConfig, action string) {
-	readOnly := action == "status" || action == "log" || action == "update-log" || action == "proxies" || action == "clients" || action == "doctor" || action == "mode"
-	if !readOnly && r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, simpleResp{Error: "这个操作必须使用 POST"})
-		return
+	readOnly := readOnlyAction(action)
+	if !readOnly {
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, simpleResp{Error: "这个操作必须使用 POST"})
+			return
+		}
+		if !writeGuard(w, r) {
+			return
+		}
 	}
 	switch action {
 	case "status":
@@ -551,6 +616,34 @@ func currentPerf(dir, initd string) perfResp {
 		Busy:     busy,
 		Progress: tail,
 	}
+}
+
+// writeGuard 是所有写动作的跨站防护 (纵深防御, 令牌/cookie 已是第一道):
+//   - 带了 Origin 就必须与 Host 同源 (跨站 fetch/form 一定带 Origin 或 Sec-Fetch-Site);
+//   - Sec-Fetch-Site 存在且为 cross-site 直接拒;
+//   - 请求体必须是 JSON (text/plain 的 sendBeacon / 表单编造不出 JSON 请求头)。
+func writeGuard(w http.ResponseWriter, r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "same-site" && site != "none" {
+		writeJSON(w, http.StatusForbidden, simpleResp{Error: "跨站请求被拒绝"})
+		return false
+	}
+	if origin := r.Header.Get("Origin"); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+			writeJSON(w, http.StatusForbidden, simpleResp{Error: "来源与站点不一致, 已拒绝"})
+			return false
+		}
+	}
+	if ct := r.Header.Get("Content-Type"); ct != "" {
+		if mt, _, err := mime.ParseMediaType(ct); err != nil || mt != "application/json" {
+			writeJSON(w, http.StatusUnsupportedMediaType, simpleResp{Error: "请求体必须是 JSON (Content-Type: application/json)"})
+			return false
+		}
+	} else if r.ContentLength != 0 {
+		writeJSON(w, http.StatusUnsupportedMediaType, simpleResp{Error: "请求体必须是 JSON (Content-Type: application/json)"})
+		return false
+	}
+	return true
 }
 
 func readBody(r *http.Request) (map[string]any, error) {
