@@ -1,9 +1,13 @@
 # ZeroProxy 竞品与技术调研
 
 > 调研时间: **2026-09-28** · 方法: GitHub API 实测取数 + 上游源码逐条核对 + 真实二进制端到端验证
+> 更新: **2026-12-24**（§1b：Mistgate / Nova-Server / ForgePanel 三个逼近「0 配置」定位的新对手，逐项核实并修订结论先行）
 > 取数口径: 星标/活跃度来自 GitHub REST API `/repos/{owner}/{repo}` 实时返回, 非二手文章转述。
 > 结论先行: 现有生态里**没有第二个产品**把「0 配置 + 1 行部署」当成核心目标。竞品全是多用户
 > 商业面板 (要数据库、要建用户、要域名证书、要向导), 本项目占据的是一个真实存在的空位。
+>
+> **2026-12-24 修订**: 上句为 2026-09-28 陈述, 已据实修订——三个新对手 (Mistgate / Nova-Server /
+> ForgePanel) 正在逼近同一位置, 详见 §1b; 修订后仍成立的差异见 §1b.3。
 
 ---
 
@@ -28,6 +32,46 @@
 
 > 注: `MetaCubeX/mihomo` 的 GitHub 描述字段被污染 (显示成一句星铁 Pydantic 模型文案), 语言字段也
 > 误报为 Python。真实身份是 Go 写的 Clash.Meta 内核。这是 GitHub 侧元数据问题, 星标数真实。
+
+---
+
+## 1b. 更新 (2026-12-24): 三个逼近「0 配置」的新对手
+
+> 触发: 派活指出 Mistgate / ForgePanel / Nova 在逼近本项目定位。以下为逐项核实结果——
+> GitHub REST API 实测 + 各家 README 逐条核对, **取数与核对日期均为 2026-12-24**。
+> 上文「结论先行」是 2026-09-28 的陈述, 本节据实修订; 原文不改, 保留审计轨迹。
+
+### 1b.1 核实结果
+
+| 项目 | 创建 | ★/fork | 语言/许可 | 关键事实 (README 或 API, 2026-12-24) |
+|---|---|---|---|---|
+| [Mistgate/mistgate](https://github.com/Mistgate/mistgate) | 2026-10-01 | 358/30 | Go / AGPL-3.0 | Beta。自托管 VPN 面板, 定位「家庭、朋友或小团队」; Hysteria2 + VLESS REALITY + AmneziaWG + TrustTunnel (+实验性 MTProto)。**一行安装** `curl … install.sh \| sudo bash -- --public-url <域名>`, 安装器**校验发行版签名** (ssh-keygen -Y verify 或 OpenSSL 3.2+), systemd 拉起, 打印 30 分钟一次性设置链接, 不动防火墙; 之后**在浏览器里经 SSH 加节点** (比对主机密钥、放行 UFW/firewalld、装签名 agent, 或贴一次性命令), 再建用户发链接 (每人一条、五语言用户页、流量/期限/设备数限制、分组)。健康检查: 每 5 分钟对每节点每档案开真隧道, 连败两次告警 (Telegram), 每节点另有 26 项自检。多协议共享 TCP 443 (按 SNI 转发不解密)。**升级走 canary, 节点失败自动回退旧版并暂停滚动**。README 带内存对比表: 面板空闲 39–44 MiB vs 3x-ui 73–76 MiB (1 vCPU/1GB 实测, 方法见 docs/en/reference/benchmarks.md), 并诚实列出「Others are ahead」。两个 Go 二进制 + SQLite, 无 Docker; 提供 MCP 供 AI agent 操作。配套桌面客户端 **mistgate-client 仅 Windows** (5★)。 |
+| [IRNova/Nova-Server](https://github.com/IRNova/Nova-Server) | 2026-07-20 | 367/91 | Shell / NOASSERTION | 自托管反审查代理平台: Xray-core + sing-box + AmneziaWG 统一在一个端口的 Linux VPS 上; 三语面板 (EN/FA/RU); **五问向导**——首访面板问五件事 (节点给谁用/大家从哪里连/怎么到达/有没有第二台服务器/谁在用), 每问可跳过且跳过时展示将采用的默认值, 未经审阅确认不写入任何配置; 全新安装即预置 starter 用户 (全协议), Quick connect 二维码让第一台设备一扫上线; Simple mode 完全隐藏内核内部, 一个开关恢复路由规则构建器等高级页; 伊朗桥接隧道。(第三方评述: hysenlabs.com/projects/irnova-nova-server, 发布 2026-09-18、更新 2026-10-06, 与项目 README 互证)。**注意: 创建于 2026-07-20, 早于本文件 2026-09-28 取数, 但原表未收录——属原调研遗漏。** 同机构 IRNova/Nova-Proxy 为 Cloudflare Worker 版 (免费层, VLESS/Trojan/SS/gRPC/XHTTP, 含 proxy chaining 与 WARP)。 |
+| [paranoideveloper/forgepanel](https://github.com/paranoideveloper/forgepanel) | 2026-08-04 | 7/3 | Go / MIT | 单二进制多协议代理面板, 「一台机器、一个集群或托管平台」。README 自述 **「Zero-config creation」**: 选协议与端口, 面板自动补齐 keys/UUID/密码/REALITY 密钥对/可用伪装站点, 每个入站开箱即用独立凭据。**「自查作业的-setup 向导」**: 给域名 + Cloudflare token 即建整台多协议服务器, 写入前逐项验证前提 (token、zone、SSL mode、Cloudflare 实际代理的端口), 再向 Cloudflare 实测每个 CDN 前置入站可达性并把错误码翻译成修法; REALITY 伪装站点是**实测**而非查表。发布附 install.sh + .sha256, `forgectl update/repair/uninstall`, 一次性 setup token, 安装清单记录属主。同名另有 tryforge/ForgePanel (11★, 2026-01 后停更) 与 alexvoste/ForgePanel (5★); 活跃度最高者为 paranoideveloper (push 2026-12-07, v1.24.0), 另有第三方宿主变体 forgepanel-3rdp (Fly.io/Railway/Render, 4★)。 |
+
+### 1b.2 结论先行的修订
+
+原结论「现有生态里**没有第二个产品**把『0 配置 + 1 行部署』当成核心目标」:
+
+1. **在 2026-09-28 已不完整**——Nova-Server 当时已创建两个月 (2026-07-20), 原调研漏检。
+2. **在 2026-12-24 不再成立**——配置层面的「0 配置」已不稀缺: ForgePanel 自动补全全部密钥与伪装站点, Nova-Server 五问之后全自动写入, Mistgate 浏览器 SSH 完成节点接入。
+3. **修订后的准确陈述**: 稀缺的是**端到端「裸 VPS → 一条命令 → 可用订阅」且以单用户为核心对象**。三个新对手都至少还要一步人工前提——Mistgate 装完面板仍要在浏览器加节点建人 (且 `--public-url`  presupposes 域名), Nova-Server 要过五问向导, ForgePanel 要域名 + Cloudflare token。**ZeroProxy 仍是唯一一条命令 + 三个输入直出订阅、且无域名也能首通 (IP 直连 + 自签, v5.1.0, 见 CHANGELOG) 的产品。** 但护城河已明显变窄: Mistgate 创建不足三个月即 358★/30 fork, 且其价值取向 (签名发行版、canary + 自动回退、诚实对比表、真隧道体检) 与本项目「可证明」哲学高度同构——它是最认真的追赶者, 不是贴牌模仿者。
+
+### 1b.3 ZeroProxy 剩下的真实差异 (每条可在仓库内或竞品 README 核实)
+
+1. **端到端一行部署 + 无域名首通**: 竞品均预设域名或浏览器后置步骤 (1b.1); 本项目 v5.1.0 起 IP 直连可首通。
+2. **路由器端全套**: OpenWrt LuCI + zpcore (Go 控制面) + runtime (`live.sh` 现场判据唯一来源 / doctor / 能力阶梯诚实降级 / TUN 接管 / eBPF dae 性能模式)。三个新对手均无路由器客户端故事 (Mistgate 配套客户端仅 Windows; Nova/ForgePanel 的 README 未提路由器端, 2026-12-24 核对)。
+3. **「可证明」工程化**: 214 项安装演练、规则存在 ≠ 有流量的 counter 判据、revert 与快照逐条比对。Mistgate 的 canary + 自动回退是最接近的跟进者, 但公开的演练与 doctor 体系仍不及本项目完整。
+4. **macOS 原生菜单栏客户端** (v1.3.x): Mistgate 配套客户端仅 Windows, Nova/ForgePanel 无原生桌面客户端 (各自 README, 2026-12-24)。
+5. **零构建前端 + 单文件状态**: 面板无 Node、无数据库、断网可开。Mistgate 用 SQLite, Nova-Server 自带存储。注意这是**单机单用户定位下的取舍**, 不是绝对优势。
+6. **链式代理带真实出口探测**: Nova-Proxy (Worker 版) 也有 proxy chaining, 此项部分重叠; 本项目的差异在链式带真实出口探测与多落地高可用 (v2.24.0 observatory + balancer, 见 CHANGELOG)。
+
+### 1b.4 本次更新暴露的差距 (建议并入 §5 诚实清单)
+
+1. **发行版无签名**: Mistgate 安装器以 ssh-keygen -Y verify / OpenSSL 3.2 校验发行版签名; 本项目 SHA256SUMS 无签名 (2026-12-24《产品总结与改进》A4 已录, 修法: minisign 签名 + 公钥内置安装/升级脚本)。
+2. **无公开资源实测**: Mistgate 有带方法说明的内存对比表; 本项目未实测面板常驻内存, 无从参与对比。
+3. **traction 差距**: Mistgate 358★ (不足三个月)、Nova-Server 367★/91 fork (五个月), 本项目 0★/0 fork 且无对外推广 (总结 A5/C3)。
+4. **AI agent 接口**: Mistgate 提供 MCP 与 agent 安装提示; 本项目有 AGENTS.md 与审计文化, 但无对外机器接口。
 
 ---
 
