@@ -254,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["ZP_XRAY_BIN"] = xray_bin
     if hy_bin:
         os.environ["ZP_HYSTERIA_BIN"] = hy_bin
+        os.environ["ZP_HYSTERIA2_BIN"] = hy_bin  # bin_path 实际读取的名字
 
     from fastapi.testclient import TestClient
 

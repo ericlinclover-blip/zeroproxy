@@ -1993,6 +1993,57 @@ def test_deep_probe_reports_failure_when_node_is_dead(client: Any, configured: A
     assert "Reality 密钥/SNI/伪装目标" in result["detail"]  # noqa: S101
 
 
+def test_hysteria_ping_result_parses_connected_duration(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """`hysteria ping` 的 connected 行第二个 time 键是时长; fatal 行给出失败原因。."""
+    import subprocess  # noqa: PLC0415
+
+    from zeroproxy import services  # noqa: PLC0415
+
+    ok_out = (
+        '{"level":"info","time":1.0,"msg":"ping mode"}\n'
+        '{"level":"info","time":1.0,"msg":"connected","time":2.0,"time":"45.5ms"}\n'
+    )
+    proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr=ok_out)
+    result = services._hysteria_ping_result(proc, "www.example.com:443")  # noqa: SLF001
+    assert result["ok"] is True  # noqa: S101
+    assert result["ms"] == pytest.approx(45.5)  # noqa: S101
+    assert "www.example.com:443" in result["detail"]  # noqa: S101
+
+    bad_out = ('{"level":"fatal","msg":"failed to initialize client",'
+               '"error":"authentication error"}\n')
+    proc_bad = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr=bad_out)
+    result_bad = services._hysteria_ping_result(proc_bad, "www.example.com:443")  # noqa: SLF001
+    assert result_bad["ok"] is False  # noqa: S101
+    assert "authentication error" in result_bad["detail"]  # noqa: S101
+
+
+def test_hysteria_duration_parsing_covers_go_units(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """Go duration 解析: 亚毫秒 / 复合单位 / 非法输入。."""
+    from zeroproxy import services  # noqa: PLC0415
+
+    assert services._hy_duration_ms("354.292\u00b5s") == pytest.approx(0.354292)  # noqa: S101, SLF001
+    assert services._hy_duration_ms("1m3.5s") == pytest.approx(63_500.0)  # noqa: S101, SLF001
+    assert services._hy_duration_ms("0s") == pytest.approx(0.0)  # noqa: S101, SLF001
+    assert services._hy_duration_ms("not a duration") is None  # noqa: S101, SLF001
+
+
+def test_deep_probe_hysteria2_uses_hysteria_ping(home: Any, monkeypatch: Any, tmp_path: Any) -> Any:  # noqa: ANN401, ARG001
+    """Hysteria 2 深度体检走 `hysteria ping`: 桩二进制输出真实日志格式即可判通。."""
+    from zeroproxy import services  # noqa: PLC0415
+
+    stub = tmp_path / "fake-hysteria"
+    stub.write_text(
+        "#!/bin/sh\n"
+        "echo '{\"level\":\"info\",\"msg\":\"connected\",\"time\":1.0,\"time\":\"12.5ms\"}'\n",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setenv("ZP_HYSTERIA2_BIN", str(stub))
+    result = services.deep_probe_node(config.load_state(), "hysteria2")
+    assert result["ok"] is True  # noqa: S101
+    assert result["kind"] == "deep"  # noqa: S101
+    assert result["ms"] == pytest.approx(12.5)  # noqa: S101
+
+
 def test_probe_deep_flag_falls_back_to_shallow_in_dev(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
     """本地开发 (无 systemd / 非 Linux) 下 deep=1 也必须能返回, 而不是 500。."""
     body = client.get("/api/probe?deep=1&force=1").json()

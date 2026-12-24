@@ -26,6 +26,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -71,7 +72,7 @@ def traffic_tags(state: dict) -> tuple[str, ...]:
 def bin_path(name: str) -> str | None:
     """二进制路径。.
 
-    默认取 PATH 中的命令; 可用 ZP_XRAY_BIN / ZP_HYSTERIA_BIN / ZP_NGINX_BIN
+    默认取 PATH 中的命令; 可用 ZP_XRAY_BIN / ZP_HYSTERIA2_BIN / ZP_NGINX_BIN
     指定绝对路径 (自定义安装位置, 或在 macOS 上做真实二进制验证)。.
     .
     """
@@ -1450,12 +1451,145 @@ def client_config(state: dict, node_id: str, socks_port: int) -> dict | None:
     }
 
 
+#: `hysteria ping` 的 connected 行输出 Go duration 人类可读字符串
+#: ("354.292µs" / "95.759791ms" / 复合形如 "1m3.5s"), 解析成毫秒。
+_HY_DURATION_RE = re.compile(
+    r"^(?:(?P<h>\d+(?:\.\d+)?)h)?"
+    r"(?:(?P<m>\d+(?:\.\d+)?)m)?"
+    r"(?:(?P<s>\d+(?:\.\d+)?)s)?"
+    r"(?:(?P<ms>\d+(?:\.\d+)?)ms)?"
+    r"(?:(?P<us>\d+(?:\.\d+)?)\u00b5s)?"
+    r"(?:(?P<ns>\d+(?:\.\d+)?)ns)?$",
+)
+
+
+def _hy_duration_ms(text: str) -> float | None:
+    """把 Go duration 字符串解析成毫秒; 无法解析返回 None。."""
+    match = _HY_DURATION_RE.fullmatch(text.strip())
+    if match is None or not any(match.groupdict().values()):
+        return None
+    total = 0.0
+    for unit, factor in (("h", 3_600_000.0), ("m", 60_000.0), ("s", 1_000.0),
+                         ("ms", 1.0), ("us", 0.001), ("ns", 0.000_001)):
+        value = match.group(unit)
+        if value:
+            total += float(value) * factor
+    return total
+
+
+def _hysteria_ping_probe(state: dict, timeout: float = 9.0) -> dict | None:
+    """Hysteria 2 深度体检: `hysteria ping` 完整走一次节点并做代理内 TCP 往返。.
+
+    判据与 Xray 深度体检 (_socks5_tls_probe) 对齐: 通了说明"面板 → QUIC
+    握手 → 服务器出站 → 伪装目标"整条链路在工作 —— 口令 / SNI / obfs /
+    传输层任何一处不匹配都过不去。返回 None 表示 hysteria 二进制不可用,
+    由调用方退回浅探测 (与 probe_all 的既有兜底口径一致)。
+    .
+    """
+    import tempfile  # noqa: PLC0415
+
+    from . import hysteria_config  # noqa: PLC0415
+
+    binary = bin_path("hysteria2")
+    if not binary:
+        return None
+
+    dest = str((state.get("reality") or {}).get("dest") or "")
+    port = int((state.get("ports") or {}).get("hysteria") or 0)
+    if not dest or not port:
+        return {"node": "hysteria2", "ok": None, "kind": "deep", "ms": None,
+                "detail": "Hysteria 2 深度体检条件不足 (伪装目标或端口未配置)"}
+
+    # 面板与 hysteria 同机, 直连回环避开公网 DNS / 发夹 NAT;
+    # sni + insecure 与订阅分发口径一致 (自签证书, 见 share_links 的 sni/insecure 参数)。
+    conf: dict[str, Any] = {
+        "server": f"127.0.0.1:{port}",
+        "auth": str(state.get("hysteria_password") or ""),
+        "tls": {"sni": str(state.get("domain") or "127.0.0.1"), "insecure": True},
+    }
+    obfs = hysteria_config.obfs_config(state)
+    if obfs:
+        conf["obfs"] = obfs
+
+    workdir = tempfile.mkdtemp(prefix="zp-hyprobe-")
+    cfg_path = os.path.join(workdir, "client.yaml")  # noqa: PTH118
+    try:
+        with open(cfg_path, "w", encoding="utf-8") as fh:  # noqa: PTH123
+            yaml.safe_dump(conf, fh, allow_unicode=True)
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [binary, "ping", dest, "-c", cfg_path,
+                 "--log-format", "json", "--disable-update-check"],
+                capture_output=True, text=True, timeout=timeout + 3, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {"node": "hysteria2", "ok": False, "kind": "deep", "ms": None,
+                    "detail": f"深度体检超时 ({timeout + 3:.0f}s, QUIC 握手未完成)"}
+        return _hysteria_ping_result(proc, dest)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _hysteria_ping_json_entries(proc: subprocess.CompletedProcess) -> list[dict]:
+    """提取 `hysteria ping` 输出里的 JSON 日志条目 (日志走 stderr)。."""
+    entries: list[dict] = []
+    for raw in f"{proc.stderr or ''}\n{proc.stdout or ''}".splitlines():
+        line = raw.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def _hysteria_ping_latency(proc: subprocess.CompletedProcess) -> float | None:
+    """从 connected 行取整条链路耗时 (毫秒); 没有则 None。."""
+    for entry in _hysteria_ping_json_entries(proc):
+        value = entry.get("time")
+        if entry.get("msg") == "connected" and isinstance(value, str):
+            # connected 行有两个 "time" 键 (时间戳 + 时长), json.loads 取后者。
+            parsed = _hy_duration_ms(value)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _hysteria_ping_error(proc: subprocess.CompletedProcess) -> str:
+    """取 fatal 行的错误文本。."""
+    for entry in _hysteria_ping_json_entries(proc):
+        if entry.get("level") == "fatal":
+            error = str(entry.get("error") or "")
+            if error:
+                return error
+    return ""
+
+
+def _hysteria_ping_result(proc: subprocess.CompletedProcess, dest: str) -> dict:
+    """把解析结果合成深度体检的统一结果格式。."""
+    duration_ms = _hysteria_ping_latency(proc)
+    if duration_ms is not None and proc.returncode == 0:
+        return {"node": "hysteria2", "ok": True, "kind": "deep", "ms": round(duration_ms, 1),
+                "detail": f"深度握手 + 真实出口往返 ({dest}) 通过"}
+    error = _hysteria_ping_error(proc)
+    if duration_ms is None:
+        return {"node": "hysteria2", "ok": False, "kind": "deep", "ms": None,
+                "detail": f"深度握手失败: {error or '未知错误'} (口令/SNI/obfs 或传输层不匹配?)"}
+    return {"node": "hysteria2", "ok": False, "kind": "deep", "ms": None,
+            "detail": f"深度握手未完成 (exit {proc.returncode}): {error or '未知错误'}"}
+
+
 def deep_probe_node(state: dict, node_id: str, timeout: float = 9.0) -> dict:  # noqa: C901, PLR0911, PLR0912
     """节点深度体检: 起一个临时客户端, 真的从节点穿到外网。.
 
     为什么需要它: 只做 TLS 握手的浅探测无法发现 Reality 认证失败 —— 认证失败时
     服务端会**回落到真实伪装站点**, 裸 TLS 握手照样成功 (这正是"面板全绿但节点
-    不通"的来源)。这里用真实 Xray 客户端 + 真实数据面, 任何一处不匹配都过不去。.
+    不通"的来源)。这里用真实 Xray 客户端 + 真实数据面, 任何一处不匹配都过不去。
+    Hysteria 2 走 `hysteria ping` (完整 QUIC 握手 + 代理内 TCP 往返), 无二进制时
+    退回浅探测。
     .
     """
     import tempfile  # noqa: PLC0415
@@ -1468,6 +1602,13 @@ def deep_probe_node(state: dict, node_id: str, timeout: float = 9.0) -> dict:  #
             return {"node": node_id, "ok": None, "kind": "off", "ms": None, "detail": "链式节点已停用"}
     elif not state.get("nodes", {}).get(node_id, True):
         return {"node": node_id, "ok": None, "kind": "deep", "ms": None, "detail": "节点已关闭"}
+
+    if node_id == "hysteria2":
+        result = _hysteria_ping_probe(state, timeout)
+        if result is not None:
+            return result
+        # 无 hysteria 二进制: 退回浅探测 (UDP 监听检查), 与 probe_all 的兜底口径一致。
+        return probe_node(state, node_id, timeout)
 
     if node_id == "trojan" and not os.path.exists(state["cert"].get("cert_file") or ""):  # noqa: PTH110
         return {"node": node_id, "ok": False, "kind": "deep", "ms": None,
@@ -1596,8 +1737,9 @@ def deep_probe_all(state: dict, timeout: float = 9.0) -> list[dict]:  # noqa: PE
 def probe_all(state: dict, timeout: float = 4.0, deep: bool = False) -> dict:  # noqa: FBT001, FBT002
     """全部节点 + 服务器出网 RTT。每个节点独立线程, 最慢一项决定总耗时。.
 
-    deep=True 时对 4 个 TCP 节点改用"真实客户端穿一次"的深度体检 (见
-    deep_probe_node); 本地开发 / 无 xray 二进制时自动退回浅探测。.
+    deep=True 时对 4 个 TCP 节点改用"真实客户端穿一次"的深度体检, Hysteria 2
+    改用 `hysteria ping` (见 deep_probe_node); 本地开发 / 无对应二进制时自动
+    退回浅探测。.
     .
     """
     from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
@@ -1610,7 +1752,7 @@ def probe_all(state: dict, timeout: float = 4.0, deep: bool = False) -> dict:  #
     dest_host, dest_port = state["reality"]["dest"].rsplit(":", 1)
     if deep and is_prod() and bin_path("xray") is not None:
         results = deep_probe_all(state, max(timeout, 9.0))
-        results.append(probe_node(state, "hysteria2", timeout))
+        results.append(deep_probe_node(state, "hysteria2", max(timeout, 9.0)))
         dest_ok, dest_ms, dest_detail = tcp_connect_ms(dest_host, int(dest_port or 443), max(timeout, 5.0))
     else:
         with ThreadPoolExecutor(max_workers=min(6, len(nodes) + 1)) as pool:

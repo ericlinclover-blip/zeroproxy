@@ -349,7 +349,8 @@ _PROBE_LOCK = threading.Lock()
 def probe(request: Request, force: int = 0, deep: int = 0, node: str = "") -> Any:  # noqa: ANN401, C901
     """节点体检: 对每个本地入站做一次真实握手, 并测量服务器到伪装目标的 RTT。.
 
-    `?deep=1` 换成深度体检: 起一个临时 Xray 客户端, 真的从每个节点穿一次外网。
+    `?deep=1` 换成深度体检: 起一个临时客户端, 真的从每个节点穿一次外网
+    (Xray 节点走临时 Xray 客户端, Hysteria 2 走 `hysteria ping`)。
     浅探测只能证明端口在监听 —— Reality 认证失败时服务端会回落到真实伪装站点,
     裸 TLS 握手照样成功 (这就是"面板全绿但节点不通"的来源), 因此排查问题应当
     用 deep=1。.
@@ -384,9 +385,10 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = "") -> An
 
     if node:
         # A scoped check never starts clients for unrelated routes or probes the
-        # camouflage target separately. Unsupported deep checks remain unknown.
+        # camouflage target separately. Hysteria 2 deep checks run `hysteria ping`
+        # inside deep_probe_node; genuinely unsupported nodes stay unknown.
         try:
-            result = (services.deep_probe_node(state, node) if want_deep and node != "hysteria2"
+            result = (services.deep_probe_node(state, node) if want_deep
                       else services.probe_node(state, node))
         except Exception as exc:  # A failed diagnostic must not become an opaque 500.  # noqa: BLE001
             result = {"node": node, "ok": False, "kind": "deep" if want_deep else "?",
