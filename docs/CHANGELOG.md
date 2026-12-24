@@ -5822,3 +5822,20 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **演练在 Linux 上挖出的真 bug**: `router_install_check.py` 在 Linux 容器里跑到 [13] 就崩 `UnicodeDecodeError` —— 根因是 `router-install.sh` 的 `err_line` / `_body` 用 `cut -c` 截断: GNU cut 按**字节**切, 中文报错被切成半个 UTF-8 序列写进 `caps` / 上报 JSON, 读的一方直接解码失败 (OpenWrt 的 busybox cut 同样按字节)。路由器上没有 python3 可按字符切 (`test_install_script_sticks_to_busybox_tools` 盯着), 所以这两处改为**不截断** (本来就该是完整短句, 排障还更好); `upgrade.sh` 的三处 (FAIL 原因、z 快捷命令最后一行) 走 `zp_clip` (有 python3 按字符切, 没有退回 cut)。演练脚本的 subprocess 读取加 `errors="replace"` (被截断的日志不该让整场演练崩)。
 - **验证**: 全量 pytest **904 通过 / 17 跳过**; `go test ./...` 绿; ruff / mypy 0 错; `shellcheck -S warning` 0 告警; `upgrade_sim.sh` 全通过; 路由器安装演练 macOS **214/214** (Linux 容器复验越过原崩溃点至第 288 项后被容器时限终止, CI 里 drill 先以 continue-on-error 观察); `swift build` 零错误; `release.py --dry-run` 体检通过。
 - 版本: 面板 5.3.14 → 5.3.15; 客户端 SCRIPT_VERSION 1.4.68 → 1.4.69 (运行时脚本死变量清理)。
+
+---
+
+### 8.209 v5.3.16: 加固小批 —— PBKDF2 提到 60 万轮 / 引导期日志脱敏 / CI 演练修 ZP_FORCE_DEV / Mac 客户端五处可靠性修复 (2026-12-24)
+
+- **口令哈希**: `PBKDF2_ITERATIONS` 120,000 → **600,000** (与同仓备份 KDF 同级; 存量 4 段哈希按登录自动 rehash)。3 段老格式没写迭代次数的钉死历史值 `LEGACY_PBKDF2_ITERATIONS=120_000` —— 否则调参后老哈希验证全挂 (改完就被 `test_password_hash_format_is_versioned` 抓到)。最小长度未动。
+- **引导期日志脱敏**: install.sh 的引导 nginx 两个 server 块 (80 明文 / `$PANEL_PORT` 自签 TLS) 加 **`access_log off`** —— 初始化链接 `?token=<引导令牌>` 以前会落进默认 combined 访问日志 (生产模板有 `zeroproxy_safe` 格式, 引导这份没有)。
+- **CI 演练**: `router_install_check.py` 面板环境加 `ZP_FORCE_DEV=1` —— GitHub ubuntu runner 有 systemd 时 `is_prod()` 为真, 面板 setup 去写 `/etc/nginx` 调 `systemctl` (非 root 必失败) → `/api/setup` 500, 演练首屏即挂 (v5.3.15 的 drill job 就红在这里; 本机无 systemd 所以看不见)。
+- **Mac 客户端 1.3.6** (五处可靠性修复, 审计 P1/P2):
+  - 热重载失败回滚: 新配置 `engine.start` 失败时先用上一份配置把内核拉回并重新探活; 拉不回则拆系统代理 + `phase = .error` —— 以前只剩 `.connected` 的假象 (内核已停 / 系统代理指向死端口 / 心跳继续报 healthy)。配置缓存改为**启动成功后**才覆盖。
+  - `cached-singbox.json` (含节点地址/密码/UUID) 写入统一 0600 (以前继承 umask 通常 0644)。
+  - Keychain 凭据保存改为 `SecItemUpdate` 优先、无条目才 `SecItemAdd` (以前先 Delete 再 Add, Add 失败旧凭据即丢), 可访问性收为 `AfterFirstUnlockThisDeviceOnly`。
+  - `unpair()` / `setTakeoverMode()` 在 busy 期直接拒绝 (以前可与进行中的 connect 并发, 留下内核/系统代理残留)。
+  - 流量 WebSocket 断线按 1s / 2s / 5s 退避重连 (以前 failure 直接 break, 速率永远显示 0 直到下次 start)。
+- **构建脚本**: `build-macos-app.sh` 不再把版本缺省写死 `1.0.0` (未设 `ZP_MAC_VERSION` 时从 Swift 源的 `appVersion` 读, 读不到即报错); `CFBundleVersion` 改用版本号 (以前恒 `1`); 打包前 `lipo -archs` 校验主二进制与内嵌 sing-box 都与 `TARGET_ARCH` 一致 (以前 `ZP_MAC_ARCH=amd64` 在 Apple Silicon 上会产出"名字 amd64 实为 arm64"的包)。
+- **验证**: 全量 pytest **904 通过 / 17 跳过** (含 PBKDF2 60 万轮, 3 段老格式兼容用例); `go test ./...` 绿; ruff / mypy 0 错; `shellcheck -S warning` 0 告警; `upgrade_sim.sh` 全通过; `swift build` 零警告; Mac dist **1.3.6** 重建 (构建脚本自动读版本: `Client version: 1.3.6`, Info.plist / CFBundleVersion 均 1.3.6); SHA256SUMS 128/128。
+- 版本: 面板 5.3.15 → 5.3.16; Mac 客户端 1.3.5 → 1.3.6 (`__mac_app_version__` 与 Swift 常量同抬, dist 重建, Info.plist 1.3.6 / CFBundleVersion 1.3.6)。

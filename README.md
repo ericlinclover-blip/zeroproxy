@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.15**（**内环与发布加固**：CI 新增四个门禁 —— shellcheck（6k 行 shell）+ 离线升级演练 + 路由器安装全栈演练（`router_install_check.py`）+ Mac 客户端 `swift build`；运行时依赖锁版本（`backend/requirements-runtime.lock` 进安装/升级/回滚，回滚按升级前 pip freeze 装回）；`scripts/release.py` 发布四步（体检 → 推 main → 打 tag → 等 CI 绿 → 等线上版本可见）；前端错误 toast 英文补漏 + `.dot.warn` + 后台标签页不轮询；`/api/settings` 写请求带操作凭据。路由器客户端 1.4.69。上一版 v5.3.14（信任边界收紧 + Mac 客户端三个 P0）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.3.16**（**加固小批**：口令哈希 PBKDF2 提到 60 万轮（3 段老格式钉死历史迭代数，存量按登录自动 rehash）；引导期 nginx 加 `access_log off`（初始化 `?token=` 不再落访问日志）；CI 安装演练加 `ZP_FORCE_DEV=1`（GitHub runner 有 systemd 时 setup 走生产路径 500 的根因）；Mac 客户端 1.3.6 —— 热重载失败回滚 / 缓存配置 0600 / Keychain 原地更新 / unpair 与切模式 busy 互斥 / 流量 WS 退避重连；构建脚本版本与架构校验。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

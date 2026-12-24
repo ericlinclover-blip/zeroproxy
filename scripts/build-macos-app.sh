@@ -8,7 +8,18 @@ DIST_DIR="$MAC_DIR/dist"
 APP_NAME="ZeroProxy"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 
-APP_VERSION="${ZP_MAC_VERSION:-1.0.0}"
+# 版本号: ZP_MAC_VERSION 显式给最好; 没给就从 Swift 源里读 appVersion (唯一事实来源),
+# 读不到才报错 —— 以前缺省写死 1.0.0: 漏传参数就会产出一个 Info.plist 写 1.0.0、应用
+# 自报 1.3.x 的包 (自更新/面板比对全部错位)。
+APP_VERSION="${ZP_MAC_VERSION:-}"
+if [[ -z "$APP_VERSION" ]]; then
+  APP_VERSION="$(sed -n 's/^ *static let appVersion = "\(.*\)"/\1/p' "$MAC_DIR/Sources/ZeroProxyMac/Services/ConnectionController.swift" | head -n1)"
+fi
+if [[ -z "$APP_VERSION" ]]; then
+  echo "ERROR: 读不到客户端版本号 —— 设 ZP_MAC_VERSION=<x.y.z> 或检查 ConnectionController.appVersion" >&2
+  exit 1
+fi
+echo "==> [0/5] Client version: ${APP_VERSION}"
 SINGBOX_VERSION="${ZP_SINGBOX_VERSION:-1.14.10}"
 
 HOST_ARCH="$(uname -m)"
@@ -62,6 +73,19 @@ if [[ ! -x "$BUILT_EXE" ]]; then
   echo "ERROR: compiled binary missing at $BUILT_EXE" >&2
   exit 1
 fi
+# swift build 永远按宿主架构编译 —— ZP_MAC_ARCH=amd64 在 Apple Silicon 上不会真的产出
+# x86_64 二进制。核对 lipo 架构, 不匹配就拒绝打包 (否则会发出一个"名字是 amd64、
+# 里面是 arm64"的包, Intel 用户拿到跑不起来)。
+WANT_MACHO="arm64"
+[[ "$TARGET_ARCH" == "amd64" ]] && WANT_MACHO="x86_64"
+if ! lipo -archs "$BUILT_EXE" 2>/dev/null | tr ' ' '\n' | grep -qx "$WANT_MACHO"; then
+  echo "ERROR: 产物架构 ($(lipo -archs "$BUILT_EXE" 2>/dev/null)) 与 TARGET_ARCH=$TARGET_ARCH ($WANT_MACHO) 不一致 —— 本机只能在宿主架构上构建" >&2
+  exit 1
+fi
+if ! lipo -archs "$SINGBOX_BIN" 2>/dev/null | tr ' ' '\n' | grep -qx "$WANT_MACHO"; then
+  echo "ERROR: 内嵌 sing-box 架构 ($(lipo -archs "$SINGBOX_BIN" 2>/dev/null)) 与 TARGET_ARCH=$TARGET_ARCH 不一致" >&2
+  exit 1
+fi
 
 echo "==> [4/5] Assembling ${APP_BUNDLE}"
 rm -rf "$APP_BUNDLE"
@@ -95,7 +119,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key>
   <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${APP_VERSION}</string>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key>

@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.3.5"
+    static let appVersion = "1.3.6"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?
@@ -33,6 +33,13 @@ final class ConnectionController: ObservableObject {
     private var proxyPollTimer: Timer?
     private var noticeTask: Task<Void, Never>?
     private var isRecovering = false
+
+    /// 写缓存配置 (含节点地址/密码/UUID) —— 0600: 旧代码只用默认 umask (通常 0644),
+    /// 同机其他用户可读。
+    private func writeCachedConfig(_ data: Data) throws {
+        try data.write(to: cachedConfigURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cachedConfigURL.path)
+    }
 
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -153,7 +160,7 @@ final class ConnectionController: ObservableObject {
             // rev the heartbeat reports, otherwise a restart replays an empty applied_rev.
             cred.configRev = cred.configRev.isEmpty ? "initial" : cred.configRev
             let configData = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
-            try configData.write(to: cachedConfigURL, options: .atomic)
+            try writeCachedConfig(configData)
             try KeychainStore.shared.save(cred)
             credential = cred
             phase = .disconnected
@@ -168,6 +175,7 @@ final class ConnectionController: ObservableObject {
     }
 
     func unpair() {
+        guard !phase.isBusy else { return }   // 连接/断开进行中不许并发解绑 (会与 teardown 竞态)
         Task {
             await disconnectInternal(silent: true)
             KeychainStore.shared.clear()
@@ -212,7 +220,7 @@ final class ConnectionController: ObservableObject {
             let configData: Data
             do {
                 let fetched = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
-                try? fetched.write(to: cachedConfigURL, options: .atomic)
+                try? writeCachedConfig(fetched)
                 configData = fetched
             } catch PanelClient.ClientError.revoked {
                 throw PanelClient.ClientError.revoked
@@ -334,6 +342,7 @@ final class ConnectionController: ObservableObject {
 
     func setTakeoverMode(_ mode: TakeoverMode) {
         guard mode != takeoverMode else { return }
+        guard !phase.isBusy else { return }   // 切模式要 disconnect→connect, busy 时别叠第二份
         takeoverMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "zp.takeoverMode")
         haptic(.alignment)
@@ -469,12 +478,17 @@ final class ConnectionController: ObservableObject {
         guard let cred = credential, !isSyncingConfig else { return }
         isSyncingConfig = true
         defer { isSyncingConfig = false }
+        // 热重载失败时的事实: engine.start() 第一步就是 stop() 旧内核 —— 新配置起不来,
+        // 内核已停而 phase 还是 .connected、系统代理还指着 2080 (无人监听) → 全网断且
+        // 心跳继续报 healthy。所以先留一份旧配置, 失败就按旧配置把内核拉回来; 拉不回
+        // 就拆掉系统代理并把状态如实置为 .error。
+        let previousConfig = try? Data(contentsOf: cachedConfigURL)
+        let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
         do {
             let fresh = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
-            try fresh.write(to: cachedConfigURL, options: .atomic)
             if phase == .connected {
-                let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
                 try await engine.start(rawServerConfig: fresh, panelHost: panelHost, takeover: takeoverMode)
+                try? writeCachedConfig(fresh)
                 let mode = takeoverMode
                 let engineRef = engine
                 let extra = panelHost.isEmpty ? [] : [panelHost]
@@ -485,9 +499,30 @@ final class ConnectionController: ObservableObject {
                 }.value
                 await engine.triggerDelayProbe()
                 await refreshProxyTelemetry()
+            } else {
+                try? writeCachedConfig(fresh)
             }
             showNotice(reason)
         } catch {
+            var recovered = false
+            if phase == .connected, let previousConfig, !previousConfig.isEmpty {
+                do {
+                    try await engine.start(rawServerConfig: previousConfig, panelHost: panelHost, takeover: takeoverMode)
+                    await engine.triggerDelayProbe()
+                    await refreshProxyTelemetry()
+                    recovered = true
+                } catch {
+                    recovered = false
+                }
+            }
+            if !recovered {
+                let engineRef = engine
+                await Task.detached(priority: .userInitiated) {
+                    SystemProxyManager.shared.disableSystemProxy()
+                    engineRef.stop()
+                }.value
+                phase = .error(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
+            }
             showNotice(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
         }
     }

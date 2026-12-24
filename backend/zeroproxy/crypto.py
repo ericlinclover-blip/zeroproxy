@@ -101,7 +101,11 @@ def new_token(nbytes: int = 24) -> str:
 
 #: 口令哈希的当前参数 (PBKDF2-SHA256 迭代次数)。存储格式里**记录**了它, 所以以后
 #: 调高时老哈希仍能验证 (按它自己那份参数), 不会把所有存量用户锁在门外。
-PBKDF2_ITERATIONS = 120_000
+PBKDF2_ITERATIONS = 600_000  # 与同仓备份 KDF 同级; 存量 4 段哈希按登录自动 rehash
+#: 最老那种 3 段格式 (`pbkdf2$<salt>$<digest>`) 没写迭代次数 —— 当年永远是 12 万轮。
+#: 调高 PBKDF2_ITERATIONS 之后这里必须钉死历史值, 否则老哈希验证全挂 (把老用户锁在门外),
+#: 用常量而不是内联字面量, 免得下次再踩同一个坑。
+LEGACY_PBKDF2_ITERATIONS = 120_000
 PBKDF2_DIGEST = "sha256"
 
 
@@ -143,7 +147,7 @@ def verify_password(password: str, stored: str) -> bool:
             return False
         salt_hex, digest_hex = parts[2], parts[3]
     elif len(parts) == 3 and parts[0] == "pbkdf2":  # noqa: PLR2004
-        rounds, salt_hex, digest_hex = PBKDF2_ITERATIONS, parts[1], parts[2]
+        rounds, salt_hex, digest_hex = LEGACY_PBKDF2_ITERATIONS, parts[1], parts[2]
     else:
         return False
     try:

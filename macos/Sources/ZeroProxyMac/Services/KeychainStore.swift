@@ -16,11 +16,16 @@ final class KeychainStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(query as CFDictionary)
-        var attrs = query
-        attrs[kSecValueData as String] = data
-        attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let status = SecItemAdd(attrs as CFDictionary, nil)
+        // 先原地更新, 没有条目再新增 —— 旧实现先 Delete 再 Add, Add 失败 (钥匙串锁/
+        // 配额/磁盘满) 时旧凭据已经被删掉, 重启后直接变成"未绑定"。
+        let update: [String: Any] = [kSecValueData as String: data]
+        var status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var attrs = query
+            attrs[kSecValueData as String] = data
+            attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            status = SecItemAdd(attrs as CFDictionary, nil)
+        }
         guard status == errSecSuccess else {
             throw NSError(
                 domain: "ZeroProxyKeychain",

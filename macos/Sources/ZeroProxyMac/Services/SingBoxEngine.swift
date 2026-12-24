@@ -36,6 +36,7 @@ final class SingBoxEngine {
     private var apiSecret: String = ""
     private var trafficTask: URLSessionWebSocketTask?
     private var trafficSession: URLSession?
+    private var trafficReconnectAttempt = 0
     private var intentionalStop = false
 
     var onTraffic: ((Int64, Int64) -> Void)?
@@ -452,6 +453,7 @@ final class SingBoxEngine {
 
     private func startTrafficStream() {
         stopTrafficStream()
+        trafficReconnectAttempt = 0
         guard let url = URL(string: "ws://127.0.0.1:\(clashAPIPort)/traffic?token=\(apiSecret)") else { return }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = [:]
@@ -484,8 +486,22 @@ final class SingBoxEngine {
                 }
                 self.receiveTrafficNext(task: task)
             case .failure:
-                break
+                // 内核重启 / 探针抖动都会掐断这条流 —— 以前直接 break, 速率从此永远显示 0
+                // 直到下一次 start()。按 1s / 2s / 5s 退避重连 (intentionalStop 时不重连)。
+                self.stopTrafficStream()
+                self.scheduleTrafficReconnect()
             }
+        }
+    }
+
+    private func scheduleTrafficReconnect() {
+        guard !intentionalStop else { return }
+        trafficReconnectAttempt = min(trafficReconnectAttempt + 1, 3)
+        let backoff = [1.0, 2.0, 5.0]
+        let delay = backoff[max(0, trafficReconnectAttempt - 1)]
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.intentionalStop, self.trafficTask == nil else { return }
+            self.startTrafficStream()
         }
     }
 

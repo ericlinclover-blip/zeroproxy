@@ -1077,6 +1077,9 @@ upstream zeroproxy_panel {
 server {
     listen $PANEL_PORT ssl default_server;
     listen [::]:$PANEL_PORT ssl default_server;
+    # 引导期日志脱敏: 初始化链接带着 ?token=<引导令牌>, 默认 combined 访问日志会把它写进
+    # /var/log/nginx —— 生产配置 (apply) 有 zeroproxy_safe 日志格式, 引导这份以前没有。
+    access_log off;
     server_name _;
     ssl_certificate $ZP_HOME/panel/cert.pem;
     ssl_certificate_key $ZP_HOME/panel/key.pem;
@@ -1105,6 +1108,7 @@ ${ZP_BOOTING_BLOCK}
 server {
     listen 80;
     listen [::]:80;
+    access_log off;   # 同上: 引导期的 ?token= 不许进访问日志
     server_name $SERVER_IP;
     location ^~ /.well-known/acme-challenge/ {
         root $ZP_HOME/www;

@@ -403,8 +403,11 @@ def main() -> int:
     global RUNTIME_STAGE
     RUNTIME_STAGE = os.path.join(tmp, "runtime-stage")
     os.makedirs(RUNTIME_STAGE, exist_ok=True)
+    # ZP_FORCE_DEV=1: GitHub ubuntu runner 上有 systemd, 不强制的话 is_prod() 为真, 面板
+    # setup 会去写 /etc/nginx、调 systemctl (非 root 必失败) → /api/setup 500, 演练首屏就挂。
+    # 演练本来就是"非生产路径"的语义 (macOS 开发机上 is_prod 天然为 False)。
     env = {**os.environ, "ZP_GEODATA_AUTO": "0", "ZP_PUBLIC_IP": "0",
-           "ZP_SUPPLY_VERIFY": "0"}
+           "ZP_SUPPLY_VERIFY": "0", "ZP_FORCE_DEV": "1"}
     os.environ.update(env)
     sys.path.insert(0, BACKEND)
     from zeroproxy import geodata, router_client  # noqa: E402

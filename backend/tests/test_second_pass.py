@@ -138,7 +138,7 @@ def test_vless_uuid_is_random_not_derived_from_password(home: Any, monkeypatch: 
 def test_password_hash_format_is_versioned() -> Any:  # noqa: ANN401
     """哈希里要记录迭代次数: 否则以后调参数会把所有存量口令锁在门外。."""
     stored = crypto.hash_password("s3cretpass")
-    assert stored.startswith("pbkdf2$120000$")  # noqa: S101
+    assert stored.startswith(f"pbkdf2${crypto.PBKDF2_ITERATIONS}$")  # noqa: S101
     assert crypto.verify_password("s3cretpass", stored)  # noqa: S101
     # 老格式 (3 段, 没有迭代次数) 仍要能验证
     legacy = "pbkdf2$" + "aa" * 16 + "$" + hashlib.pbkdf2_hmac(
