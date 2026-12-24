@@ -14,7 +14,7 @@
 | 节点 | `config/defaults.py:102`（节点元数据，id 与 `state["nodes"]` 的键一致）、`:237`（NODE_IDS 开关表） | 代码精确定义 |
 | 订阅令牌 subscription_token | `config/defaults.py:318`；订阅 URL = `/sub/<token>`（`share_links.py:2143`）；轮换见 `security_routes.py:306` | 代码精确定义 |
 | 设备 device | `devices.py:1`「客户端设备注册表 (路由器/手机/电脑)」；API `/api/devices/*`（`routes/clients.py:459+`） | 代码精确定义 |
-| 设备凭据 | `device_credentials.py:1`「每设备数据面身份；兼容旧共享凭据」；路由器面 `/c/*` 用 Bearer 优先、`?k=` 仅作旧面板回退（`router_client.py:167`） | 代码精确定义 |
+| 设备凭据 | `device_credentials.py:1`「每设备数据面身份；兼容旧共享凭据」；路由器面 `/c/*` 用 Bearer 优先、`?k=` 仅作旧面板回退（`router_client.py:167`）；配对响应的 sub 链接不带 secret（1.4.70+，`routes/clients.py`），`agent.sh` 的 GET 亦 Bearer 优先、22 时回退 `?k=` | 代码精确定义 |
 | 链式代理 chain | `chain.py:1`「链式代理 (中转 → 落地): 把两台服务器接成一条链的最短路径」；QUIC 内层 `chain_quic.py:1` | 代码精确定义 |
 | 配对码 | 落地端生成、入口端粘贴即连（`views/chain.js:3`）；路由器装机用一次性配对码换设备凭据（`client/router-install.sh:9`）；`/api/devices/pair`（`routes/clients.py:165`）、`/c/pair`（`:1083`） | 代码精确定义 |
 | 落地端 / 入口端 | `views/chain.js:1-4`；`routes/chain_routes.py:1`「落地端与入口条目」 | 代码精确定义 |

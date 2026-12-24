@@ -156,7 +156,7 @@ providers_yaml() {
         _pv_path="$ZP_DIR/providers/$_pv_key-$_pv_rev.yaml"
         mkdir -p "$ZP_DIR/providers" || return 1
         if [ ! -s "$_pv_path" ]; then
-            if ! (umask 077; http_get "$_pv_base/c/sub/$_pv_id?k=$_pv_secret&format=provider&expected_rev=$_pv_rev" > "$_pv_path.new"); then
+            if ! (umask 077; http_get "$_pv_base/c/sub/$_pv_id?format=provider&expected_rev=$_pv_rev" "$_pv_secret" > "$_pv_path.new"); then
                 rm -f "$_pv_path.new"; return 1
             fi
             grep -q '^proxies:' "$_pv_path.new" || { rm -f "$_pv_path.new"; return 1; }
@@ -221,10 +221,10 @@ build_config() {
     _mtu="$(tun_mtu_flag)"
     _expected="$(revision_read "$_b" desired)"
     if [ "$_n" -le 1 ]; then
-        http_get "$_b/c/sub/$_i?k=$_k&format=clash&geo=$_geo&tproxy=$_tp&datapath=$_dp&ipv6=$_ip6&mtu=$_mtu&expected_rev=$_expected"
+        http_get "$_b/c/sub/$_i?format=clash&geo=$_geo&tproxy=$_tp&datapath=$_dp&ipv6=$_ip6&mtu=$_mtu&expected_rev=$_expected" "$_k"
         return $?
     fi
-    _skel="$(http_get "$_b/c/sub/$_i?k=$_k&format=skeleton&geo=$_geo&tproxy=$_tp&datapath=$_dp&ipv6=$_ip6&mtu=$_mtu&expected_rev=$_expected")" || return 1
+    _skel="$(http_get "$_b/c/sub/$_i?format=skeleton&geo=$_geo&tproxy=$_tp&datapath=$_dp&ipv6=$_ip6&mtu=$_mtu&expected_rev=$_expected" "$_k")" || return 1
     [ -n "$_skel" ] || return 1
     # provider 段落走临时文件而不是 `awk -v block=...`: -v 的值里带换行时, BSD awk
     # 直接报 "newline in string", busybox awk 的转义处理也不一致 (本机演练抓到的)。
@@ -357,32 +357,62 @@ http_get() {
     #
     # 唯一的例外是 HTTP 层面的失败 (404 / 502 …): curl -f 会以 22 退出 —— 那是"面板明确
     # 说没有", 重试没有意义, 也不该把等待加到一次真正的错误上。
+    #
+    # 第 2 个参数是设备 secret (可选): 给了就先发 `Authorization: Bearer` —— secret
+    # 不进 URL (ps 进程表 / 中间代理日志 / shell 历史里都看不到它)。旧面板不认头
+    # (curl 22 = 明确的 HTTP 拒绝) 时自动退回 URL 带 ?k= 的老路径; 没有 curl 的固件
+    # (uclient-fetch / busybox wget) 头支持不齐, 仍走 URL 老路径 (与改动前相同)。
     _tries=0
+    _url="$1"; _sec="${2:-}"
+    _kurl="$_url"
+    if [ -n "$_sec" ]; then
+        case "$_url" in
+            *\?*) _kurl="$_url&k=$_sec" ;;
+            *)    _kurl="$_url?k=$_sec" ;;
+        esac
+    fi
     while :; do
         _tries=$((_tries + 1))
         _rc=1
         _out=""
         if command -v curl >/dev/null 2>&1; then
-            if _out="$(curl -fsS -m 10 "$1" 2>/dev/null)"; then
+            if [ -n "$_sec" ]; then
+                if _out="$(curl -fsS -m 10 -H "Authorization: Bearer $_sec" "$_url" 2>/dev/null)"; then
+                    _rc=0
+                else
+                    _rc=$?
+                    # 只有对端证书验证失败才兼容自签证书；握手失败不能用跳过验证解决。
+                    if zp_tls_rc "$_rc"; then
+                        zp_tls_warn "$_url" "curl $_rc"
+                        if _out="$(curl -fsSk -m 10 -H "Authorization: Bearer $_sec" "$_url" 2>/dev/null)"; then _rc=0; fi
+                    fi
+                    # 旧面板不认 Bearer: 退回 URL 带 k 的老路径一次 (仍 22 就按原样退出)。
+                    if [ "$_rc" = "22" ]; then
+                        if _out="$(curl -fsS -m 10 "$_kurl" 2>/dev/null)"; then _rc=0; fi
+                    fi
+                fi
+            elif _out="$(curl -fsS -m 10 "$_url" 2>/dev/null)"; then
                 _rc=0
             else
                 _rc=$?
                 # 只有对端证书验证失败才兼容自签证书；握手失败不能用跳过验证解决。
                 if zp_tls_rc "$_rc"; then
-                    zp_tls_warn "$1" "curl $_rc"
-                    if _out="$(curl -fsSk -m 10 "$1" 2>/dev/null)"; then _rc=0; fi
+                    zp_tls_warn "$_url" "curl $_rc"
+                    if _out="$(curl -fsSk -m 10 "$_url" 2>/dev/null)"; then _rc=0; fi
                 fi
             fi
         else
             # 没有 curl: 先按默认 (校验) 跑, 只有 stderr 明确是证书类才降级一次。
+            # 有 secret 时走 URL 带 k 的老路径 (uclient-fetch / busybox wget 的头
+            # 支持不齐, 见函数头部注释)。日志与告警里只出现 $_url (不带 secret)。
             _egt="$(mktemp /tmp/.zp-agent-tls.XXXXXX 2>/dev/null || echo /tmp/.zp-agent-tls.$$)"
             for _tool in uclient-fetch wget; do
                 command -v "$_tool" >/dev/null 2>&1 || continue
-                if _out="$("$_tool" -q -O - "$1" 2>"$_egt")"; then
+                if _out="$("$_tool" -q -O - "$_kurl" 2>"$_egt")"; then
                     _rc=0
                 elif grep -Eqi 'certificate verify failed|certificate verification failed|certificate validation failed|cannot verify.*certificate|invalid (ssl |tls )?certificate|self.?signed certificate|certificate.*(not trusted|untrusted|expired|not yet valid|does not match)|unable to (get local issuer|verify).*certificate|x509:.*(unknown authority|expired|not yet valid|valid for)' "$_egt" 2>/dev/null; then
-                    zp_tls_warn "$1" "$_tool 证书校验失败"
-                    if _out="$("$_tool" -q --no-check-certificate -O - "$1" 2>/dev/null)"; then _rc=0; fi
+                    zp_tls_warn "$_url" "$_tool 证书校验失败"
+                    if _out="$("$_tool" -q --no-check-certificate -O - "$_kurl" 2>/dev/null)"; then _rc=0; fi
                 fi
                 break
             done

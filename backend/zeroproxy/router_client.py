@@ -190,7 +190,10 @@ from .config import paths
 #:         并校验 Origin / Host (防 DNS rebinding) / JSON 请求体 (zpcore 与 LuCI cgi 同步)。
 #: 1.4.69: 清掉运行时脚本里的死变量 (SLEEP/STATE/APPLY_CONFIG_LOCK/ZP_SVC/DEPENDENCY_NOTE),
 #:         shellcheck -S warning 门禁进 CI。
-SCRIPT_VERSION = "1.4.69"
+#: 1.4.70: 订阅 GET 凭据不再进 URL —— agent.sh 的 http_get 支持 Bearer 头 (secret 不进
+#:         ps 进程表 / 中间代理日志 / shell 历史), 旧面板不认头 (22) 时回退 ?k= 老路径;
+#:         配对响应的 sub 链接同步去掉 ?k= (B10)。?k= 对已发出链接永久兼容。
+SCRIPT_VERSION = "1.4.70"
 
 #: 固定的 mihomo 版本。固定而不是跟随最新, 是因为路由器端配置文件 (tun/dns/sniffer)
 #: 是按某一版的行为写的; 内核升级可能带来字段废弃, 那种问题在用户家里"全屋断网"

@@ -267,7 +267,8 @@ DEFAULTS: dict = {
     # 客户端设备 (手机 / 电脑 / 路由器)。每台设备一条记录, 由 devices.py 维护:
     #   items      — 已接入的设备 (设备侧持有 secret, 这里只存 sha256)
     #   pair_codes — 待使用的一次性配对码 (安装命令里带的就是它, 用完即废)
-    # 设备凭自己的 secret 拉订阅 (/c/sub/{id}?k=…) 并轮询开关状态 (/c/report),
+    # 设备凭自己的 secret 拉订阅 (/c/sub/{id}, Bearer 头优先、?k= 仅旧路径兼容)
+    # 并轮询开关状态 (/c/report),
     # 因此主订阅令牌永远不会落到路由器上, 单台设备也能被单独吊销。
     "devices": {
         "items": [],
