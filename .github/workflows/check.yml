@@ -43,7 +43,7 @@ jobs:
       # 3.9.0: ruff F/I/E 门禁 + mypy 全包 (34 文件) + lockfile 与
       # SHA256SUMS 一致性 (后者由 test_second_pass 兜底, 这里防 lock 漂移)。
       - run: pip install 'ruff==0.17.*' 'mypy==2.5.*' uv
-      - run: ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py
+      - run: ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py scripts/sync_versions.py
       - run: mypy backend/zeroproxy/
       - run: |
           uv pip compile --no-header --python-version 3.10 --universal \

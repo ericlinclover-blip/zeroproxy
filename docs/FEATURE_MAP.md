@@ -86,21 +86,30 @@
 
 ## 3. 版本与发布锚点
 
-（Wave A 第 3 项实施后本节更新为 version.json 单源描述；当前为实查锚点清单。）
+**单一来源: 仓库根 `version.json`**（panel / mac_app / client_script / agent 四键）。
+同步: `python3 scripts/sync_versions.py --write`；校验: `--check`（不一致非 0 退出），
+由 `backend/tests/test_version_sources.py` 纳入 CI 门禁。发布入口
+`scripts/bump_version.py` 已改为「改 version.json → 同步全部锚点 → 重建 SHA256SUMS」。
+单独改 Mac / 客户端 / zpcore 版本: 编辑 version.json 对应键 → `sync_versions.py --write`。
 
-| 锚点 | 位置 | 现有守卫 |
-|---|---|---|
-| 面板版本 `__version__` | `backend/zeroproxy/__init__.py:6` | `test_devices.py:2017`（CHANGELOG 最后一条 ### 8.x == __version__，含客户端联动条款） |
-| Mac 版本 `__mac_app_version__` | `__init__.py:7` | `test_mac_client.py:263`（Swift appVersion == __mac_app_version__） |
-| Swift `appVersion` | `macos/Sources/ZeroProxyMac/Services/ConnectionController.swift:8` | 同上 |
-| `SCRIPT_VERSION`（路由器客户端） | `backend/zeroproxy/router_client.py:193` | 无独立守卫（CHANGELOG「(客户端 v…)」联动测试部分覆盖） |
-| `AGENT_VERSION`（zpcore） | `backend/zeroproxy/router_client.py:2359`（env 可覆盖） | `test_devices.py:1791`（main.go 必须 `var agentVersion = "dev"` + build-agent.sh 注入） |
-| README 版本横幅 | `README.md:3`「当前面板版本：v5.4.0」 | **无守卫——已漂移**（实际 5.4.3） |
-| CHANGELOG 版本横幅 | `docs/CHANGELOG.md:7`「v5.3.5」 | 无守卫（拆分时快照，已加注明） |
-| 内核钉版 XRAY_PINNED | `install.sh:661`（env 可覆盖，默认 26.11.9） | 无（语义=跟踪上游 Xray 发布，与面板版本解耦，刻意不并入单源） |
-| 内核钉版 PINNED_PERF/CORE_VERSION + PINNED_SHA256 | `router_client.py:587-588,515`（mihomo v1.19.34 / dae v2.1.1 摘要表） | `verify_asset` 一致性检查（router_client.py:593-599） |
-| SHA256SUMS | 仓库根（`scripts/gen_sha256sums.sh` 生成） | `test_second_pass.py` 兜底 + CI lint lock 一致性 |
-| 发布流程 | `scripts/bump_version.py`（升版+重建清单）、`scripts/release.py`（推 main→tag→CI 绿→线上可见） | CI lint 覆盖两脚本（check.yml:46） |
+| 锚点 | 位置 | 由 version.json 同步 | 守卫 |
+|---|---|---|---|
+| 面板版本 `__version__` | `backend/zeroproxy/__init__.py` | ✓ panel | test_version_sources + CHANGELOG 对账（test_devices.py） |
+| Mac 版本 `__mac_app_version__` | `__init__.py` | ✓ mac_app | test_version_sources + test_mac_client.py（双守卫） |
+| Swift `appVersion` | `ConnectionController.swift:8` | ✓ mac_app | 同上 |
+| `SCRIPT_VERSION` | `router_client.py:193` | ✓ client_script | test_version_sources（新增守卫） |
+| `AGENT_VERSION` 默认值 | `router_client.py:2359`（env 可覆盖） | ✓ agent | test_version_sources + test_devices.py（main.go 必须 `var agentVersion = "dev"`、构建注入） |
+| README 横幅版本号 | `README.md:3` | ✓ 仅版本号 token；**描述文案人写** | test_version_sources（新增守卫；文案脱节时 --check 不会红，靠发布清单提醒） |
+| CHANGELOG 最后一条 `### 8.x` | `docs/CHANGELOG.md` | ✗ 人写 | test_devices.py（最后条目 == `__version__`，含客户端联动条款） |
+| CHANGELOG 横幅 | `docs/CHANGELOG.md:7` | ✗（v5.3.5 拆分时快照，已加注明） | 无 |
+| `XRAY_PINNED` | `install.sh:661`（env 可覆盖，默认 26.11.9） | ✗ 刻意 | 跟踪上游 Xray 发布，与面板版本语义解耦 |
+| `PINNED_PERF/CORE_VERSION` + `PINNED_SHA256` | `router_client.py:587-588,515`（mihomo v1.19.34 / dae v2.1.1 摘要表） | ✗ 刻意 | `verify_asset` 一致性检查（router_client.py:593-599） |
+| main.go `agentVersion` | `client/agent/main.go:34` | ✗ 设计为 "dev" | 构建期注入（test_devices.py 守卫） |
+| SHA256SUMS | 仓库根（`scripts/gen_sha256sums.sh` 生成；范围不含 docs/） | bump 时重建 | test_second_pass + CI lint |
+| 发布流程 | `scripts/bump_version.py` / `scripts/release.py`（推 main→tag→CI 绿→线上可见） | — | CI lint 覆盖三脚本 ruff（check.yml:46） |
+
+内核钉版与 main.go 不并入 version.json 的原因: 它们语义是「跟踪上游发布」与「构建期注入」，
+与面板自身版本号不同类，且各自已有独立一致性守卫；并入反而让 shell/Go 侧多一个 JSON 解析依赖。
 
 ## 4. 目录职责速查
 
@@ -110,7 +119,7 @@ zeroproxy/
 ├── README.md                # 产品现状 + 安装/升级说明（现状权威源）
 ├── analysis.md              # 架构快照（新旧混排，引用需按节核对日期）
 ├── version.json             # 版本锚点单一来源（Wave A 第 3 项新增）
-├── docs/                    # 38 篇：INDEX.md 为索引，FEATURE_MAP.md 为本文件
+├── docs/                    # 40 篇：INDEX.md 为索引，FEATURE_MAP.md 为本文件
 ├── backend/
 │   ├── zeroproxy/           # FastAPI 面板（24,752 行）：main/config/routes/apply/services/
 │   │                        #   xray_config/hysteria_config/dae_config/nginx_config/wireguard/
@@ -159,7 +168,7 @@ CI job 对照（`.github/workflows/check.yml`）：python（pytest，py3.10/3.12
 | `docs/VALIDATION.md` | 验收日志止于 v5.1.0（2026-12-22）；:9/:22 称 check.yml「未推送」 | v5.2–v5.4 验收记录只在 CHANGELOG 横幅；check.yml 已在仓库 |
 | `docs/CHANGELOG.md:7` | 横幅 v5.3.5 | 拆分时快照；现行版本以 README 横幅与 `__version__` 为准 |
 | `analysis.md` | :3 横幅 v2.17.0/1.4.62；:9 起为 2026-10-31 v2.12.33 旧快照 | 新旧混排，按节核对日期后引用 |
-| `README.md:3` | 横幅 v5.4.0 | Wave A 第 3 项修正为 v5.4.3 |
+| `README.md:3` | 横幅 v5.4.0（漂移） | **已修**（v5.4.3；版本号现由 version.json 单源 + test_version_sources 守卫） |
 | `README.md:97` | 「887 通过 + 16 skip (2026-12-22)」 | 实测 913 + 17（2026-12-24）；Wave A 第 5 项修正 |
 | `README.md:94,322` | PBKDF2「12 万轮」 | `crypto.py:104` 已 60 万轮（12 万为存量兼容值 :108）；Wave A 第 5 项修正 |
 | `docs/RESEARCH.md` 主体 | 2026-09-28 竞品快照 | §1b（2026-12-24）已修订结论先行 |

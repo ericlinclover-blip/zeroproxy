@@ -6,6 +6,15 @@
 upgrade.sh 下载后校验就直接中止。过去两次推送都漏了一样, 所以把
 「改版本号 + 重建清单」绑成一条命令。
 
+版本单一来源 (2026-12-24 起): version.json 是全部版本锚点的唯一来源。
+本命令 = 改 version.json 的 panel → sync_versions.py --write 同步全部锚点
+(__init__.py 两处 / Swift appVersion / SCRIPT_VERSION / AGENT_VERSION 默认值 /
+README 横幅版本号) → 重建 SHA256SUMS。防漂移门禁见
+backend/tests/test_version_sources.py。
+
+单独改 Mac / 路由器客户端 / zpcore 版本 (不动面板版本): 直接编辑
+version.json 对应键 → python3 scripts/sync_versions.py --write。
+
 用法:
     python3 scripts/bump_version.py patch   # 3.5.1 -> 3.5.2
     python3 scripts/bump_version.py minor   # 3.5.1 -> 3.6.0
@@ -15,13 +24,14 @@ upgrade.sh 下载后校验就直接中止。过去两次推送都漏了一样, �
 """
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-INIT = ROOT / "backend" / "zeroproxy" / "__init__.py"
+VERSION_JSON = ROOT / "version.json"
 
 
 def main() -> int:  # noqa: D401, RUF100
@@ -30,10 +40,10 @@ def main() -> int:  # noqa: D401, RUF100
         print(__doc__, file=sys.stderr)  # noqa: T201
         return 2
     arg = sys.argv[1]
-    text = INIT.read_text(encoding="utf-8")
-    m = re.search(r'^__version__ = "(\d+)\.(\d+)\.(\d+)"$', text, re.M)  # noqa: FURB167
-    if not m:
-        msg = f"{INIT} 里找不到 __version__"
+    data = json.loads(VERSION_JSON.read_text(encoding="utf-8"))
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(data.get("panel", "")))
+    if m is None:
+        msg = f"version.json 的 panel 不是 x.y.z 形态: {data.get('panel')!r}"
         raise SystemExit(msg)
     major, minor, patch = (int(g) for g in m.groups())
     if arg == "patch":
@@ -48,9 +58,13 @@ def main() -> int:  # noqa: D401, RUF100
         msg = f"未知参数: {arg} (patch | minor | major | x.y.z)"
         raise SystemExit(msg)
     new = f"{major}.{minor}.{patch}"
-    INIT.write_text(text[: m.start()] + f'__version__ = "{new}"' + text[m.end():], encoding="utf-8")
+    data["panel"] = new
+    VERSION_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # 同步全部锚点 (__init__.py 两处 / Swift / SCRIPT_VERSION / AGENT_VERSION / README 横幅版本号)
+    sync_cmd = [sys.executable, str(ROOT / "scripts" / "sync_versions.py"), "--write"]
+    subprocess.run(sync_cmd, check=True)  # noqa: S603
     subprocess.run(["bash", str(ROOT / "scripts" / "gen_sha256sums.sh")], check=True)  # noqa: S603, S607
-    print(f"__version__ -> {new}; SHA256SUMS 已重建。提交时记得把两者一起带上。")  # noqa: T201
+    print(f"panel version -> {new}; version.json / 全部锚点 / SHA256SUMS 已更新。提交时记得一起带上; README 横幅文案与 CHANGELOG 条目由人撰写。")  # noqa: T201
     return 0
 
 
