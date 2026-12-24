@@ -197,7 +197,7 @@
 }
 .btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); color: var(--accent); transform: translateY(-1px); }
 .btn:active { transform: translateY(0); }
-.btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
+.btn:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
 .btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
 .btn.primary:hover { filter: brightness(1.08); color: #fff; }
 .btn.ghost { background: transparent; box-shadow: none; color: var(--sub); }
@@ -616,7 +616,8 @@ dialog.modal-mask::backdrop { background: transparent; }
   background: color-mix(in srgb, var(--accent) 13%, transparent);
   color: var(--accent); border-color: transparent;
 }
-.chip .n { font-variant-numeric: tabular-nums; opacity: 0.75; }
+/* 计数不加 opacity 削减: chip 本身已是 --sub, 再乘 0.75 跌破 4.5:1 */
+.chip .n { font-variant-numeric: tabular-nums; }
 .audit-list {
   max-height: 396px; overflow: auto; overscroll-behavior: contain;
   border: 1px solid var(--border-soft); border-radius: var(--radius); background: var(--card-2);
@@ -642,7 +643,8 @@ dialog.modal-mask::backdrop { background: transparent; }
 .audit-row .what { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .audit-row .what b { font-weight: 600; white-space: nowrap; }
 .audit-row .code {
-  font-family: var(--mono); font-size: 10.5px; color: var(--sub); opacity: 0.75;
+  /* 不加 opacity 削减: --sub 已只有 7.3:1, 再乘 0.75 就跌破 4.5:1 (10.5px 小字) */
+  font-family: var(--mono); font-size: 10.5px; color: var(--sub);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .audit-row .detail {
