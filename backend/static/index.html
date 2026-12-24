@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/static/app/style/components.css">
 <link rel="stylesheet" href="/static/app/style/field.css">
 <link rel="stylesheet" href="/static/app/style/auth.css">
+<link rel="stylesheet" href="/static/app/style/veil.css">
 <!-- 首屏前把主题定下来 (深色模式下不闪白)。必须同步执行, 所以这条留在 head 里内联 -->
 <script>
   try {
@@ -19,9 +20,42 @@
       localStorage.getItem("zp-theme") || "light";
   } catch (e) { /* 隐私模式下 localStorage 不可用: 退回默认浅色 */ }
 </script>
+<!-- 升级光幕: 旧页重载前设了 zp-veil 旗标, 新页首屏就得让光幕在场 —— 既遮住
+     boot 空档, 又与旧页遮幕的瞬间同一形态。必须同步执行, 所以内联在 head。
+     main.js 随后 initVeil() 播揭示动画并清旗标。 -->
+<script>
+  try {
+    if (sessionStorage.getItem("zp-veil") === "1") {
+      document.documentElement.classList.add("zp-veil-pending");
+    }
+  } catch (e) { /* 隐私模式下 sessionStorage 不可用: 退回普通重载 */ }
+</script>
 </head>
 <body>
 <a class="skip-link" href="#workspace-title">跳到工作区</a>
+
+<!-- 升级光幕过渡 (style/veil.css · lib/veil.js): 在线升级完成、整页自动重载时,
+     用这层液态玻璃光幕接住白闪。默认隐藏; 新页由 head 的 .zp-veil-pending 点亮,
+     旧页由 update.js 加 .live 升起。切点落在光幕全不透明的那一刻, 两侧同形态。 -->
+<div class="zp-veil" id="zpVeil" role="status" aria-live="polite">
+  <div class="zp-veil-mesh"></div>
+  <div class="zp-veil-spark"></div>
+  <div class="zp-veil-spark"></div>
+  <div class="zp-veil-spark"></div>
+  <div class="zp-veil-spark"></div>
+  <div class="zp-veil-spark"></div>
+  <div class="zp-veil-core">
+    <div class="zp-veil-emblem">
+      <div class="zp-veil-ring"></div>
+      <div class="zp-veil-logo">Z</div>
+    </div>
+    <div class="zp-veil-text">
+      <strong>升级完成</strong>
+      <span>正在为你准备新版面板…</span>
+    </div>
+  </div>
+</div>
+
 <div class="wrap">
 
   <div class="brand">

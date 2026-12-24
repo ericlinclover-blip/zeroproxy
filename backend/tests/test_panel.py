@@ -536,9 +536,10 @@ def test_csp_drops_unsafe_inline_but_whitelists_the_theme_bootstrap(client: Any)
         for attrs, body in zp_main._INLINE_SCRIPT_RE.findall(html)  # noqa: SLF001
         if "src=" not in attrs.lower()
     ]
-    assert len(blocks) == 1, f"内联脚本应当只剩主题引导那一段, 实际 {len(blocks)} 段"  # noqa: S101
-    digest = base64.b64encode(hashlib.sha256(blocks[0].encode("utf-8")).digest()).decode()
-    assert f"'sha256-{digest}'" in script_src, "内联脚本的哈希必须在白名单里, 否则主题会静默失效"  # noqa: S101
+    assert len(blocks) == 2, f"内联脚本应当只有主题引导 + 升级光幕旗标两段, 实际 {len(blocks)} 段"  # noqa: S101
+    for body in blocks:
+        digest = base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode()
+        assert f"'sha256-{digest}'" in script_src, "每段内联脚本的哈希都必须在白名单里, 否则对应脚本会静默失效"  # noqa: S101
 
 
 def test_static_assets_are_versioned_and_never_heuristically_cached(client: Any) -> Any:  # noqa: ANN401

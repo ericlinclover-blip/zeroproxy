@@ -1,0 +1,246 @@
+/* ============================================================
+   ZeroProxy · 升级光幕过渡 (upgrade reload veil)  v5.4.3
+   ------------------------------------------------------------
+   在线升级完成后整页 location.reload() 的那一下白闪, 用一层
+   "液态玻璃光幕"接住: 旧页升幕遮住重载 → 旗标跨页 → 新页首屏
+   即以同一形态在场 → 稍停 → 溶开露出新面板。用户 perceives 的
+   是一段连续动画, 而不是一次页面刷新。
+
+   设计语言与面板一致 (tokens.css / components.css):
+     · ambient 光池 (mesh-a/b/c) 给玻璃以光与色可折射 —— 通透
+     · 玻璃徽标 + specular rim + spring 缓动 —— 高级
+     · 徽标呼吸辉光 + 漂浮微光 —— 温馨
+     · 全部 transform/opacity/filter, GPU 合成 —— 丝滑
+   主题自适应: 全部取自 tokens, [data-theme] 换肤自动跟随。
+   prefers-reduced-motion 由 tokens.css 的全局规则统一压到 0.01ms。
+   ============================================================ */
+
+.zp-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  /* 通透底: 主题色近全不透明 + 顶部一抹 accent 光 + 背景模糊。
+     94% 不透明保证遮住重载白闪, 剩下 6% + blur 让后面透出柔光。 */
+  background:
+    radial-gradient(120% 80% at 50% -10%,
+      color-mix(in srgb, var(--accent) 12%, transparent), transparent 58%),
+    color-mix(in srgb, var(--bg) 94%, transparent);
+  -webkit-backdrop-filter: blur(26px) saturate(1.55);
+  backdrop-filter: blur(26px) saturate(1.55);
+  transition: opacity 0.45s var(--ease-out), visibility 0s linear 0.45s;
+}
+
+/* 旧页升幕: update.js 加 .live (+ .rise 让子元素入场)。 */
+.zp-veil.live {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 0.45s var(--ease-out), visibility 0s;
+}
+
+/* 新页接手: head 内联脚本按旗标挂 .zp-veil-pending —— 光幕首屏即在场,
+   且直接是"升起完成"态 (不重播升幕), 与旧页遮幕瞬间同一形态。 */
+html.zp-veil-pending .zp-veil {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: none;
+}
+
+/* 溶开揭示: 轻微放大 + 增-blur + 淡出, 像雾散开露出实景。 */
+.zp-veil.out {
+  animation: zp-veil-out 0.62s var(--ease-out) both;
+  pointer-events: none;
+}
+@keyframes zp-veil-out {
+  from { opacity: 1; transform: scale(1); filter: blur(0px); }
+  to   { opacity: 0; transform: scale(1.05); filter: blur(7px); }
+}
+
+/* ---- ambient 光池: 缓慢漂移, 给玻璃以折射的光与色 ---- */
+.zp-veil-mesh {
+  position: absolute;
+  inset: -22%;
+  background:
+    radial-gradient(36% 30% at 24% 26%, var(--mesh-a), transparent 70%),
+    radial-gradient(32% 26% at 76% 20%, var(--mesh-b), transparent 70%),
+    radial-gradient(40% 32% at 58% 84%, var(--mesh-c), transparent 70%);
+  filter: blur(34px);
+  opacity: 0.95;
+  animation: zp-veil-mesh-drift 10s var(--ease) infinite alternate;
+  will-change: transform;
+}
+@keyframes zp-veil-mesh-drift {
+  from { transform: translate3d(-2.2%, -1.2%, 0) scale(1); }
+  to   { transform: translate3d(2.2%, 2%, 0) scale(1.07); }
+}
+
+/* ---- 中心徽标区 ---- */
+.zp-veil-core {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 26px;
+}
+
+.zp-veil-emblem {
+  position: relative;
+  width: 150px;
+  height: 150px;
+  display: grid;
+  place-items: center;
+}
+
+/* 旋转光环: conic 渐变扫出一段亮弧, _mask 掏成细环, 绕徽标巡行。 */
+.zp-veil-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg,
+    transparent 0%,
+    transparent 52%,
+    color-mix(in srgb, var(--accent) 85%, transparent) 82%,
+    var(--accent-2) 94%,
+    transparent 100%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.6px), #000 calc(100% - 1.6px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2.6px), #000 calc(100% - 1.6px));
+  animation: zp-veil-ring-spin 2.4s linear infinite;
+  opacity: 0.9;
+  will-change: transform;
+}
+@keyframes zp-veil-ring-spin { to { transform: rotate(360deg); } }
+
+/* 玻璃 Z 徽标: squircle + specular rim + 呼吸辉光。 */
+.zp-veil-logo {
+  position: relative;
+  width: 86px;
+  height: 86px;
+  border-radius: 26px;
+  display: grid;
+  place-items: center;
+  font-size: 42px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: var(--accent);
+  background: linear-gradient(158deg,
+    var(--glass-lens),
+    color-mix(in srgb, var(--glass-bg) 82%, transparent));
+  border: 1px solid var(--glass-rim);
+  box-shadow:
+    var(--shadow-glass),
+    0 0 46px -6px color-mix(in srgb, var(--accent) 55%, transparent);
+  text-shadow: 0 0 20px color-mix(in srgb, var(--accent) 65%, transparent);
+  animation: zp-veil-breathe 3s var(--ease) infinite;
+  will-change: transform, box-shadow;
+}
+@keyframes zp-veil-breathe {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow:
+      var(--shadow-glass),
+      0 0 34px -8px color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+  50% {
+    transform: scale(1.05);
+    box-shadow:
+      var(--shadow-glass),
+      0 0 58px -4px color-mix(in srgb, var(--accent) 68%, transparent);
+  }
+}
+
+/* 升幕时徽标弹入 (spring), 随后接入呼吸。仅旧页 .rise 播放。 */
+.zp-veil.live.rise .zp-veil-logo {
+  animation:
+    zp-veil-logo-in 0.66s var(--spring) both,
+    zp-veil-breathe 3s var(--ease) 0.66s infinite;
+}
+@keyframes zp-veil-logo-in {
+  from { transform: scale(0.55); opacity: 0; }
+  to   { transform: scale(1); opacity: 1; }
+}
+
+/* ---- 文案 ---- */
+.zp-veil-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  text-align: center;
+}
+.zp-veil-text strong {
+  font-size: 21px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+.zp-veil-text span {
+  font-size: 13.5px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: var(--sub);
+  position: relative;
+  overflow: hidden;
+}
+/* 文字流光扫过 (高级感)。 */
+.zp-veil-text span::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--accent) 30%, transparent) 50%,
+    transparent 80%);
+  transform: translateX(-100%);
+  animation: zp-veil-text-sheen 2.2s var(--ease) 0.5s infinite;
+}
+@keyframes zp-veil-text-sheen {
+  0%   { transform: translateX(-100%); }
+  60%, 100% { transform: translateX(100%); }
+}
+
+/* 升幕时文案错峰淡入。 */
+.zp-veil.live.rise .zp-veil-text strong {
+  animation: zp-veil-text-in 0.5s var(--ease-out) 0.18s both;
+}
+.zp-veil.live.rise .zp-veil-text span {
+  animation: zp-veil-text-in 0.5s var(--ease-out) 0.32s both;
+}
+@keyframes zp-veil-text-in {
+  from { opacity: 0; transform: translateY(9px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ---- 漂浮微光: 少量、缓慢、低透明度 —— 添生气而不喧宾夺主 ---- */
+.zp-veil-spark {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 75%, white);
+  box-shadow: 0 0 12px 2px color-mix(in srgb, var(--accent) 55%, transparent);
+  opacity: 0;
+  animation: zp-veil-spark-float 7s var(--ease) infinite;
+  will-change: transform, opacity;
+}
+.zp-veil-spark:nth-child(1) { left: 22%; top: 64%; animation-delay: 0s; }
+.zp-veil-spark:nth-child(2) { left: 74%; top: 30%; animation-delay: 1.4s; width: 3px; height: 3px; }
+.zp-veil-spark:nth-child(3) { left: 40%; top: 78%; animation-delay: 2.8s; }
+.zp-veil-spark:nth-child(4) { left: 64%; top: 62%; animation-delay: 4.2s; width: 3px; height: 3px; }
+.zp-veil-spark:nth-child(5) { left: 30%; top: 26%; animation-delay: 5.6s; }
+@keyframes zp-veil-spark-float {
+  0%   { transform: translate3d(0, 14px, 0) scale(0.6); opacity: 0; }
+  18%  { opacity: 0.55; }
+  55%  { opacity: 0.4; }
+  100% { transform: translate3d(10px, -46px, 0) scale(1.15); opacity: 0; }
+}
+
+/* 光幕在场时锁住背后滚动 (避免穿透滚动穿帮)。 */
+body.zp-veil-locked { overflow: hidden; }

@@ -1076,6 +1076,7 @@ export const DICT = Object.freeze({
   "模板保存失败：": "Template save failed: ",
   "欢迎回来 / WELCOME BACK": "WELCOME BACK",
   "正在下载 GeoIP 数据": "Downloading GeoIP data",
+  "正在为你准备新版面板…": "Preparing your new panel…",
   "正在从面板服务器探测节点…": "Probing nodes from the panel server…",
   "正在从面板服务器直连检查目标端点；不验证设备当前路线…": "Checking the target endpoint directly from the panel server; the device's current route is not verified…",
   "正在升级 $1，页面会自动更新进度": "Upgrading $1; this page updates the progress automatically",

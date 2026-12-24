@@ -5865,4 +5865,13 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **创始人反馈**: 总开关关闭时 orb 中心的图案应和点击启动时一样。此前启动过渡态显示 sparkle 星芒, 关闭过渡态却显示 power 电源符 —— 两态中心图案不一致。
 - **修法** (`LiquidOrbSwitch` + `ThemeSystem` 迷你 orb): `.disconnecting` 阶段的 `glyphName` 从 "power" 移入 "sparkle" 组 —— 关闭过渡态与启动过渡态同样显示旋转的 sparkle 星芒。主窗与菜单栏迷你 orb 两处同步修改。静止态 (已连接 / 已断开) 仍为 power 符不变。
 - **版本**: 面板 5.4.1 → **5.4.2**; Mac 客户端 1.3.8 → **1.3.9** (`__mac_app_version__` 与 Swift 常量同抬, dist 重建)。
-- **验证**: swift build 绿; 真机录屏核对关闭过渡态中心为 sparkle 星芒。
+- **验证**: swift build 绿；真机录屏核对关闭过渡态中心为 sparkle 星芒。
+
+### 8.213 v5.4.3: 升级光幕过渡 —— 液态玻璃光幕接住在线升级后自动重载的白闪，跨页无缝 (2026-12-24)
+
+- **创始人要求**: 「在线升级」完成后整页自动重新加载，那一下只是白闪。给这个自动重新加载的过程加一个温馨、丝滑流畅、通透高级感拉满的过渡动画。
+- **光幕过渡** (`style/veil.css` + `lib/veil.js` + `index.html` + `views/update.js` + `main.js`): 升级完成后不再裸 `location.reload()`，而是先升起一道液态玻璃光幕（与面板 Liquid Glass 同一设计语言：ambient 光池折射 + 玻璃「Z」徽标呼吸辉光 + 旋转光环 + 漂浮微光），再置 `sessionStorage` 旗标重载。新页 head 同步脚本据旗标挂 `.zp-veil-pending` —— 光幕首帧即在场（无白闪），短暂亦停后缩放 + 模糊溶开露出新面板。切点恰落在光幕全不透明、徽标 scale(1) 那一刻，两侧渲染同一套标记与样式，用户看到的是一段连续动画而不是一次刷新。
+- **i18n**: 「正在为你准备新版面板…」已入 DICT（英「Preparing your new panel…」）；「升级完成」由既有片段覆盖。覆盖率回归 `test_index_html_fully_covered_by_dictionary` 守门。
+- **主题自适应 + 减动效友好**: 颜色 / 缓动全部取自 tokens，自动跟随 `[data-theme]` 深浅色切换；`prefers-reduced-motion` 由 tokens.css 全局规则统一压至 0.01ms。隐私模式 sessionStorage 不可用时退回普通重载（顶多白闪，不影响功能）。
+- **版本**: 面板 5.4.2 → **5.4.3**（纯面板前端改动；Mac 客户端保持 **1.3.9** 不变）。
+- **验证**: Playwright 真浏览器端到端 —— 临时面板初始化进仪表盘 → 完整光幕循环（升幕 → 置旗 → 重载 → 接手 → 溶开揭示），11/11 断言通过（光幕可见 / 旗标跨页 / 首帧在场 / 重载零空白帧 / 揭示后清理 / 零 console 错误）；0.1s 粒度连续 12 帧核对重载无缝无白闪。

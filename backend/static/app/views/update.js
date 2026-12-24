@@ -5,6 +5,7 @@ import { openConfirm } from "../lib/dialog.js";
 import { api } from "../lib/api.js";
 import { S, reloadDash } from "../lib/state.js";
 import { renderSidebar } from "./status.js";
+import { veilRise } from "../lib/veil.js";
 
 const CORE_NAMES = { xray: "Xray 核心", hysteria2: "Hysteria 2" };
 let coreCheck;
@@ -342,10 +343,17 @@ function startUpdatePolling() {
         toast(`${CORE_NAMES[last.core_name] || ""}升级完成: v${last.from} → v${last.to}`);
         if (updateNeedsReload()) {
           // 本页跑的还是升级前的 JS: 自动重新加载, 省掉"再点一下"。
-          // 留 2.5 秒是为了让上面那条 toast 看得见 —— 面板刚重启完, 这会儿也没有正在进行的操作。
+          // 不再白闪: 先让 toast/提示露一小会儿, 再升起光幕 (lib/veil.js) 遮住整页,
+          // 设旗标后重载 —— 新页靠 .zp-veil-pending 以同一形态接手并播揭示动画。
           const hint = $("#update-hint");
           if (hint) hint.textContent = "升级完成 — 正在自动重新加载面板…";
-          setTimeout(() => location.reload(), 2500);
+          setTimeout(() => {
+            veilRise();
+            setTimeout(() => {
+              try { sessionStorage.setItem("zp-veil", "1"); } catch (e) { /* 隐私模式 */ }
+              location.reload();
+            }, 1300);
+          }, 700);
         } else {
           reloadDash(true);   // 本页已经是新版本 (比如刚打开就在新版上): 重画即可, 不必刷新
         }
