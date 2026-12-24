@@ -1503,11 +1503,19 @@ def main() -> int:
               and not os.path.exists(os.path.join(fake_root, "core.up")),
               out.stdout.strip().splitlines()[0][:70] if out.stdout.strip() else "")
 
-        # agent 一台面板都联系不上时, 仍然必须执行本机覆盖 (这是它唯一的例外)
+        # agent 一台面板都联系不上时, 仍然必须执行本机覆盖 (这是它唯一的例外)。
+        # agent 从"试面板"到"落本机覆盖"要多久取决于机器快慢 —— 固定 sleep(5) 在慢
+        # CI 上等不到回落发生 (17:27 那个 run 的红就是这个形状)。改成有界轮询:
+        # 覆盖文件一消失就收现场; 时限到了在日志里留一行, 由下面的检查按现场判。
         open(os.path.join(fake_root, "core.up"), "w").close()
         proc = subprocess.Popen(["sh", agent_path], stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
-        time.sleep(5)
+        _up_file = os.path.join(fake_root, "core.up")
+        _deadline = time.monotonic() + 30
+        while time.monotonic() < _deadline and os.path.exists(_up_file):
+            time.sleep(0.5)
+        if os.path.exists(_up_file):
+            print("  [agent] 等了 30 秒本机覆盖仍未生效 (core.up 还在) —— 下面按 agent 日志判")
         proc.kill()
         offline_log = proc.stdout.read() if proc.stdout else ""
         check("面板全不可达时 agent 仍执行本机覆盖",
@@ -1521,7 +1529,19 @@ def main() -> int:
         trace_path = os.path.join(tmp, "agent-online-trace.log")
         with open(trace_path, "w") as trace:
             proc = subprocess.Popen(["sh", "-x", agent_path], stdout=trace, stderr=subprocess.STDOUT)
-            time.sleep(5)
+            # 有界轮询: 等心跳真的把"本机覆盖=off"报上面板 (与上面同一个理由 —— 固定
+            # sleep(5) 在慢机器上太紧, 心跳还要经面板落盘)。时限到了在日志里留一行。
+            _deadline = time.monotonic() + 30
+            while time.monotonic() < _deadline:
+                time.sleep(0.5)
+                try:
+                    _items = json.loads(http("GET", "/api/devices")[1])["devices"]["items"]
+                    if any(str(d.get("report", {}).get("override", "")) == "off" for d in _items):
+                        break
+                except Exception:
+                    continue
+            else:
+                print("  [agent] 等了 30 秒覆盖心跳仍未到面板 —— 下面按现场判")
             proc.kill()
         online_log = open(trace_path, encoding="utf-8", errors="replace").read()
         _, body, _ = http("GET", "/api/devices")
@@ -1994,6 +2014,8 @@ def main() -> int:
             if "DONE=" in prog:
                 break
             time.sleep(0.5)
+        else:
+            print("  [perf] 等了 90 秒 progress 仍无 DONE= —— 下面的诊断与检查照常进行")
         # 诊断: 首次切换若没成功, 无条件把 progress / why / caps 与面板 /c/perf/config 的
         # 真实响应打出来 —— 演练里面板返回什么只有这一处能看到 (403 凭据 / 503 revision
         # 未落定 / 面板挂起 / 别的)。
@@ -2087,6 +2109,8 @@ def main() -> int:
             if "DONE=" in _lp:
                 break
             time.sleep(0.5)
+        else:
+            print("  [perf] 切回进度等了 30 秒仍无 DONE= —— 下面按现场判")
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         check("熄火之后回到原来那一档 (perf=0, chosen 不再是 ebpf)",
               "perf=0" in p_caps and "chosen=ebpf" not in p_caps,
@@ -2098,6 +2122,8 @@ def main() -> int:
             if "DONE=1" in prog:
                 break
             time.sleep(0.5)
+        else:
+            print("  [perf] 自动退回进度等了 30 秒仍无 DONE=1 —— 下面按现场判")
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         check("出口验不过时**自动退回**: perf=0, 并且说明是为什么",
               "DONE=1" in prog and "perf=0" in p_caps and "出不去" in p_caps,
@@ -2146,6 +2172,8 @@ def main() -> int:
             if "DONE=1" in prog:
                 break
             time.sleep(0.5)
+        else:
+            print("  [perf] 准备失败的进度等了 10 秒仍无 DONE=1 —— 下面按现场判")
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         why_line = [ln for ln in p_caps.splitlines() if ln.startswith("perf_why=")]
         check("准备阶段失败时界面拿到的是真原因 (不是「见上」)",
@@ -2175,6 +2203,8 @@ def main() -> int:
             if "DONE=" in prog:
                 break
             time.sleep(0.5)
+        else:
+            print("  [perf] 停不掉 mihomo 那轮进度等了 30 秒仍无 DONE= —— 下面按现场判")
         why_now = open(os.path.join(perf_root, "perf", "why"), encoding="utf-8").read()
         check("标准模式停不掉时: 判得出来, 而且说清是它 (不是含糊的『流量出不去』)",
               "DONE=1" in prog and "标准模式没停下来" in why_now
@@ -2232,6 +2262,8 @@ def main() -> int:
             if "DONE=" in prog:
                 break
             time.sleep(0.5)
+        else:
+            print("  [perf] 本机地址那轮进度等了 30 秒仍无 DONE= —— 下面按现场判")
         why_ip = open(os.path.join(perf_root, "perf", "why"), encoding="utf-8").read()
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         check("出口是本机自己的地址时**不算通** (真机上就是这样被记成成功的)",
