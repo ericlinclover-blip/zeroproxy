@@ -8,7 +8,7 @@ import { $, esc, escAttr, toast, applyWidths } from "../lib/dom.js";
 import { fmtBytes, fmtUptime, fmtTime, STATE_TXT, stateClass } from "../lib/format.js";
 import { clearDraft } from "../lib/drafts.js";
 import { api } from "../lib/api.js";
-import { S, rateHist, redrawDash, reloadDash } from "../lib/state.js";
+import { S, rateHist, RATE_HIST_MAX, saveRateHist, redrawDash, reloadDash } from "../lib/state.js";
 import { awaitJob, settleApply, applyAction, reportDroppedChange } from "../lib/jobs.js";
 import { openConfirm } from "../lib/dialog.js";
 
@@ -22,8 +22,9 @@ import { openConfirm } from "../lib/dialog.js";
  * 三块:
  *   1. 双弧圆环 (上/下行占比, stroke-dasharray 驱动, 值变化时 CSS 自己补间)
  *   2. 逐节点上下行双轨条 (归一化到全节点峰值, 带流光扫过)
- *   3. 实时速率曲线 —— 面板自己没有历史数据, 所以由本页每 20s 采一次样,
- *      在内存里留 24 个点 (≈8 分钟) 画出来; 刷新页面会重新开始采样。 */
+ *   3. 实时速率曲线 —— 面板后端没有历史数据, 由本页每 20s 采一次样,
+ *      保留最近 90 个点 (≈30 分钟) 画出来; 采样点落 localStorage,
+ *      刷新页面后窗口期内的历史仍在, 曲线不再从零开始。 */
 const RING_C = 2 * Math.PI * 50;   // r=50 的周长, 与 <circle r="50"> 对应
 
 export function renderTraffic(traffic) {
@@ -35,7 +36,7 @@ export function renderTraffic(traffic) {
   main.classList.toggle("hidden", !available);
   const note = $("#traffic-note");
   if (note) note.textContent = available ? `更新于 ${fmtTime(Math.floor(Date.now() / 1000))}` : "Xray 未运行";
-  if (!available) { rateHist.length = 0; return; }
+  if (!available) { rateHist.length = 0; saveRateHist(); return; }
 
   const up = Number(traffic.uplink) || 0;
   const dn = Number(traffic.downlink) || 0;
@@ -83,7 +84,7 @@ export function renderTraffic(traffic) {
   sampleRate();
 }
 
-/* 采样一次累计流量 → 画实时速率曲线 (本页内存, 不落盘) */
+/* 采样一次累计流量 → 画实时速率曲线 (落 localStorage, 跨刷新保留, 见 state.js) */
 function sampleRate() {
   const t = S.dash && S.dash.traffic;
   if (!t || t.available === false) return;
@@ -95,7 +96,8 @@ function sampleRate() {
   const sample = { t: now, total, up: Math.max(0, Number(t.uplink) || 0), dn: Math.max(0, Number(t.downlink) || 0) };
   if (tail && now - tail.t < 12000) Object.assign(tail, sample);   // 12s 内的重复渲染只更新最新值
   else rateHist.push(sample);
-  if (rateHist.length > 24) rateHist.splice(0, rateHist.length - 24);
+  if (rateHist.length > RATE_HIST_MAX) rateHist.splice(0, rateHist.length - RATE_HIST_MAX);
+  saveRateHist();
   renderRate();
 }
 
@@ -116,7 +118,7 @@ function renderRate() {
   }
   if (!rates.length) {
     nowEl.textContent = "—";
-    if (hintEl) hintEl.textContent = "本页打开后开始采样, 每 20s 一点";
+    if (hintEl) hintEl.textContent = "采样中, 每 20s 一点 (保留最近 30 分钟)";
     // 一个采样点也画不出趋势 —— 宁可空着, 也不画一条假的平线
     lineEl.setAttribute("d", "");
     if (areaEl) areaEl.setAttribute("d", "");
