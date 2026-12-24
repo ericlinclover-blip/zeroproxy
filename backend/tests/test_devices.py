@@ -3140,6 +3140,40 @@ def test_heartbeat_carries_how_far_the_router_really_took_over(client: Any, conf
     assert item["connected"] is True  # noqa: S101
 
 
+def test_heartbeat_why_truncates_per_level_without_dropping_levels(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+    """一级原因太长, 不许把后面的级顶下悬崖 —— 每级限长, 三级都留。.
+
+    演练 CI 的真实形状: tun 那级的原因写了 300 字, 面板以前一刀切 160 字总上限,
+    redirect 那级被悄悄顶掉, "每一级原因都要可见"就此失守。现在面板按级限长 120 字
+    (按字符截, 中文不会切半个字), 总上限放宽到 512: 三级的原因都还在, 每一级都
+    可读。.
+    .
+    """
+    _login(client)
+    device = _register(client, _pair_code(client)["code"])
+    long_reason = "原" * 300
+    client.post("/c/report", json={
+        "device": device["id"], "k": device["secret"], "actual": True,
+        "report": {
+            "mode": "redirect",
+            "covered": "lan_tcp",
+            "why": f"tun: {long_reason} · tproxy: {long_reason} · redirect: {long_reason}",
+            "client": "1.3.0",
+        },
+    })
+    why = client.get("/api/devices").json()["devices"]["items"][0]["report"]["why"]
+    parts = why.split(" · ")
+    assert len(parts) == 3  # noqa: PLR2004, S101
+    for part in parts:
+        assert len(part) <= 120  # noqa: PLR2004, S101
+    # 三级的标签一个都不许少 —— 被总上限顶掉后面的级, 就是这个测试要拦的形状
+    for level in ("tun:", "tproxy:", "redirect:"):
+        assert any(part.startswith(level) for part in parts), why  # noqa: S101
+    # 截断发生在字符边界: 中文不会切出半个字, 留下的仍是完整的"原"
+    assert parts[0].endswith("原")  # noqa: S101
+    assert len(why) <= 512  # noqa: PLR2004, S101
+
+
 def test_toggle_writes_desired_and_device_sees_it(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
     """test_toggle_writes_desired_and_device_sees_it。."""
     _login(client)

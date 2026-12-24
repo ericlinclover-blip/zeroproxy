@@ -336,12 +336,19 @@ def touch(state: dict, device: dict, info: dict, *, heartbeat: bool = True) -> b
         changed = True
     report = info.get("report")
     if isinstance(report, dict):
-        fresh = {
-            # 值放宽到 160 字: 设备上报的 `why` 是"这一级为什么不行"的内核原话, 64 字
-            # 常常正好切在关键处 (面板上那枚标签的 tooltip 直接用它)。
-            str(k)[:32]: (v if isinstance(v, (int, float, bool)) else str(v)[:160])
-            for k, v in list(report.items())[:20]
-        }
+        fresh = {}
+        for k, v in list(report.items())[:20]:
+            if isinstance(v, (int, float, bool)):
+                fresh[str(k)[:32]] = v
+                continue
+            s = str(v)
+            if k == "why":
+                # `why` 是 "tun: 原因 · tproxy: 原因 · redirect: 原因" 的形状: 按级限长,
+                # 不让一级特别长把后面的级顶下悬崖 —— 演练里 redirect 那级被 160 字的
+                # 总上限悄悄顶掉, "每一级原因都要可见" 就此失守。按**字符**截 (agent 侧
+                # 若按字节 cut, 中文会切半个字); 3 级各 120 字 + 分隔符 < 512, 总上限兜底。
+                s = " · ".join(part[:120] for part in s.split(" · "))
+            fresh[str(k)[:32]] = s[:512]
         if now - int(device.get("report_at") or 0) >= HEARTBEAT_WRITE_S:
             changed = True
         device["report_at"] = now
