@@ -409,6 +409,10 @@
         <button class="btn ghost small" id="btn-route-test">预览命中</button>
         <span class="muted fs-sm" id="route-preview-status" role="status"></span>
       </div>
+      <div class="row mt-2 hidden" id="route-preview-filter-bar">
+        <input id="route-preview-filter" type="search" placeholder="筛选结果：域名 / 策略组 / 规则" aria-label="筛选预览结果">
+        <span class="muted fs-sm" id="route-preview-filter-count" role="status"></span>
+      </div>
       <div id="route-test-result" class="fs-sm mt-2 hidden"></div>
       <div class="mt-3">
         <button class="btn ghost small" id="btn-toggle-custom-rules" aria-controls="custom-rules-panel" aria-expanded="false">自定义分流规则</button>
@@ -419,6 +423,7 @@
           <button class="btn small" id="btn-save-custom-rules">保存规则</button>
         </div>
         <p class="muted fs-sm mt-2">编辑后可在上方「预览命中」检查草稿。</p>
+        <p class="fs-sm mt-1" id="cr-draft-state" role="status"></p>
         <div class="grid-2 mt-3 custom-rules-grid">
           <div>
             <label class="muted fs-xs block mb-1" for="cr-direct">🎯 强制直连 (Direct)</label>

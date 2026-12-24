@@ -374,13 +374,56 @@ export function renderAdvanced(d) {
 
 let templateDraft = null;
 let templateSaving = false;
+
+/* 自定义规则的保存模型统一 (P5): 从 renderRouting 闭包提升为模块级 ——
+ * btnTest.onclick 的一次性绑定也要用同一份脏判定, 两处闭包共享。
+ * 「未保存」的唯一判据: 文本框内容规范化 (逐行 trim、忽略空行) 后与服务器
+ * 已保存快照不一致即脏。dataset.dirty 只用于草稿保护 (:463 防重渲染覆盖),
+ * 不作状态展示依据 —— 用户打了又删回原样时, 内容其实与已保存一致。 */
+const CR_MAP_IDS = { "cr-direct": "direct", "cr-block": "block", "cr-ai": "ai", "cr-streaming": "streaming", "cr-landing": "landing", "cr-proxy": "proxy" };
+let savedCustomRules = {};
+let customRulesSaving = false;
+let previewRows = [];
+
+function readCustomRules() {
+  return Object.fromEntries(Object.keys(CR_MAP_IDS).map((id) => [
+    id.slice(3), $("#" + id).value.split("\n").map((line) => line.trim()).filter(Boolean),
+  ]));
+}
+
+function customRulesDirty() {
+  return Object.keys(CR_MAP_IDS).some((id) => {
+    const el = $("#" + id);
+    if (!el) return false;
+    const typed = el.value.split("\n").map((line) => line.trim()).filter(Boolean).join("\n");
+    return typed !== (savedCustomRules[CR_MAP_IDS[id]] || []).join("\n");
+  });
+}
+
+/* 可感知的已保存/未保存状态: 卡头汇总 (#route-note, 随 updateTemplateState
+ * 一起刷新) + 面板内状态行 (#cr-draft-state) + 「保存规则」按钮的可用性,
+ * 三处都出自同一个 customRulesDirty(), 口径不会互相打架。 */
+function refreshCustomRulesState() {
+  const dirty = customRulesDirty();
+  const state = $("#cr-draft-state");
+  if (state) {
+    state.textContent = dirty
+      ? "● 有未保存的改动 —— 点「保存规则」后, 客户端更新配置时生效"
+      : "改动均已保存";
+    state.className = dirty ? "fs-sm mt-1 cr-dirty" : "fs-sm mt-1 muted";
+  }
+  const btnSave = $("#btn-save-custom-rules");
+  if (btnSave) btnSave.disabled = !dirty || customRulesSaving;
+}
 let previewSequence = 0;
 let previewRevision;
 
 function invalidateRoutingPreview() {
   previewSequence += 1;
+  previewRows = [];
   $("#btn-route-test").disabled = false;
   $("#route-test-result").classList.add("hidden");
+  $("#route-preview-filter-bar")?.classList.add("hidden");
   $("#route-preview-status").textContent = "";
 }
 
@@ -402,7 +445,8 @@ function renderRouting(d) {
     const label = (value) => templates.find((item) => item.id === value)?.name || value;
     const candidate = templates.find((item) => item.id === sel.value);
     $("#adv-template-desc").textContent = candidate?.desc || "";
-    $("#route-note").textContent = `已保存：${label(saved)}` + (templateDraft ? " · 所选模板尚未保存" : "");
+    $("#route-note").textContent = `已保存：${label(saved)}` + (templateDraft ? " · 所选模板尚未保存" : "")
+      + (customRulesDirty() ? " · 自定义规则尚未保存" : "");
     saveTemplate.disabled = !templateDraft || templateSaving;
     sel.disabled = templateSaving;
   };
@@ -446,32 +490,26 @@ function renderRouting(d) {
       },
     });
   };
-  updateTemplateState();
-
-  // 1. 填充并挂载自定义分流规则
+  // 1. 填充并挂载自定义分流规则 (savedCustomRules 是脏判定的基线快照)
   const cr = r.custom_rules || {};
-  const mapIds = {
-    "cr-direct": cr.direct,
-    "cr-block": cr.block,
-    "cr-ai": cr.ai,
-    "cr-streaming": cr.streaming,
-    "cr-landing": cr.landing,
-    "cr-proxy": cr.proxy,
-  };
-  for (const [id, list] of Object.entries(mapIds)) {
+  savedCustomRules = cr;
+  for (const [id, key] of Object.entries(CR_MAP_IDS)) {
     const el = $("#" + id);
-    if (!el.dataset.dirty) el.value = (list || []).join("\n");
+    if (!el) continue;
+    if (!el.dataset.dirty) el.value = (cr[key] || []).join("\n");
     el.oninput = () => {
       el.dataset.dirty = "1";
       invalidateRoutingPreview();
+      refreshCustomRulesState();
+      // 卡头汇总 (#route-note) 同步重算, 「自定义规则尚未保存」实时可见,
+      // 不等下一次重渲染。updateTemplateState 只读 templateDraft/sel.value, 幂等。
+      updateTemplateState();
     };
   }
 
-  function readCustomRules() {
-    return Object.fromEntries(Object.keys(mapIds).map((id) => [
-      id.slice(3), $("#" + id).value.split("\n").map((line) => line.trim()).filter(Boolean),
-    ]));
-  }
+  // 保存状态统一刷新: 模板汇总与自定义规则脏判定同源于当前服务器快照。
+  updateTemplateState();
+  refreshCustomRulesState();
 
   const btnToggleCr = $("#btn-toggle-custom-rules");
   const panelCr = $("#custom-rules-panel");
@@ -486,13 +524,15 @@ function renderRouting(d) {
   if (btnSaveCr && !btnSaveCr.dataset.bound) {
     btnSaveCr.dataset.bound = "1";
     btnSaveCr.onclick = async () => {
+      if (customRulesSaving || !customRulesDirty()) return;
       const payload = { custom_rules: readCustomRules() };
-      btnSaveCr.disabled = true;
+      customRulesSaving = true;
+      refreshCustomRulesState();
       let analysis;
       try {
         analysis = await api("/api/routing/analyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      } catch (e) { toast("规则分析失败: " + e.message); return; }
-      finally { btnSaveCr.disabled = false; }
+      } catch (e) { toast("Rule analysis failed: " + e.message); return; }
+      finally { customRulesSaving = false; refreshCustomRulesState(); }
       payload.custom_rules = analysis.rules;
       payload.expected_settings_revision = analysis.settings_revision;
       const labels = { duplicate: "目标重复", shadowed: "后者被完全覆盖", overlap: "部分重叠，交集按前者执行" };
@@ -503,15 +543,16 @@ function renderRouting(d) {
           ${analysis.conflicts.length ? `<ul>${analysis.conflicts.map((c) => `<li>${esc(labels[c.kind])}：${esc(c.earlier.group)} / ${esc(c.earlier.target)} → ${esc(c.later.group)} / ${esc(c.later.target)}</li>`).join("")}</ul>` : "<p>未发现自定义域名或 IP 网段间的重复、包含和重叠。</p>"}
           ${analysis.details_truncated ? "<p>关联较多，仅展示前 200 对。</p>" : ""}<p class="note">${esc(analysis.limits)}</p>`,
         onOk: async () => {
-          btnSaveCr.disabled = true;
+          customRulesSaving = true;
+          refreshCustomRulesState();
           try {
             const response = await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
             S.dash = response;
-            for (const id of Object.keys(mapIds)) { const el = $("#" + id); if (el) { delete el.dataset.dirty; delete el.dataset.draft; } }
+            for (const id of Object.keys(CR_MAP_IDS)) { const el = $("#" + id); if (el) { delete el.dataset.dirty; delete el.dataset.draft; } }
             redrawDash(true);
             toast("自定义分流规则已保存，等待客户端更新并应用");
           } catch (e) { toast("保存失败: " + e.message); }
-          finally { if (document.body.contains(btnSaveCr)) btnSaveCr.disabled = false; }
+          finally { customRulesSaving = false; if (document.body.contains(btnSaveCr)) refreshCustomRulesState(); }
         },
       });
     };
@@ -522,6 +563,9 @@ function renderRouting(d) {
   const scope = $("#route-test-scope");
   const resBox = $("#route-test-result");
   const status = $("#route-preview-status");
+  const filterBar = $("#route-preview-filter-bar");
+  const filterInput = $("#route-preview-filter");
+  const filterCount = $("#route-preview-filter-count");
   if (!btnTest.dataset.bound) {
     btnTest.dataset.bound = "1";
     const describe = (item) => {
@@ -530,6 +574,31 @@ function renderRouting(d) {
         <span class="muted">${item.matched_rule === "final" ? "兜底策略" : `${esc(item.matched_rule)} · 第 ${esc(item.rule_index)} 条`}</span>
         ${item.certainty === "estimated" ? `<details><summary>有前序规则待验证</summary><p>${esc(item.unresolved_rules.join("、"))}</p></details>` : ""}`;
     };
+    /* 预览结果筛选 (P5): 按目标 / 策略组 / 命中规则 / 动作搜索。
+     * compareLabel 与 candidateLabel 由最近一次预览设置 (有无模板或规则草稿
+     * 时两列含义不同); renderPreviewRows 同时被新结果与筛选框输入驱动。 */
+    let compareLabel = false;
+    let candidateLabel = "预览结果";
+    const rowSearchText = (row) => {
+      const parts = [row.target];
+      for (const side of [row.current, row.candidate]) {
+        if (side) parts.push(side.group, side.matched_rule, side.action, ...(side.unresolved_rules || []));
+      }
+      return parts.filter(Boolean).join(" ").toLowerCase();
+    };
+    const renderPreviewRows = () => {
+      const query = (filterInput?.value || "").trim().toLowerCase();
+      const rows = query ? previewRows.filter((row) => rowSearchText(row).includes(query)) : previewRows;
+      resBox.innerHTML = rows.length
+        ? rows.map((row) => `<div class="routing-preview-row"><strong>${esc(row.target)}</strong>
+          ${row.error ? `<p>${esc(row.error)}</p>` : `<div class="routing-preview-outcomes">
+            <div><span class="muted">${compareLabel ? "已保存" : "预览结果"}</span>${describe(row.current)}</div>
+            ${compareLabel ? `<div><span class="muted">${candidateLabel}</span>${describe(row.candidate)}</div>` : ""}
+          </div>`}</div>`).join("")
+        : `<p class="muted">${query ? "没有符合筛选的结果，清空筛选词试试。" : "没有预览结果。"}</p>`;
+      if (filterCount) filterCount.textContent = previewRows.length ? `显示 ${rows.length} / ${previewRows.length} 条` : "";
+    };
+    filterInput?.addEventListener("input", renderPreviewRows);
     btnTest.onclick = async () => {
       const targets = inpTest.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
       invalidateRoutingPreview();
@@ -542,9 +611,7 @@ function renderRouting(d) {
       btnTest.disabled = true;
       try {
         const payload = { scope: scope.value, tpl: sel.value, targets };
-        if (Object.keys(mapIds).some((key) => $("#" + key).dataset.dirty)) {
-          payload.custom_rules = readCustomRules();
-        }
+        if (customRulesDirty()) payload.custom_rules = readCustomRules();
         const result = await api("/api/routing/preview", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -552,13 +619,12 @@ function renderRouting(d) {
         });
         if (id !== previewSequence) return;
         const templateChanged = result.current !== result.candidate;
-        const compare = templateChanged || result.rules_changed;
-        const candidateLabel = result.rules_changed ? (templateChanged ? "所选模板与规则草稿" : "规则草稿") : "所选模板";
-        resBox.innerHTML = result.rows.map((row) => `<div class="routing-preview-row"><strong>${esc(row.target)}</strong>
-          ${row.error ? `<p>${esc(row.error)}</p>` : `<div class="routing-preview-outcomes">
-            <div><span class="muted">${compare ? "已保存" : "预览结果"}</span>${describe(row.current)}</div>
-            ${compare ? `<div><span class="muted">${candidateLabel}</span>${describe(row.candidate)}</div>` : ""}
-          </div>`}</div>`).join("");
+        compareLabel = result.rules_changed;
+        candidateLabel = result.rules_changed ? (templateChanged ? "所选模板与规则草稿" : "规则草稿") : "所选模板";
+        previewRows = result.rows;
+        if (filterInput) filterInput.value = "";
+        filterBar?.classList.remove("hidden");
+        renderPreviewRows();
         resBox.classList.remove("hidden");
         status.textContent = `已检查 ${result.rows.length} 个目标。预览显示配置里的策略组，实际出口取决于设备当前配置和选组。`;
       } catch (e) {

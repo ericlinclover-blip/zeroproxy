@@ -678,6 +678,10 @@ dialog.modal-mask::backdrop { background: transparent; }
 .custom-rules-card { background: var(--hover); border: 1px dashed var(--border); border-radius: var(--radius-sm, 6px); }
 .custom-rules-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .custom-rules-ta { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+/* 预览结果筛选框: 占满剩余宽度但不挤压计数文字 (P5)。 */
+#route-preview-filter { flex: 1; min-width: 160px; max-width: 420px; }
+/* 自定义规则「有未保存改动」状态行 (P5): 用警示色, 与已保存的 muted 灰区分。 */
+.cr-dirty { color: var(--warn); font-weight: 600; }
 .ad-allowlist-ta { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
 .ad-preset-badge {
   display: inline-block;

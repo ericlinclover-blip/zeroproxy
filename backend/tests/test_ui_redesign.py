@@ -98,6 +98,32 @@ def test_diag_card_caches_last_results_and_runs_all() -> Any:  # noqa: ANN401
     assert 'fresh["last_panel_probe"]' in diag_py  # noqa: S101
 
 
+def test_routing_page_unified_save_state_and_preview_filter() -> Any:  # noqa: ANN401
+    """分流页: 保存模型统一 (可感知的已保存/未保存) + 预览结果筛选 (P5)。."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    # 预览结果筛选栏 (有结果才显示) 与自定义规则面板内的状态行。
+    assert 'id="route-preview-filter-bar"' in html  # noqa: S101
+    assert 'id="cr-draft-state"' in html  # noqa: S101
+    traffic_js = (VIEWS / "traffic.js").read_text(encoding="utf-8")
+    # 脏判定唯一口径 customRulesDirty(): 规范化内容 vs 服务器快照;
+    # 状态行、保存按钮可用性、卡头汇总、预览载荷四处同源, 口径不漂移。
+    assert "function customRulesDirty()" in traffic_js  # noqa: S101
+    assert "function refreshCustomRulesState()" in traffic_js  # noqa: S101
+    assert "btnSave.disabled = !dirty || customRulesSaving" in traffic_js  # noqa: S101
+    assert "自定义规则尚未保存" in traffic_js  # noqa: S101
+    # 无改动时保存按钮禁用 (省一次无谓的 analyze 往返)。
+    assert "if (customRulesSaving || !customRulesDirty()) return;" in traffic_js  # noqa: S101
+    assert "if (customRulesDirty()) payload.custom_rules = readCustomRules();" in traffic_js  # noqa: S101
+    # 旧的 dataset.dirty 批量检查已被单一口径取代。
+    assert "Object.keys(mapIds)" not in traffic_js  # noqa: S101
+    # 预览筛选: 结果存 previewRows, 筛选框输入驱动 renderPreviewRows。
+    assert "const renderPreviewRows = () =>" in traffic_js  # noqa: S101
+    assert 'filterInput?.addEventListener("input", renderPreviewRows)' in traffic_js  # noqa: S101
+    assert "previewRows = result.rows;" in traffic_js  # noqa: S101
+    css = (STYLE / "components.css").read_text(encoding="utf-8")
+    assert ".cr-dirty" in css  # noqa: S101
+
+
 def test_liquid_glass_tokens_and_ambient_canvas_without_olive_legacy() -> Any:  # noqa: ANN401
     """test_liquid_glass_tokens_and_ambient_canvas_without_olive_legacy。."""
     tokens = (STYLE / "tokens.css").read_text(encoding="utf-8")
