@@ -71,7 +71,7 @@
 1. **发行版无签名**: Mistgate 安装器以 ssh-keygen -Y verify / OpenSSL 3.2 校验发行版签名; 本项目 SHA256SUMS 无签名 (2026-12-24《产品总结与改进》A4 已录, 修法: minisign 签名 + 公钥内置安装/升级脚本)。
 2. **无公开资源实测**: Mistgate 有带方法说明的内存对比表; 本项目未实测面板常驻内存, 无从参与对比。
 3. **traction 差距**: Mistgate 358★ (不足三个月)、Nova-Server 367★/91 fork (五个月), 本项目 0★/0 fork 且无对外推广 (总结 A5/C3)。
-4. **AI agent 接口**: Mistgate 提供 MCP 与 agent 安装提示; 本项目有 AGENTS.md 与审计文化, 但无对外机器接口。
+4. **AI agent 接口**: Mistgate 提供 MCP 与 agent 安装提示; 本项目有 AGENTS.md (工作区级, 不在仓库内) 与审计文化, 但无对外机器接口。
 
 ---
 

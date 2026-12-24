@@ -62,8 +62,16 @@ def main() -> int:  # noqa: D401, RUF100
     VERSION_JSON.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # 同步全部锚点 (__init__.py 两处 / Swift / SCRIPT_VERSION / AGENT_VERSION / README 横幅版本号)
     sync_cmd = [sys.executable, str(ROOT / "scripts" / "sync_versions.py"), "--write"]
-    subprocess.run(sync_cmd, check=True)  # noqa: S603
-    subprocess.run(["bash", str(ROOT / "scripts" / "gen_sha256sums.sh")], check=True)  # noqa: S603, S607
+    try:
+        subprocess.run(sync_cmd, check=True)  # noqa: S603
+        subprocess.run(["bash", str(ROOT / "scripts" / "gen_sha256sums.sh")], check=True)  # noqa: S603, S607
+    except subprocess.CalledProcessError as exc:
+        print(  # noqa: T201
+            f"version.json 已改为 {new}, 但锚点同步 / 清单重建没走完 (exit {exc.returncode}): "
+            "修好后重跑 python3 scripts/sync_versions.py --write && bash scripts/gen_sha256sums.sh",
+            file=sys.stderr,
+        )
+        raise SystemExit(exc.returncode) from exc
     print(f"panel version -> {new}; version.json / 全部锚点 / SHA256SUMS 已更新。提交时记得一起带上; README 横幅文案与 CHANGELOG 条目由人撰写。")  # noqa: T201
     return 0
 
