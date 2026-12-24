@@ -71,22 +71,24 @@ zp_redirect_guard() {
 # ip6tables 到底**能不能用** —— 存在不等于能用: 容器里、没有 CAP_NET_ADMIN 的机器上,
 # 命令在而规则下不去 (演练 CI 机就是这个形状, 只看存在会把"没接管"误判成"接管了")。
 # 判据与其余各级同一个道理: 真下一条规则看看。建临时链 → 加一条 → 清干净;
-# 链已存在 (上一轮探测的遗留) 时, 能加规则也算能用。
+# 链已存在 (上一轮探测的遗留) 时, 能加规则也算能用。链名带 r (redirect 运行期),
+# 与装机期探测 (router-install.sh 的 ip6tables_ok, 链名 zp_probe6) 错开 —— 两边
+# 可能并发 (装机与 agent 守卫), 同名会互踩 -N/-F/-X。
 zp_ip6tables_works() {
     command -v ip6tables >/dev/null 2>&1 || return 1
-    _ip6n="$(ip6tables -t filter -N zp_probe6 2>&1)" || {
+    _ip6n="$(ip6tables -t filter -N zp_probe6r 2>&1)" || {
         case "$_ip6n" in
             *exist*) ;;   # 链已存在 = 上一轮探测的遗留, 继续验"能不能下规则"
             *) return 1 ;;
         esac
     }
-    ip6tables -t filter -A zp_probe6 -p tcp -j ACCEPT >/dev/null 2>&1 || {
-        ip6tables -t filter -F zp_probe6 >/dev/null 2>&1 || true
-        ip6tables -t filter -X zp_probe6 >/dev/null 2>&1 || true
+    ip6tables -t filter -A zp_probe6r -p tcp -j ACCEPT >/dev/null 2>&1 || {
+        ip6tables -t filter -F zp_probe6r >/dev/null 2>&1 || true
+        ip6tables -t filter -X zp_probe6r >/dev/null 2>&1 || true
         return 1
     }
-    ip6tables -t filter -F zp_probe6 >/dev/null 2>&1 || true
-    ip6tables -t filter -X zp_probe6 >/dev/null 2>&1 || true
+    ip6tables -t filter -F zp_probe6r >/dev/null 2>&1 || true
+    ip6tables -t filter -X zp_probe6r >/dev/null 2>&1 || true
     return 0
 }
 
@@ -177,7 +179,8 @@ zp_redirect_apply() {
 
 zp_redirect_live() { iptables -t nat -L zp_router >/dev/null 2>&1; }
 
-# 这一档能不能一并接管 IPv6 (没有 ip6tables 的老固件不行)。给安装脚本写 caps 用。
-# 判据从"命令在不在"换成"规则下不下得去" (zp_ip6tables_works) —— 容器 / 无权限的
-# 机器上命令在而规则下不去, 让位给 nft 守卫才是实话。
+# 这一档能不能一并接管 IPv6 (没有 ip6tables 的老固件不行)。装机脚本写 caps 现在直接
+# 调 ip6tables_ok (它带具体原因进 why); 这个薄壳保留为稳定的对外判据 (test_devices
+# 钉着字符串)。判据从"命令在不在"换成"规则下不下得去" (zp_ip6tables_works) —— 容器 /
+# 无权限的机器上命令在而规则下不去, 让位给 nft 守卫才是实话。
 zp_redirect_v6() { zp_ip6tables_works && return 0 || return 1; }

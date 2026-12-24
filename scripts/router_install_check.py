@@ -2126,26 +2126,26 @@ def main() -> int:
         # 所以读 caps 之前必须等这次"切回"真的落定 (progress 里出现 DONE=) —— 否则读到的是
         # 上一档的旧状态 (perf=1 / chosen=ebpf), "熄火"两条检查就会误红。
         _leave_prog = os.path.join(perf_root, "perf", "progress")
-        for _ in range(60):
+        for _ in range(180):                 # 与第 1 节同窗: prepare 实测 ~30 秒, 30 秒刚好压线
             _lp = open(_leave_prog, encoding="utf-8").read() if os.path.exists(_leave_prog) else ""
             if "DONE=" in _lp:
                 break
             time.sleep(0.5)
         else:
-            print("  [perf] 切回进度等了 30 秒仍无 DONE= —— 下面按现场判")
+            print("  [perf] 切回进度等了 90 秒仍无 DONE= —— 下面按现场判")
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         check("熄火之后回到原来那一档 (perf=0, chosen 不再是 ebpf)",
               "perf=0" in p_caps and "chosen=ebpf" not in p_caps,
               [ln for ln in p_caps.splitlines() if ln.startswith(("perf=", "chosen="))])
         check("mihomo 又被拉起来了", os.path.exists(os.path.join(perf_root, "core.running")))
         failed_run = _run_cli("perf", "on")   # 探针已经关了 → 出口验证必然失败
-        for _ in range(60):
+        for _ in range(180):                 # 与第 1 节同窗: prepare 实测 ~30 秒, 30 秒刚好压线
             prog = open(os.path.join(perf_root, "perf", "progress"), encoding="utf-8").read()
             if "DONE=1" in prog:
                 break
             time.sleep(0.5)
         else:
-            print("  [perf] 自动退回进度等了 30 秒仍无 DONE=1 —— 下面按现场判")
+            print("  [perf] 自动退回进度等了 90 秒仍无 DONE=1 —— 下面按现场判")
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         check("出口验不过时**自动退回**: perf=0, 并且说明是为什么",
               "DONE=1" in prog and "perf=0" in p_caps and "出不去" in p_caps,
@@ -2170,20 +2170,22 @@ def main() -> int:
 
         # 3) 看门狗: 说好在用, 而 dae 已经不在了 → 连续三轮之后自动退回
         _prog_path = os.path.join(perf_root, "perf", "progress")
-        _prog_before = open(_prog_path, encoding="utf-8").read() if os.path.exists(_prog_path) else ""
         _entered = _run_cli("perf", "on")   # 探针还是关的: 出口验证必然失败 → 自动退回
-        # 真的切了, 才需要等这次后台切换落定 (progress 被改写且出现 DONE=) 再摆"在用"
-        # 现场: 否则退回里的 stop 会读到我们随后写的 999999, 真替身 dae 就漏下来了 ——
-        # 产品判据现在看进程, 一个漏下的进程会让"dae 不在了"各档全部判错。
-        # (守卫拦住时后台根本没切, 等下去只是白等。)
+        # 真的切了, 才需要等这次后台切换落定再摆"在用"现场: 否则退回里的 stop 会读到
+        # 我们随后写的 999999, 真替身 dae 就漏下来了 —— 产品判据现在看进程, 一个漏下的
+        # 进程会让"dae 不在了"各档全部判错。(守卫拦住时后台根本没切, 等下去只是白等。)
+        # 等 DONE= 出现即可, 不必比对前后内容: cli 在切换开始那一刻就把 progress 清空了
+        # (`: > progress`), 这里的 DONE= 只可能来自本轮; 而前后两轮同形失败切换的
+        # progress 可能逐字节相同 (同探针端口、同报错), 比对内容反而永远不等、白耗满窗。
+        # 窗口与第 1 节同为 90 秒: prepare 实测 ~30 秒, 30 秒刚好压线。
         if "已开始切换" in _entered.stdout:
-            for _ in range(60):
+            for _ in range(180):
                 prog = open(_prog_path, encoding="utf-8").read() if os.path.exists(_prog_path) else ""
-                if "DONE=" in prog and prog != _prog_before:
+                if "DONE=" in prog:
                     break
                 time.sleep(0.5)
             else:
-                print("  [perf] 看门狗那轮切回等了 30 秒仍无 DONE= —— 下面按现场判")
+                print("  [perf] 看门狗那轮切回等了 90 秒仍无 DONE= —— 下面按现场判")
         with open(os.path.join(perf_root, "perf", "state"), "w") as fh:
             fh.write("on\n")
         _dae_stop_for_real()             # 真杀掉替身 (pid 文件在前, 命令行兜底扫尾)
@@ -2203,13 +2205,13 @@ def main() -> int:
         with open(os.path.join(perf_root, "perf", "force-fail"), "w") as fh:
             fh.write("1\n")
         _run_cli("perf", "on")
-        for _ in range(20):
+        for _ in range(60):                 # force-fail 在校验档就失败, 实测很快; 留 30 秒防慢 CI
             prog = open(os.path.join(perf_root, "perf", "progress"), encoding="utf-8").read()
             if "DONE=1" in prog:
                 break
             time.sleep(0.5)
         else:
-            print("  [perf] 准备失败的进度等了 10 秒仍无 DONE=1 —— 下面按现场判")
+            print("  [perf] 准备失败的进度等了 30 秒仍无 DONE=1 —— 下面按现场判")
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         why_line = [ln for ln in p_caps.splitlines() if ln.startswith("perf_why=")]
         check("准备阶段失败时界面拿到的是真原因 (不是「见上」)",
@@ -2234,13 +2236,13 @@ def main() -> int:
         time.sleep(0.5)
         probe2 = FakeMirror(b"ip=203.0.113.9\n")     # 探针这一轮是**通**的
         _run_cli("perf", "on", probe_url=f"http://127.0.0.1:{probe2.port}/cdn-cgi/trace")
-        for _ in range(60):
+        for _ in range(180):                 # 与第 1 节同窗: prepare 实测 ~30 秒, 30 秒刚好压线
             prog = open(os.path.join(perf_root, "perf", "progress"), encoding="utf-8").read()
             if "DONE=" in prog:
                 break
             time.sleep(0.5)
         else:
-            print("  [perf] 停不掉 mihomo 那轮进度等了 30 秒仍无 DONE= —— 下面按现场判")
+            print("  [perf] 停不掉 mihomo 那轮进度等了 90 秒仍无 DONE= —— 下面按现场判")
         why_now = open(os.path.join(perf_root, "perf", "why"), encoding="utf-8").read()
         check("标准模式停不掉时: 判得出来, 而且说清是它 (不是含糊的『流量出不去』)",
               "DONE=1" in prog and "标准模式没停下来" in why_now
@@ -2293,13 +2295,13 @@ def main() -> int:
             fh.write("off\n")
         _run_cli("perf", "on", probe_url=f"http://127.0.0.1:{probe3.port}/cdn-cgi/trace",
                  extra_env={"PATH": _fakebin + os.pathsep + os.environ.get("PATH", "")})
-        for _ in range(60):
+        for _ in range(180):                 # 与第 1 节同窗: prepare 实测 ~30 秒, 30 秒刚好压线
             prog = open(os.path.join(perf_root, "perf", "progress"), encoding="utf-8").read()
             if "DONE=" in prog:
                 break
             time.sleep(0.5)
         else:
-            print("  [perf] 本机地址那轮进度等了 30 秒仍无 DONE= —— 下面按现场判")
+            print("  [perf] 本机地址那轮进度等了 90 秒仍无 DONE= —— 下面按现场判")
         why_ip = open(os.path.join(perf_root, "perf", "why"), encoding="utf-8").read()
         p_caps = open(os.path.join(perf_root, "caps"), encoding="utf-8").read()
         check("出口是本机自己的地址时**不算通** (真机上就是这样被记成成功的)",

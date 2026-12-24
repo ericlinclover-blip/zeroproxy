@@ -1617,8 +1617,9 @@ compute_ipv6_cap() {
             elif command -v nft >/dev/null 2>&1; then
                 # 没有 ip6tables (或命令在而规则下不去) 时 v6 仍然不进代理
                 # (NET_IPV6=0 是实话), 但 zp_redirect_v6_guard 会拒绝公网 v6 转发 ——
-                # 双栈应用回落 IPv4, 不再静默漏出。
-                CAPS_WHY_IPV6="本机没有能用的 ip6tables (老固件或容器), IPv6 不进代理; 公网 v6 转发由守卫拒绝, 双栈应用回落 IPv4"
+                # 双栈应用回落 IPv4, 不再静默漏出。具体原因带上 ip6tables_ok 的探测
+                # 结果 (PROBE_WHY 失败时必非空): 老固件还是容器, 排障时一眼可辨。
+                CAPS_WHY_IPV6="IPv6 不进代理: ${PROBE_WHY}; 公网 v6 转发由守卫拒绝, 双栈应用回落 IPv4"
             else
                 CAPS_WHY_IPV6="本机没有 ip6tables 也没有 nft, 局域网 IPv6 会直接出去"; fi
             ;;
