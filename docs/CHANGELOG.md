@@ -5851,3 +5851,11 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **后台预热线程隔离** (CI 解锁当场抓到的竞态): `chain.warmup_in_background` 的线程 fire-and-forget, 真内核解锁后它真的开始跑, 会活过发起它的用例、踩进下一条用例的 monkeypatch —— CI 上 `test_local_warmup_keeps_the_inbound_flow` 因此红 (预热线程的 Popen 被间谍捕获, 多塞一条默认节点配置; 本机快线程早死所以看不见)。修法: 线程纳入 `_BG_WARMUPS` 追踪 + `drain_background_warmups()`, conftest autouse 夹具每条用例后排空 —— 竞态变确定。另 `router_install_check.py` / `verify.py` 的 10 字符密码同步抬到 12 (否则 setup 被新下限 400)。
 - **验证**: 全量 pytest 全绿 —— 无二进制口径 **913 通过**; CI 口径 (带 xray+hysteria) **921 通过 / 9 跳过**; 本机全真内核 (xray 26.12.22 / hysteria latest / sing-box 1.14.10) **929 通过 / 1 跳过** (仅 mihomo 未取, 需 `ZP_MIHOMO_BIN`) —— store_dns 迁移与 trafficStats 段经真实 sing-box / hysteria 端到端验证; ruff / mypy 0 错; SHA256SUMS 重建。另: 测试里的后台预热预算封顶 1 秒 (生产 20 秒不变), 全量套件 250 秒跑完。
 - 版本: 面板 5.3.16 → **5.4.0**; Mac 客户端 1.3.6 → **1.3.7** (`__mac_app_version__` 与 Swift 常量同抬, dist 重建)。
+
+### 8.211 v5.4.1: Mac 客户端总开关关闭动画与启动动画对称 —— 关闭落位同放双环冲击波 + 过渡态同充能亮蓝 (2026-12-24)
+
+- **创始人反馈**: Mac 客户端总开关 (液态玻璃 orb) 的启动动画与关闭动画不一致 —— 启动落位有「双环光子冲击波」收尾, 关闭却是静默熄灭, 且关闭过渡态比启动过渡态暗淡。要求「关闭动画应该和启动动画一样」。
+- **关闭落位冲击波** (`ConnectionController.disconnectInternal`): 落位 `.disconnected` (非静默断开) 时 `rippleGeneration &+= 1` —— 原先只在启动落位 `.connected` 那一刻放出的双环光子冲击波, 现在关闭落位同样对称放出。静默断开 (热同步重连) 不放, 保持无感。菜单栏迷你 orb 共用同一 `rippleGeneration`, 主窗与菜单栏两形态同步共振。
+- **关闭过渡态充能** (`LiquidOrbSwitch`): `.disconnecting` 阶段能量 0.35 → **0.90** (与 `.connecting` 同级), orbSpec 配色从「关」的暗色组移入与 `.connecting` 同一亮蓝组 —— .power-down 过渡与 .power-up 过渡同样充能发亮 (此前关闭是暗淡退场、启动是明亮充能, 观感一暗一亮不对称)。power 符号保持旋转方向区分 (sparkle=接入 / power=断开)。
+- **版本**: 面板 5.4.0 → **5.4.1**; Mac 客户端 1.3.7 → **1.3.8** (`__mac_app_version__` 与 Swift 常量同抬, dist 重建)。
+- **验证**: swift build 绿; 真机录屏逐帧核对 —— 关闭过渡态亮蓝 (t2.0/t3.45)、关闭落位两圈蓝靛冲击波外扩 (t3.8/t4.0)、启动落位冲击波 (t11.5/t12.0), 开关两态收尾对称。

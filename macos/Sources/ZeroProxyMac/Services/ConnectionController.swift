@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.3.7"
+    static let appVersion = "1.3.8"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?
@@ -315,6 +315,12 @@ final class ConnectionController: ObservableObject {
         }
         phase = credential == nil ? .unpaired : .disconnected
         if !silent {
+            // 关闭动画与启动动画对称: 落位到「已断开」的那一刻同样放出双环光子
+            // 冲击波 (启动是在落位 .connected 那一刻放出)。静默断开 (热同步重连)
+            // 不放, 保持无感。
+            if phase == .disconnected {
+                rippleGeneration &+= 1
+            }
             Task { await sendHeartbeatTick() }
         }
     }

@@ -106,8 +106,7 @@ struct LiquidOrbSwitch: View {
         let energy: Double = {
             switch phase {
             case .connected: return 0.58 + activityLevel * 0.42
-            case .connecting, .pairing, .reconnecting: return 0.90
-            case .disconnecting: return 0.35
+            case .connecting, .pairing, .reconnecting, .disconnecting: return 0.90
             case .error: return 0.48
             case .unpaired, .disconnected: return isHovering ? 0.34 : 0.20
             }
@@ -434,7 +433,7 @@ struct LiquidOrbSwitch: View {
                     coreEdge: Color(red: 0.04, green: 0.36, blue: 0.44).opacity(0.95)
                 )
             }
-        case .connecting, .pairing:
+        case .connecting, .pairing, .disconnecting:
             if dark {
                 return OrbSpec(
                     primary: Color(red: 0.039, green: 0.518, blue: 1.000),   // #0a84ff
@@ -472,7 +471,7 @@ struct LiquidOrbSwitch: View {
                 coreMid: Color(red: 0.46, green: 0.11, blue: 0.18).opacity(0.92),
                 coreEdge: Color(red: 0.22, green: 0.06, blue: 0.10).opacity(0.96)
             )
-        case .unpaired, .disconnected, .disconnecting:
+        case .unpaired, .disconnected:
             if dark {
                 return OrbSpec(
                     primary: Color(red: 0.039, green: 0.518, blue: 1.000),   // #0a84ff
