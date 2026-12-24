@@ -7,9 +7,20 @@ AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/
 > **0 配置, 1 行部署** 的智能科学上网代理面板。
 > 不需要懂 Linux, 不写配置文件, 不手动申请 SSL, 不需要客户端折腾。
 
+**它解决什么问题**: 自建代理真正要面对的从来不是「Xray 怎么配」, 而是一串杂务——装内核、
+申请证书、配 nginx、放行防火墙、注册 systemd、生成各格式客户端配置, 之后每次改节点还要
+逐台客户端手动更新。ZeroProxy 把这串杂务变成一条命令: 部署完即得 5 个节点与三种格式的
+订阅链接; 路由器一条命令全自动接入, 全屋设备走分流, 面板总开关取自设备回报的真实状态;
+此后节点启停、端口变更都自动同步进订阅, 客户端不用重新导入; 面板不可达时路由器仍能本机
+开关; 卸载与安装对称、可证明地还原原状。
+
 一条命令从空服务器到可用节点:
 
 ```bash
+# 国内通道 (自建反代, 国内访问最稳; 把原始地址整个拼在后面):
+curl -fsSL https://github.i3.pub/https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/install.sh | bash
+
+# 原始地址 (GitHub 直连可用时):
 curl -fsSL https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/install.sh | bash
 ```
 
@@ -21,12 +32,9 @@ sudo bash install.sh --preflight
 
 预检列出各端口的协议、用途、回环或公网范围、监听进程和主机防火墙状态。云安全组需在云平台单独确认。
 
-网络受限时可用镜像源 (内容相同), 或指定分支 / 版本:
+其他镜像源 (内容相同), 或指定分支 / 版本:
 
 ```bash
-# 自建反代 (运营方自己的, 国内最稳; 把原始地址整个拼在后面)
-curl -fsSL https://github.i3.pub/https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/install.sh | bash
-
 # jsDelivr 镜像 (备用)
 curl -fsSL https://cdn.jsdelivr.net/gh/ericlinclover-blip/zeroproxy@main/install.sh | bash
 
@@ -54,9 +62,10 @@ sudo bash install.sh
 结束给出成功 / 失败结论并提示重新加载面板, 见 8.2); 命令行等价的一条命令:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/upgrade.sh | bash
-# 受限网络 (国内面板) 上换成自建反代:
+# 国内通道 (自建反代):
 curl -fsSL https://github.i3.pub/https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/upgrade.sh | bash
+# 原始地址 (GitHub 直连可用时):
+curl -fsSL https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/upgrade.sh | bash
 ```
 
 升级只替换程序代码, `data/state.json`(密钥 / 口令 / 订阅令牌 / 节点开关) 原样保留,
@@ -91,10 +100,10 @@ curl -fsSL https://github.i3.pub/https://raw.githubusercontent.com/ericlinclover
 | **备份 / 恢复** | 一键导出含全部密钥与令牌的备份, 换机或重装后一键还原 (校验和校验, 篡改即拒绝) |
 | **流量统计** | 内置 Xray Stats API (仅 127.0.0.1), 仪表盘按节点展示上下行, 并写入订阅的 `subscription-userinfo` 头 |
 | **订阅恒定, 内容动态** | 订阅 URL 永不变; 节点启停 / 端口变更 / 伪装设置都会自动同步到客户端 |
-| **安全默认值** | 登录限流、会话管理与单设备踢出、可选 TOTP 两步验证 + 8 组一次性恢复码（`z totp-reset` 终端兜底）、主订阅令牌一键轮换、PBKDF2-SHA256(12 万轮)、`state.json` 0600 原子写、CSP/HSTS/no-store 等安全响应头、Origin 校验、无 CORS 通配；nginx 访问日志不记 query、订阅/设备/一次性链接路径不记录；备份可选口令加密 (AES-256-GCM) |
+| **安全默认值** | 登录限流、会话管理与单设备踢出、可选 TOTP 两步验证 + 8 组一次性恢复码（`z totp-reset` 终端兜底）、主订阅令牌一键轮换、PBKDF2-SHA256(60 万轮, 存量登录时自动 rehash)、`state.json` 0600 原子写、CSP/HSTS/no-store 等安全响应头、Origin 校验、无 CORS 通配；nginx 访问日志不记 query、订阅/设备/一次性链接路径不记录；备份可选口令加密 (AES-256-GCM) |
 | **一键卸载** | `uninstall.sh`, 与安装对称 (可保留数据或证书) |
 | **启动期自愈** | systemd `ExecStartPre` 跑 `geodata guard`: geo 数据丢失或配置自检不过时, 按当前状态重新生成配置, 保证 Xray 一定能起来 (证书丢失同一路径兜底) |
-| **可回归验证** | `pytest` **887 通过 + 16 skip** (2026-12-22 实测) (带 `ZP_XRAY_BIN` + `ZP_HYSTERIA2_BIN` 时全通过); `scripts/verify.py` (缺内核二进制时默认非 0 退出, `--allow-skip` 放行; 含**两台机器真跑一条链**与四档数据面路由配置过真 mihomo); `scripts/router_install_check.py` (真的用 shell 跑一遍路由器安装脚本, 含四类机器 / 本机覆盖 / revert 比对 / zpcore 真跑 / 四档数据面四个现场入口一致性矩阵); `scripts/upgrade_sim.sh` (**43 项全绿**, 含坏清单回滚与证书 hook 断言); 另有真 Chromium 的 `browser_check.cjs` / `clients_check.cjs` / `router_ui_check.cjs` 与 `geo_slow_check.cjs` (150 s 慢速桩)。**用例数以脚本自身输出为准** |
+| **可回归验证** | `pytest` **917 通过 + 17 skip** (2026-12-24 实测) (带 `ZP_XRAY_BIN` + `ZP_HYSTERIA2_BIN` 时全通过); `scripts/verify.py` (缺内核二进制时默认非 0 退出, `--allow-skip` 放行; 含**两台机器真跑一条链**与四档数据面路由配置过真 mihomo); `scripts/router_install_check.py` (真的用 shell 跑一遍路由器安装脚本, 含四类机器 / 本机覆盖 / revert 比对 / zpcore 真跑 / 四档数据面四个现场入口一致性矩阵); `scripts/upgrade_sim.sh` (**43 项全绿**, 含坏清单回滚与证书 hook 断言); 另有真 Chromium 的 `browser_check.cjs` / `clients_check.cjs` / `router_ui_check.cjs` 与 `geo_slow_check.cjs` (150 s 慢速桩)。**用例数以脚本自身输出为准** |
 | **看得见的升级** | 面板内升级是一条完整闭环: 版本对比 → 确认弹窗 (逐条列出会做什么 / 不动什么) → 逐步进度 (待执行 ○ / 进行中 ⟳ / 已完成 ✓ + 进度条 + 已用时间) → 完成或失败结论卡 (失败标出断在第几步 + 日志 + 自动回滚说明) → 一键重新加载面板; 步骤清单由 `upgrade.sh` 自己写进 `update.json`, 前端不猜 |
 | **看得懂的界面 (v2.6.0)** | 控制台布局: 左侧锚点导航 (带计数角标 + 滚动高亮) + 顶部指标条 (健康节点 / 落地出口 IP / 平均延迟 + 迷你折线 / 运行时长) + 节点密集表格 (名称 / 地址状态 / **握手延迟条** / **上下行双轨** / 开关与复制) + **流量卡 (双弧圆环 + 实时速率曲线 + 逐节点双色流量条)** + 链式链路拓扑 (你的设备 → 本机入口 → 落地端) + 程序更新闭环; 动效全部走 `transform`/自绘 rAF 并受 `prefers-reduced-motion` 约束 |
 
@@ -319,7 +328,7 @@ POST /c/report                     → 心跳: 上报实际状态, 取回期望�
 | 面板暴露面 | 面板进程只监听 `127.0.0.1:9900`; 对外只有 nginx 的 8899, 可由安全组限制来源 IP |
 | 登录爆破 | 连续失败 3 次起按 2^n 秒封禁 (上限 300s), 返回 `429` + `Retry-After`; 封禁状态持久化, 重启不重置 |
 | 会话 | HttpOnly + SameSite=Lax, HTTPS 下自动加 Secure, 72h 过期, 最多 8 个会话 (超出淘汰最旧), 支持「全部登出」 |
-| 口令存储 | PBKDF2-SHA256, 16 字节随机盐, 12 万轮, 常量时间比较 |
+| 口令存储 | PBKDF2-SHA256, 16 字节随机盐, 60 万轮 (哈希自带参数记录, 存量登录时自动 rehash; 最老的 3 段格式按钉死的 12 万轮历史值验证), 常量时间比较 |
 | 文件 | `state.json` / 私钥 / 令牌均 0600; 状态写盘走「临时文件 + fsync + rename」原子替换 |
 | 并发 | `config.locked()` = 进程内 RLock + `fcntl.flock`, 读-改-写事务化 |
 | HTTP 头 | CSP: `script-src 'self' '<内联脚本的 sha256>'` —— **不放行 `unsafe-inline`**, 注入的 `<script>` 执行不了; 页面上只剩 head 里那段"首屏前应用主题"必须内联, 它的哈希在面板启动时按 `index.html` 实际内容算出来 (不是写死的, 改了脚本不会静默失效)。`style-src` 仍保留 `unsafe-inline` (进度条/流量条还有 7 处宽度是运行时算的)。另有 `X-Content-Type-Options`、`X-Frame-Options: DENY`、`Referrer-Policy`、`Permissions-Policy`; 不开放 CORS 通配 |
@@ -408,6 +417,8 @@ state.json (唯一事实来源, schema v6, 旧版本自动升级)
 `backend/static/index.html` 只留页面标记, 其余在 `backend/static/app/` 下: **原生 ES 模块 +
 分层 CSS, 仍然是零构建零 CDN 离线可用** (浏览器直接加载 `/static/app/main.js`, 目标机上
 不需要 Node)。设计系统历经多轮界面改版, 完整历史见 [CHANGELOG](docs/CHANGELOG.md):
+
+> 界面截图 / 演示 GIF 暂未放置 —— 刻意不放假图占位; 实际渲染以部署后的面板为准, UI 自动化验证与截图取证见 `scripts/browser_check.cjs` (真实 Chromium)。
 
 - **三层样式**: `tokens.css` (设计令牌: 颜色 / **字号 5 档** / **间距 5 档** / 圆角 / 阴影) →
   `base.css` (元素默认 + 尺度工具类) → `components.css` (组件)。改主题只动 tokens.css;
@@ -618,6 +629,8 @@ ZP_PYTHON=$PWD/.venv/bin/python bash scripts/upgrade_sim.sh
 ---
 
 ## 12. 开发验证记录
+
+> 本节为**历史快照**: 记录的是 v2.x 时期的实测 (保留作验证轨迹, 日期以各小节为准); 现行测试基线以 §1「可回归验证」行与 `pytest` / `scripts/verify.py` 实际输出为准。
 
 在 macOS (Apple Silicon, Python 3.14) 上实测通过:
 

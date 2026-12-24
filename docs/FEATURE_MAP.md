@@ -166,10 +166,10 @@ CI job 对照（`.github/workflows/check.yml`）：python（pytest，py3.10/3.12
 | 位置 | 陈旧内容 | 现状 |
 |---|---|---|
 | `docs/VALIDATION.md` | 验收日志止于 v5.1.0（2026-12-22）；:9/:22 称 check.yml「未推送」 | v5.2–v5.4 验收记录只在 CHANGELOG 横幅；check.yml 已在仓库 |
-| `docs/CHANGELOG.md:7` | 横幅 v5.3.5 | 拆分时快照；现行版本以 README 横幅与 `__version__` 为准 |
+| `docs/CHANGELOG.md:7` | 横幅 v5.3.5 | 拆分时快照；**原文已注明**（Wave A 第 3 项）；现行版本以 README 横幅与 `__version__` 为准 |
 | `analysis.md` | :3 横幅 v2.17.0/1.4.62；:9 起为 2026-10-31 v2.12.33 旧快照 | 新旧混排，按节核对日期后引用 |
 | `README.md:3` | 横幅 v5.4.0（漂移） | **已修**（v5.4.3；版本号现由 version.json 单源 + test_version_sources 守卫） |
-| `README.md:97` | 「887 通过 + 16 skip (2026-12-22)」 | 实测 913 + 17（2026-12-24）；Wave A 第 5 项修正 |
-| `README.md:94,322` | PBKDF2「12 万轮」 | `crypto.py:104` 已 60 万轮（12 万为存量兼容值 :108）；Wave A 第 5 项修正 |
+| `README.md:106`（原 :97） | 「887 通过 + 16 skip (2026-12-22)」 | **已修**（917 通过 + 17 skip，2026-12-24 全量实测；用例数仍以脚本自身输出为准） |
+| `README.md:103,331`（原 :94/:322） | PBKDF2「12 万轮」 | **已修**（60 万轮 + 存量 rehash / 3 段旧格式钉死 12 万历史的准确说明；依据 `crypto.py:104/108`） |
 | `docs/RESEARCH.md` 主体 | 2026-09-28 竞品快照 | §1b（2026-12-24）已修订结论先行 |
 | 仓库外 `../outputs/` | 深度分析、REA 证据包、产品总结与改进、Wave A 执行记录 | 工作区级审计轨迹，不入 git 仓库 |
