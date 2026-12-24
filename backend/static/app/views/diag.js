@@ -142,15 +142,15 @@ if (diagAllBtn) {
     const original = diagAllBtn.textContent;
     diagAllBtn.disabled = true;
     diagAllBtn.textContent = "全部运行中…";
-    try {
-      await runDiagnose();
-      await runProbe();
-      await runUnlockProbe();
-      toast("全部检查已运行完毕, 结果见诊断卡与「目标服务端点检查」");
-    } finally {
-      diagAllBtn.disabled = false;
-      diagAllBtn.textContent = original;
+    // 每步自带按钮态与错误提示; 单步失败不阻断后续。逐步包 try: 三步内部虽各自
+    // 吞 API 错误, 但按钮缺失这类早于 try 的异常仍会中断整条链 —— 逐步兜底才与
+    // 这句注释的契约一致。
+    for (const step of [runDiagnose, runProbe, runUnlockProbe]) {
+      try { await step(); } catch { /* 该步已自行报错或被跳过, 继续后续步骤 */ }
     }
+    toast("全部检查已运行完毕, 结果见诊断卡与「目标服务端点检查」");
+    diagAllBtn.disabled = false;
+    diagAllBtn.textContent = original;
   };
 }
 

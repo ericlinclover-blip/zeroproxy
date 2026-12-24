@@ -612,6 +612,7 @@ export const DICT = Object.freeze({
   "尚未核对上游": "Upstream not yet checked",
   "尚未检查": "Not checked yet",
   "尚未生成 Clash 订阅链接": "Clash subscription link not generated yet",
+  "尚未登记设备": "No devices registered yet",
   "尚未登记路由器": "No router registered yet",
   "尚未确定地址": "Address not determined yet",
   "尚未确认开关是否保存；请刷新设备状态后重试": "Whether the toggle was saved is unconfirmed; refresh device status and retry",
@@ -663,6 +664,7 @@ export const DICT = Object.freeze({
   "已清空 $1 条记录": "$1 record(s) cleared",
   "已热更新, 订阅内容已刷新": "Hot-updated; subscription content refreshed",
   "已生成新的恢复码，旧恢复码已作废": "New recovery codes generated; old ones voided",
+  "已登记：配对已录入面板，但这台设备还没发出第一次心跳——去设备上完成配对，或检查它是否开机联网": "Registered: the pairing is recorded in the panel, but this device hasn't sent its first heartbeat — complete pairing on the device, or check that it's powered on and connected.",
   "已移除设备管理权限；缓存配置的代理访问尚未撤销": "Device management rights removed; cached-config proxy access is not yet revoked",
   "已经连上本机的入口服务器会": "Entry servers already connected to this machine will",
   "已经连上的隧道会在下一次握手时断开。": "Tunnels already connected drop at the next handshake.",
@@ -837,6 +839,7 @@ export const DICT = Object.freeze({
   "控制权": "Control",
   "控制通道": "Control channel",
   "控制通道已失联，代理的当前运行状态待确认": "Control channel lost; the proxy's current running state is pending confirmation",
+  "控制通道已失联，代理的当前运行状态待确认——设备可能关机、断网或掉了 Wi-Fi": "Control channel lost; the proxy's current running state is pending confirmation — the device may be off, offline, or off Wi-Fi.",
   "控制通道离线": "Control channel offline",
   "推荐 ≥12 位强密码（含字母、数字与符号）；当前最低 6 位可提交。": "A strong password of 12+ characters (letters, digits, symbols) is recommended; the current minimum is 6.",
   "提供本机 HTTP/SOCKS 代理配置，监听 127.0.0.1:2080。": "Provides a local HTTP/SOCKS proxy config listening on 127.0.0.1:2080.",
@@ -1995,6 +1998,9 @@ export const PATTERNS = Object.freeze([
   { "src": "^读取配置失败: (.+)$", "en": "Failed to read config: $1" },
   { "src": "^换域名失败: (.+)$", "en": "Domain change failed: $1" },
   { "src": "^本次变更回滚失败：(.+)$", "en": "Rollback of this change failed: $1" },
+  // ---- Wave B1 P1: 在线状态白话解释 (导航徽章 title / 离线 pill title 的插值变体) ----
+  { "src": "^(.*?)\\ 台在线\\ ·\\ 共\\ (.*?)\\ 台已登记（在线 = 最近有心跳回报）$", "en": "$1 online · $2 registered (online = reported a heartbeat recently)" },
+  { "src": "^控制通道已失联（最后心跳\\ (.*?)），代理的当前运行状态待确认——设备可能关机、断网或掉了 Wi-Fi$", "en": "Control channel lost (last heartbeat $1); the proxy's current running state is pending confirmation — the device may be off, offline, or off Wi-Fi." },
 ]);
 
 /**
