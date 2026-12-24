@@ -296,6 +296,19 @@ html[data-sweep]::view-transition-old(sweep-keep):only-child { display: block; }
 /* Diagnostics: Symmetrical stretched 6+6 Bento stages */
 #diag-card { order: 3; }
 #unlock-card { order: 4; }
+/* Routing: 页眉之下依次是分流策略与服务器连接设置。
+ * 没有这条规则时它们落在默认 order:0 —— grid 里排在 order:1 的 .dash-topbar
+ * 之前, 切到「分流」工作区后页眉 (工作区标题) 被顶到板块下方、滚出视口。 */
+#sec-routing { order: 3; }
+#sec-adv { order: 4; }
+/* Maintenance: 系统 → 配置与任务记录 → 面板设置 → 审计 → 程序更新。
+ * 同上: 缺规则时五个 section 全部 order:0, 页眉沉到 1900px 开外。
+ * 跨工作区 order 值重复无碍 —— 不同工作区的 section 不会同时可见。 */
+#sec-sys { order: 3; }
+#sec-tasks { order: 4; }
+#sec-panel { order: 5; }
+#sec-audit { order: 6; }
+#update-card { order: 7; }
 
 @media (min-width: 1100px) {
   #sec-subs { grid-column: 1 / 7; align-self: stretch; }

@@ -20,12 +20,51 @@ def test_device_online_count_single_metric() -> Any:  # noqa: ANN401
     dash_js = (VIEWS / "dashboard.js").read_text(encoding="utf-8")
     # 导航徽章 (#nav-clients) 必须基于 dev.online (在线), 不得拿 dev.on (已接管) 冒充。
     m = re.search(r"nav\.textContent = dev\.count \? `\$\{(dev\.\w+)", clients_js)
-    assert m is not None, "找不到 #nav-clients 徽章赋值"
-    assert m.group(1) == "dev.online", f"导航徽章应基于 dev.online (在线口径), 实为 {m.group(1)}"
+    assert m is not None, "找不到 #nav-clients 徽章赋值"  # noqa: S101
+    assert m.group(1) == "dev.online", f"导航徽章应基于 dev.online (在线口径), 实为 {m.group(1)}"  # noqa: S101
     # 网络概况 (#summary-devices) 基于 ds.online —— 与导航徽章同源。
-    assert "ds.online" in dash_js, "网络概况应基于 ds.online"
+    assert "ds.online" in dash_js, "网络概况应基于 ds.online"  # noqa: S101
     # 设备页明细仍分列「已接管 / 在线 / 共」(各自显式标注), 其中「在线」一项与上两处同源。
-    assert "dev.online" in clients_js, "设备页在线计数应基于 dev.online"
+    assert "dev.online" in clients_js, "设备页在线计数应基于 dev.online"  # noqa: S101
+
+
+def test_every_workspace_section_has_order_rule() -> Any:  # noqa: ANN401
+    """每个工作区的 section 都必须有 order 规则, 否则默认 order:0 会把页眉顶出视口。.
+
+    .main 是 grid, .dash-topbar (工作区页眉) 是 order:1; 没写 order 的 section
+    落在 order:0 —— 排在页眉之前, 切工作区后页眉沉到板块下方 (P3 实测:
+    分流 1287px / 维护 1972px, 页眉不可见)。新增 section 忘了写 order 即红。
+    """
+    ws = (VIEWS / "workspace.js").read_text(encoding="utf-8")
+    blocks = re.findall(r"ids: \[([^\]]+)\]", ws)
+    assert len(blocks) == 5, "WORKSPACES 应有 5 个工作区的 ids 列表"  # noqa: S101, PLR2004
+    section_ids = [s.strip().strip("\"'") for b in blocks for s in b.split(",") if s.strip()]
+    assert len(section_ids) >= 15, f"WORKSPACES section 数异常: {len(section_ids)}"  # noqa: S101, PLR2004
+    css = (STYLE / "field.css").read_text(encoding="utf-8") + "\n" \
+        + (STYLE / "components.css").read_text(encoding="utf-8")
+    rules = re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+    for sid in section_ids:
+        hit = any(
+            re.search(rf"(?:#|\.)?{re.escape(sid)}\b", sel) and re.search(r"\border\s*:", body)
+            for sel, body in rules
+        )
+        assert hit, f"section #{sid} 没有 order 规则 —— 会落到默认 order:0, 把页眉顶出视口"  # noqa: S101
+
+
+def test_connection_field_caption_has_no_orphan_number() -> Any:  # noqa: ANN401
+    """板块 caption 不带孤零零的「01」—— 内部 hop 编号 01/02/03 才是真实连接顺序。.
+
+    春丽线上反馈: 「CONNECTION FIELD / 01」与同区块内 hop 的 01/02/03 两套编号
+    撞车 (一个像章节号、一个是跳数), 且全站没有第二个「/ 02」可配对。
+    """
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    m = re.search(r'<div class="field-caption"><span>([^<]+)</span>', html)
+    assert m is not None, "找不到 field-caption"  # noqa: S101
+    assert m.group(1).strip() == "CONNECTION FIELD", f"caption 应为纯名称, 实为 {m.group(1)!r}"  # noqa: S101
+    # 三跳顺序编号保留 —— 那是真实顺序 (CLIENT → ENTRY → EGRESS)。
+    assert "01 / CLIENT" in html, "hop 01 编号丢失"  # noqa: S101
+    assert "02 / ENTRY" in html, "hop 02 编号丢失"  # noqa: S101
+    assert "03 / EGRESS" in html, "hop 03 编号丢失"  # noqa: S101
 
 
 def test_liquid_glass_tokens_and_ambient_canvas_without_olive_legacy() -> Any:  # noqa: ANN401
