@@ -1691,6 +1691,26 @@ def test_probe_skips_disabled_nodes(client: Any, configured: Any) -> Any:  # noq
     assert hysteria["ok"] is None and "关闭" in hysteria["detail"]  # noqa: PT018, S101
 
 
+def test_dashboard_carries_last_diagnose_and_panel_probe(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+    """/api/dashboard 带上上次诊断与上次全量探测, 刷新页面后诊断卡靠它回显 (P4)。."""
+    first = client.get("/api/dashboard").json()
+    assert first.get("last_diagnose") is None  # noqa: S101
+    assert first.get("last_panel_probe") is None  # noqa: S101
+    diag = client.get("/api/diagnose").json()
+    body = client.get("/api/dashboard").json()
+    assert body["last_diagnose"] is not None  # noqa: S101
+    assert body["last_diagnose"]["checked_at"] == diag["checked_at"]  # noqa: S101
+    assert [c["name"] for c in body["last_diagnose"]["checks"]] == [c["name"] for c in diag["checks"]]  # noqa: S101
+    probe = client.get("/api/probe?force=1").json()
+    body = client.get("/api/dashboard").json()
+    assert body["last_panel_probe"] is not None  # noqa: S101
+    assert body["last_panel_probe"]["checked_at"] == probe["checked_at"]  # noqa: S101
+    # 单节点复检不覆盖面板侧缓存: 局部复查不代表全量状态。
+    client.get("/api/probe?force=1&node=vless-reality")
+    body = client.get("/api/dashboard").json()
+    assert body["last_panel_probe"]["checked_at"] == probe["checked_at"]  # noqa: S101
+
+
 def test_deep_probe_client_config_covers_every_tcp_node(home: Any) -> Any:  # noqa: ANN401, ARG001
     """深度体检用的客户端配置必须真的带上各节点的关键参数 (否则体检没意义)。."""
     from zeroproxy import config as cfg  # noqa: PLC0415

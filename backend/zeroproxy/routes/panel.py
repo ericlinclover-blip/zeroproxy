@@ -748,6 +748,9 @@ def dashboard(request: Request) -> Any:  # noqa: ANN401
     # Collect subprocess/filesystem observations outside the configuration lock.
     body = _dashboard_body(state, request)
     body["steps"] = state.get("steps", [])
+    # 上次诊断 / 上次面板侧探测 (P4): 刷新页面后前端靠这两个字段回显诊断卡。
+    body["last_diagnose"] = state.get("last_diagnose")
+    body["last_panel_probe"] = state.get("last_panel_probe")
     with config.locked():
         if not _require_auth(load_state(), request):
             return _err("未登录", 401)

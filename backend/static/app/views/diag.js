@@ -8,7 +8,10 @@ import { renderSteps } from "../lib/render.js";
 import { renderSidebar } from "./status.js";
 
 /* ---------------- 诊断 / 修复 ---------------- */
-$("#btn-diag").onclick = async () => {
+/* 三个入口 (一键诊断 / 节点探测 / 解锁检测) 都收敛成可 await 的具名函数:
+ * 顶栏「诊断」、卡内「运行节点探测」「刷新检测」各自复用, 「全部运行」按顺序
+ * 串联三者。单步失败自带提示、不阻断后续 —— 诊断挂了也值得看探测结果。 */
+async function runDiagnose() {
   const btn = $("#btn-diag");
   const label = btn.querySelector("span") || btn;
   const original = label.textContent;
@@ -30,12 +33,14 @@ $("#btn-diag").onclick = async () => {
   }
   btn.disabled = false;
   label.textContent = original;
-};
-export function renderChecks(res) {
+}
+$("#btn-diag").onclick = runDiagnose;
+
+export function renderChecks(res, cached = false) {
   S.diagRes = res;
   $("#btn-restore-runtime").disabled = !S.dash?.runtime?.can_restore;
   $("#diag-list").innerHTML =
-    `<div class="muted fs-sm mb-1">${esc(res.summary)} · VPS 本机检查 · ${esc(checkedAt(res.checked_at))}</div>` +
+    `<div class="muted fs-sm mb-1">${cached ? "上次检查 · " : ""}${esc(res.summary)} · VPS 本机检查 · ${esc(checkedAt(res.checked_at))}</div>` +
     (res.checks || [])
       .map(
         (c) => `<div class="check">
@@ -77,7 +82,14 @@ function renderDeviceEvidence() {
     }).join("") : "<p>未测试</p>");
 }
 
-$("#btn-diag-probe").onclick = async () => {
+function probeLines(result) {
+  return (result.nodes || []).filter((node) => node.kind !== "off").map((node) => {
+    const family = node.address_family || "地址族未确认";
+    return `<p>${esc(node.node)} · ${esc(evidenceLabels[node.scope] || "探测")} · ${esc(family)} · ${resultLabels[resultStatus(node.ok)]} · ${esc(node.detail)}</p>`;
+  }).join("");
+}
+
+async function runProbe() {
   const button = $("#btn-diag-probe");
   const list = $("#diag-probe-list");
   button.disabled = true;
@@ -85,18 +97,62 @@ $("#btn-diag-probe").onclick = async () => {
   try {
     const result = await api("/api/probe?deep=1&force=1", { timeoutMs: 90000 });
     S.diagProbes = result;
-    list.innerHTML = `<p>${esc(checkedAt(result.checked_at))}</p>` +
-      (result.nodes || []).filter((node) => node.kind !== "off").map((node) => {
-        const family = node.address_family || "地址族未确认";
-        return `<p>${esc(node.node)} · ${esc(evidenceLabels[node.scope] || "探测")} · ${esc(family)} · ${resultLabels[resultStatus(node.ok)]} · ${esc(node.detail)}</p>`;
-      }).join("");
+    list.innerHTML = `<p>${esc(checkedAt(result.checked_at))}</p>` + probeLines(result);
     renderDeviceEvidence();
   } catch (e) {
     list.textContent = "探测请求失败：" + e.message;
   } finally {
     button.disabled = false;
   }
-};
+}
+$("#btn-diag-probe").onclick = runProbe;
+
+/* 刷新页面 / 非静默重绘时用后端缓存 (S.dash.last_diagnose / last_panel_probe)
+ * 回填诊断卡, 而不是清空 (P4)。本次会话里已经跑出的新结果 (S.diagRes /
+ * S.diagProbes) 优先, 不被旧缓存覆盖; 无缓存时给引导文案, 不留白。 */
+export function renderCachedDiag() {
+  const dash = S.dash || {};
+  if (!S.diagRes) {
+    const cached = dash.last_diagnose;
+    if (cached && (cached.checks || []).length) {
+      renderChecks(cached, true);
+    } else {
+      $("#diag-list").innerHTML =
+        '<div class="note">还没运行过诊断。点顶部「诊断」单独检查, 或点本卡「全部运行」一次跑完诊断、节点探测与目标端点检测。</div>';
+      $("#diag-actions").classList.add("hidden");
+    }
+  }
+  if (!S.diagProbes) {
+    const list = $("#diag-probe-list");
+    const cached = dash.last_panel_probe;
+    if (cached && (cached.nodes || []).length) {
+      list.innerHTML = `<p>上次探测 · ${esc(checkedAt(cached.checked_at))}</p>` + probeLines(cached);
+    } else {
+      list.innerHTML =
+        '<div class="note">还没运行过节点探测。点「运行节点探测」单独测, 或「全部运行」一起测。</div>';
+    }
+  }
+}
+
+/* 「全部运行」: 一键诊断 → 深度节点探测 → 目标端点检测, 按顺序串联。
+ * 每步自带按钮态与错误提示; 单步失败不阻断后续。 */
+const diagAllBtn = $("#btn-diag-all");
+if (diagAllBtn) {
+  diagAllBtn.onclick = async () => {
+    const original = diagAllBtn.textContent;
+    diagAllBtn.disabled = true;
+    diagAllBtn.textContent = "全部运行中…";
+    try {
+      await runDiagnose();
+      await runProbe();
+      await runUnlockProbe();
+      toast("全部检查已运行完毕, 结果见诊断卡与「目标服务端点检查」");
+    } finally {
+      diagAllBtn.disabled = false;
+      diagAllBtn.textContent = original;
+    }
+  };
+}
 
 $("#btn-repair").onclick = () => openConfirm({
   title: "确认修复计划", okLabel: "执行并复检",
@@ -184,25 +240,26 @@ $("#btn-apply").onclick = async () => {
 };
 
 /* ---------------- AI / 流媒体解锁与出口纯净度检测 ---------------- */
-const unlockBtn = $("#btn-unlock-probe");
-if (unlockBtn) {
-  unlockBtn.onclick = async () => {
-    unlockBtn.disabled = true;
-    unlockBtn.textContent = "检测中…";
-    $("#unlock-summary").textContent = "正在从面板服务器直连检查目标端点；不验证设备当前路线…";
-    try {
-      const res = await api("/api/probe/unlock?force=1");
-      renderUnlock(res);
-      toast(res.summary || "检测完成");
-    } catch (e) {
-      toast("检测失败: " + e.message);
-      $("#unlock-summary").textContent = "检测失败: " + e.message;
-    } finally {
-      unlockBtn.disabled = false;
-      unlockBtn.textContent = "刷新检测";
-    }
-  };
+async function runUnlockProbe() {
+  const btn = $("#btn-unlock-probe");
+  if (!btn) return;
+  btn.disabled = true;
+  btn.textContent = "检测中…";
+  $("#unlock-summary").textContent = "正在从面板服务器直连检查目标端点；不验证设备当前路线…";
+  try {
+    const res = await api("/api/probe/unlock?force=1");
+    renderUnlock(res);
+    toast(res.summary || "检测完成");
+  } catch (e) {
+    toast("检测失败: " + e.message);
+    $("#unlock-summary").textContent = "检测失败: " + e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "刷新检测";
+  }
 }
+const unlockBtn = $("#btn-unlock-probe");
+if (unlockBtn) unlockBtn.onclick = runUnlockProbe;
 
 export function renderUnlock(res) {
   if (!res) return;

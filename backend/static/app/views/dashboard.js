@@ -20,6 +20,7 @@ import { renderChain } from "./chain.js";
 import { renderClients } from "./clients.js";
 import { renderWireguard } from "./wireguard.js";
 import { loadUpdate, renderUpdate } from "./update.js";
+import { renderCachedDiag } from "./diag.js";
 import { renderPanel } from "./panel.js";
 import { renderTriage } from "./triage.js";
 
@@ -142,7 +143,8 @@ export function renderDash(quiet) {
   renderTaskHistory(S.dash.recent_jobs, S.dash.runtime);
   if (!S.updateInfo) loadUpdate(false);
   else renderUpdate();
-  if (!quiet) { $("#diag-list").innerHTML = ""; $("#diag-actions").classList.add("hidden"); }
+  // 诊断卡不再盲清空: 用后端缓存的上次结果回填 (P4), 无缓存时给引导文案。
+  if (!quiet) renderCachedDiag();
   restoreDraftInputs(drafts);
 }
 

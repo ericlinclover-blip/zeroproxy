@@ -238,6 +238,16 @@ def _diagnose(state: dict) -> list[dict]:  # noqa: C901, PLR0912, PLR0915
 
     return checks
 
+def _diagnose_result(checks: list[dict]) -> dict:
+    """诊断结果载荷 (diagnose 与 repair 复检共用, 保证持久化格式一致)。."""
+    return {
+        "ok": all(c["ok"] for c in checks),
+        "checks": checks,
+        "checked_at": int(time.time()),
+        "summary": f"{sum(1 for c in checks if c['ok'])}/{len(checks)} 项通过",
+    }
+
+
 @router.get("/api/diagnose")
 def diagnose(request: Request) -> Any:  # noqa: ANN401
     """diagnose。."""
@@ -248,12 +258,15 @@ def diagnose(request: Request) -> Any:  # noqa: ANN401
     # 诊断要跑 TCP 探测 / tls 握手 / 每条链的探活 / `xray -test` / wg 状态, 秒级 ——
     # 放在 config.locked() 里会把登录、心跳、订阅全部堵住 (本文件 469-471 行自己定的规矩)。
     checks = _diagnose(state)
-    return {
-        "ok": all(c["ok"] for c in checks),
-        "checks": checks,
-        "checked_at": int(time.time()),
-        "summary": f"{sum(1 for c in checks if c['ok'])}/{len(checks)} 项通过",
-    }
+    result = _diagnose_result(checks)
+    # 持久化上次诊断 (P4): 刷新页面后诊断卡回显上次结果与时间, 而不是空白。
+    # 仿 repair() 的先例: fresh = load_state() + save_state —— 不拿上面读到的
+    # 旧 state 直接写, 避免覆盖诊断期间发生的并发写。
+    with config.locked():
+        fresh = load_state()
+        fresh["last_diagnose"] = result
+        save_state(fresh)
+    return result
 
 @router.get("/api/diagnose/bundle")
 def diagnose_bundle(request: Request) -> Any:  # noqa: ANN401
@@ -305,6 +318,9 @@ def repair(request: Request) -> Any:  # noqa: ANN401
     with config.locked():
         fresh = load_state()
         fresh["steps"] = steps
+        # 复检结果也进缓存 (P4): 修复后刷新页面, 诊断卡回显的是修复后的复检,
+        # 而不是修复前的旧诊断。
+        fresh["last_diagnose"] = _diagnose_result(checks)
         save_state(fresh)
     return {"ok": all(c["ok"] for c in checks), "steps": steps, "checks": checks}
 
@@ -394,6 +410,14 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = "") -> An
             (kind == "deep" and node_id not in ("vless-ws", "trojan"))
             else None
         )
+    if not node:
+        # 持久化面板侧全量探测 (P4): 刷新页面后诊断卡回显上次探测与时间。
+        # 单节点复检 (node=...) 不覆盖 —— 局部复查不代表全量状态。
+        # 仿 repair() 先例: fresh = load_state() + save_state, 避免覆盖并发写。
+        with config.locked():
+            fresh = load_state()
+            fresh["last_panel_probe"] = body
+            save_state(fresh)
     with _PROBE_LOCK:
         _PROBE_CACHE[key] = {"at": time.time(), "body": body}
     return body

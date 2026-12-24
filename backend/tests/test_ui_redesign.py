@@ -67,6 +67,37 @@ def test_connection_field_caption_has_no_orphan_number() -> Any:  # noqa: ANN401
     assert "03 / EGRESS" in html, "hop 03 编号丢失"  # noqa: S101
 
 
+def test_diag_card_caches_last_results_and_runs_all() -> Any:  # noqa: ANN401
+    """诊断卡缓存回显 + 「全部运行」串联三入口 + 无缓存空状态引导 (P4)。."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    assert 'id="btn-diag-all"' in html  # noqa: S101
+    diag_js = (VIEWS / "diag.js").read_text(encoding="utf-8")
+    # 三个入口收敛为可 await 的具名函数, 「全部运行」按顺序串联。
+    assert "async function runDiagnose()" in diag_js  # noqa: S101
+    assert "async function runProbe()" in diag_js  # noqa: S101
+    assert "async function runUnlockProbe()" in diag_js  # noqa: S101
+    assert "diagAllBtn.onclick" in diag_js  # noqa: S101
+    # 缓存渲染: renderChecks 带 cached 标记; 缓存字段来自 /api/dashboard 载荷。
+    assert "function renderChecks(res, cached" in diag_js  # noqa: S101
+    assert "last_diagnose" in diag_js  # noqa: S101
+    assert "last_panel_probe" in diag_js  # noqa: S101
+    # 无缓存时给引导文案, 不留白。
+    assert "还没运行过诊断" in diag_js  # noqa: S101
+    assert "还没运行过节点探测" in diag_js  # noqa: S101
+    # dashboard 重绘不再盲清空诊断卡, 改走缓存渲染。
+    dash_js = (VIEWS / "dashboard.js").read_text(encoding="utf-8")
+    assert "renderCachedDiag" in dash_js  # noqa: S101
+    assert '$("#diag-list").innerHTML = "";' not in dash_js  # noqa: S101
+    # 后端: dashboard 载荷带两个缓存字段; diagnose/repair/probe 都持久化。
+    routes = ROOT / "backend" / "zeroproxy" / "routes"
+    panel_py = (routes / "panel.py").read_text(encoding="utf-8")
+    assert 'body["last_diagnose"]' in panel_py  # noqa: S101
+    assert 'body["last_panel_probe"]' in panel_py  # noqa: S101
+    diag_py = (routes / "diagnostics.py").read_text(encoding="utf-8")
+    assert 'fresh["last_diagnose"]' in diag_py  # noqa: S101
+    assert 'fresh["last_panel_probe"]' in diag_py  # noqa: S101
+
+
 def test_liquid_glass_tokens_and_ambient_canvas_without_olive_legacy() -> Any:  # noqa: ANN401
     """test_liquid_glass_tokens_and_ambient_canvas_without_olive_legacy。."""
     tokens = (STYLE / "tokens.css").read_text(encoding="utf-8")
