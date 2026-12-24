@@ -595,7 +595,7 @@ func currentPerf(dir, initd string) perfResp {
 		busy = "1"
 	}
 	live := "0"
-	if daeRunning(initd) {
+	if daeRunning(initd, dir) {
 		live = "1"
 	}
 	caps := readCaps(dir)

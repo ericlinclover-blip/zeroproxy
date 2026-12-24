@@ -60,7 +60,7 @@ type snapshot struct {
 func snapshotAt(cfg commonConfig) snapshot {
 	dir := cfg.dir
 	caps := capsFrom(dir)
-	mode, covered := liveMode(cfg.initd)
+	mode, covered := liveMode(cfg.initd, dir)
 	why := ""
 	if mode == "none" {
 		// 一级都没接管时把**每一级为什么不行**都带上: 只报"选中的那一级"会漏掉关键信息。

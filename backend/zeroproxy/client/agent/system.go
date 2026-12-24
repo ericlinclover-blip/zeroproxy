@@ -106,10 +106,12 @@ func isLANIP(ip string) bool {
 // 否则面板、路由界面、CLI 会各说各话。
 // initd 是内核的 init 脚本路径; **性能模式那一个**按同样的约定取 (zeroproxy → zeroproxy-perf),
 // 于是 dae 的"在不在"有一条不依赖 /proc 的退路 (macOS 上没有 /proc, 而真机上 procd 才是权威)。
-func liveMode(initd string) (mode string, covered string) {
+// dir 是运行目录 —— dae 的命令行判据要按它拼路径: 真机上 dae 在 <dir>/perf/ 而 initd 在
+// /etc/init.d/, 从 initd 推不出来。
+func liveMode(initd, dir string) (mode string, covered string) {
 	// 性能模式排第一: 它开着的时候 mihomo 是停的 (下面几条都不会命中), 但顺序上先说清楚 ——
 	// "谁在接管"是界面上最该回答的问题。判据同样是现场: dae 进程在不在。
-	if daeRunning(initd) {
+	if daeRunning(initd, dir) {
 		return "ebpf", "full"
 	}
 	if ok(probeTimeout, "ip", "link", "show", "zp-tun") {
@@ -124,33 +126,59 @@ func liveMode(initd string) (mode string, covered string) {
 	return "none", "none"
 }
 
-// daeRunning 判断性能模式的内核 (dae) 在不在。三条判据, 与 perf.sh 的 zp_perf_live 同一套
-// 优先级 (进程优先, 服务兜底) —— 两边必须给出同一个答案, 否则界面与命令行又会对不上:
-//   1. 有 pidof → 只认它 (busybox 上就有; 路由器上 fork 一次不贵, 而它最直接);
-//   2. 没有 pidof 但有 /proc → 直接翻 comm, 不起进程 (每一次界面轮询都会走到这里);
-//   3. 两者都没有 (macOS 这类) → 问性能模式自己的服务 (真机上 procd 才是权威)。
-func daeRunning(initd string) bool {
+// daeRunning 判断性能模式的内核 (dae) 在不在。判据与 perf.sh 的 zp_perf_live / luci/cgi 的
+// live 探针同一套优先级 (进程优先, 服务兜底) —— 三处必须给出同一个答案, 否则界面与命令行
+// 又会对不上:
+//  1. 有 pidof → 先用它 (busybox 上就有; 路由器上 fork 一次不贵, 而它最直接)。打不中**不判死**:
+//     脚本形态的 dae (演练替身、个别固件的启动脚本) comm 是 sh, pidof 永远打不中, 必须继续
+//     往下按命令行找 —— 旧写法"有 pidof → 只认它"就是在这个形态上与 shell 侧分叉的根源;
+//  2. 有 /proc (Linux) → 先翻 comm (真机 ELF 形态, 快路不起进程), 再扫 cmdline (pgrep -f 的
+//     等价物)。模式按运行目录拼 (<dir>/perf/dae run): 真机上 dae 在 /etc/zeroproxy/perf/ 而
+//     initd 在 /etc/init.d/, 从 initd 推不出来;
+//  3. 上面全部落空 (含没有 pidof 也没有 /proc 的机器, macOS 这类) → 问性能模式自己的服务
+//     (真机上 procd 才是权威)。服务也说不在, 才是真不在 —— 旧写法在 comm 落空时直接
+//     return false, 这条退路永远轮不到。
+func daeRunning(initd, dir string) bool {
 	if path, err := exec.LookPath("pidof"); err == nil {
-		_, good := run(probeTimeout, path, "dae")
-		return good
+		if _, good := run(probeTimeout, path, "dae"); good {
+			return true
+		}
+		// pidof 打不中不判死: 往下走命令行扫描 (脚本形态的 dae comm 不是 dae)。
 	}
 	if entries, err := os.ReadDir("/proc"); err == nil {
-		for _, entry := range entries {
-			name := entry.Name()
-			if name == "" || name[0] < '0' || name[0] > '9' {
-				continue
-			}
-			comm, err := os.ReadFile(filepath.Join("/proc", name, "comm"))
-			if err != nil {
-				continue
-			}
-			if strings.TrimSpace(string(comm)) == "dae" {
-				return true
-			}
+		if daeProcRunning("/proc", entries, dir) {
+			return true
 		}
-		return false
+		// 进程扫描落空也不判死: 回落服务 (与 shell 侧一致 —— 进程判据只是更快的路)。
 	}
 	return ok(probeTimeout, initd+"-perf", "running")
+}
+
+// daeProcRunning 翻 /proc 的进程条目: comm==dae 即真 (真机 ELF 形态的快路); 否则看 cmdline
+// 是否含 "<dir>/perf/dae run" (脚本形态的兜底, pgrep -f 的等价物)。cmdline 以 NUL 分隔参数,
+// 先转空格再匹配 —— pgrep -f 匹配的也是空白连接的命令行。
+// procRoot 与 entries 分参: 本机 (macOS) 没有 /proc, 单测用假目录驱动这段逻辑;
+// 真 /proc 路径由 CI 的 drill 实跑验证。
+func daeProcRunning(procRoot string, entries []os.DirEntry, dir string) bool {
+	pat := filepath.Join(dir, "perf", "dae") + " run"
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "" || name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		comm, err := os.ReadFile(filepath.Join(procRoot, name, "comm"))
+		if err == nil && strings.TrimSpace(string(comm)) == "dae" {
+			return true
+		}
+		cmdline, err := os.ReadFile(filepath.Join(procRoot, name, "cmdline"))
+		if err != nil {
+			continue
+		}
+		if strings.Contains(strings.ReplaceAll(string(cmdline), "\x00", " "), pat) {
+			return true
+		}
+	}
+	return false
 }
 
 // wanBytes 是 WAN 口的收+发字节数。界面那块表盘的转速就是它算出来的 —— 真流量才有转速,
