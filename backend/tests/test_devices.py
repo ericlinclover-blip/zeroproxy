@@ -2914,7 +2914,7 @@ def test_datapath_wiring_is_complete_and_caps_says_what_it_chose(tmp_path: Any) 
     defined = set(re.findall(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{", text, re.M))  # noqa: FURB167
     needed = {
         "kernel_ge", "lan_iface", "nft_ok", "tproxy_ok", "tun_ok", "redirect_ok", "ebpf_ok",
-        "choose_datapath", "set_datapath", "write_caps", "caps_write",
+        "ip6tables_ok", "choose_datapath", "set_datapath", "write_caps", "caps_write",
         "rung_usable", "ladder_below",
         "datapath_live", "wait_datapath", "apply_datapath", "downgrade_datapath",
         "tun_retry_without_redirect",
@@ -2923,16 +2923,17 @@ def test_datapath_wiring_is_complete_and_caps_says_what_it_chose(tmp_path: Any) 
 
     # 二、真的跑一遍: 挑级 → 写 caps → 换级 → 再写 caps
     parts = []
-    for name in ("caps_write", "write_caps", "compute_ipv6_cap", "set_datapath", "choose_datapath"):
+    for name in ("caps_write", "write_caps", "ip6tables_ok", "compute_ipv6_cap", "set_datapath", "choose_datapath"):
         match = re.search(rf"^{name}\(\) \{{.*?\n\}}", text, re.S | re.M)  # noqa: FURB167
         assert match, f"安装脚本里应当有 {name}"  # noqa: S101
         parts.append(match.group(0))
     root = str(tmp_path)
     script = (
         f'ZP_DIR="{root}"\n'
-        # 排除 /usr/sbin: compute_ipv6_cap 用 command -v ip6tables 探测, GitHub runner
-        # 上有而 macOS/精简容器上没有 —— 统一成"没有"才能锁定同一分支 (redirect 只能
-        # v4 且必须说出原因)。其余探测全走 NET_* 环境变量, 不受 PATH 影响。
+        # 排除 /usr/sbin: ip6tables_ok (compute_ipv6_cap 调用) 第一步就是 command -v
+        # ip6tables, GitHub runner 上有而 macOS/精简容器上没有 —— 统一成"没有"才能
+        # 锁定同一分支 (redirect 只能 v4 且必须说出原因)。其余探测全走 NET_* 环境
+        # 变量, 不受 PATH 影响。
         'PATH=/usr/bin:/bin\n'
         "NET_TUN=1; NET_NFT=1; NET_TPROXY=1; NET_REDIRECT=1; NET_EBPF=0\n"
         'CAPS_WHY_TUN=""; CAPS_WHY_TPROXY="tproxy 不行"; CAPS_WHY_REDIRECT=""; CAPS_WHY_EBPF="内核太老"\n'

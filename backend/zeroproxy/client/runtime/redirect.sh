@@ -68,16 +68,39 @@ zp_redirect_guard() {
     done
 }
 
+# ip6tables 到底**能不能用** —— 存在不等于能用: 容器里、没有 CAP_NET_ADMIN 的机器上,
+# 命令在而规则下不去 (演练 CI 机就是这个形状, 只看存在会把"没接管"误判成"接管了")。
+# 判据与其余各级同一个道理: 真下一条规则看看。建临时链 → 加一条 → 清干净;
+# 链已存在 (上一轮探测的遗留) 时, 能加规则也算能用。
+zp_ip6tables_works() {
+    command -v ip6tables >/dev/null 2>&1 || return 1
+    _ip6n="$(ip6tables -t filter -N zp_probe6 2>&1)" || {
+        case "$_ip6n" in
+            *exist*) ;;   # 链已存在 = 上一轮探测的遗留, 继续验"能不能下规则"
+            *) return 1 ;;
+        esac
+    }
+    ip6tables -t filter -A zp_probe6 -p tcp -j ACCEPT >/dev/null 2>&1 || {
+        ip6tables -t filter -F zp_probe6 >/dev/null 2>&1 || true
+        ip6tables -t filter -X zp_probe6 >/dev/null 2>&1 || true
+        return 1
+    }
+    ip6tables -t filter -F zp_probe6 >/dev/null 2>&1 || true
+    ip6tables -t filter -X zp_probe6 >/dev/null 2>&1 || true
+    return 0
+}
+
 # 没有 ip6tables 的老固件: 公网 IPv6 会**直接漏出** —— 这一档对 v6 的接管不存在,
 # 局域网设备的 v6 流量原样转发出去, 目标网站看到真实 v6 地址 (与 TPROXY 档的 v6_guard
-# 是同一个问题, 见 tproxy.nft 的注释)。有 ip6tables 时 v6 已被上面同一套规则接管,
-# 不需要守卫。fw4 系统都带 nft (fw4 本身就是 nftables), 用 nft 补一条拒绝守卫,
+# 是同一个问题, 见 tproxy.nft 的注释)。ip6tables **真能用**时 v6 已被上面同一套规则
+# 接管, 不需要守卫 (命令在而规则下不去的机器不算 —— 见 zp_ip6tables_works)。
+# fw4 系统都带 nft (fw4 本身就是 nftables), 用 nft 补一条拒绝守卫,
 # 让双栈应用回落 IPv4; 连 nft 都没有就如实放弃 —— caps ipv6=0 已记录, 面板会写
 # "IPv6 未接管", 不假装。direct 模板不拒绝 (用户明确选了不代理)。
 # 语义与 tproxy.sh 的 ZP_BLOCK_IPV6 完全一致: 只拒绝**公网** v6 的转发,
 # 非局域网口进来的与目的是私有/链路本地 v6 的不碰。
 zp_redirect_v6_guard() {
-    command -v ip6tables >/dev/null 2>&1 && return 0
+    zp_ip6tables_works && return 0
     command -v nft >/dev/null 2>&1 || return 0
     if grep -q '^# 分流模板: direct ' "${ZP_DIR:-/etc/zeroproxy}/config.yaml" 2>/dev/null; then
         return 0
@@ -155,4 +178,6 @@ zp_redirect_apply() {
 zp_redirect_live() { iptables -t nat -L zp_router >/dev/null 2>&1; }
 
 # 这一档能不能一并接管 IPv6 (没有 ip6tables 的老固件不行)。给安装脚本写 caps 用。
-zp_redirect_v6() { command -v ip6tables >/dev/null 2>&1 && return 0 || return 1; }
+# 判据从"命令在不在"换成"规则下不下得去" (zp_ip6tables_works) —— 容器 / 无权限的
+# 机器上命令在而规则下不去, 让位给 nft 守卫才是实话。
+zp_redirect_v6() { zp_ip6tables_works && return 0 || return 1; }

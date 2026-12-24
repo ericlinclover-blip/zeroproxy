@@ -1260,6 +1260,32 @@ redirect_ok() {
     return 1
 }
 
+# ip6tables 到底能不能用 —— 存在不等于能用: 容器里、没有 CAP_NET_ADMIN 的机器上命令
+# 在而规则下不去 (演练 CI 机就是这个形状, compute_ipv6_cap 以前只看存在, 把"没接管"
+# 误判成"接管了")。判据与 redirect_ok 同一个道理: 真下一条规则看看。
+ip6tables_ok() {
+    PROBE_WHY=""
+    if ! command -v ip6tables >/dev/null 2>&1; then
+        PROBE_WHY="本机没有 ip6tables 命令"
+        return 1
+    fi
+    _ip6_err="$(ip6tables -t filter -N zp_probe6 2>&1)" || {
+        case "$_ip6_err" in
+            *exist*) ;;   # 链已存在 (上一轮探测的遗留), 继续验"能不能下规则"
+            *) PROBE_WHY="ip6tables 用不了: $(err_line "$_ip6_err")"; return 1 ;;
+        esac
+    }
+    if ! _ip6_err="$(ip6tables -t filter -A zp_probe6 -p tcp -j ACCEPT 2>&1)"; then
+        PROBE_WHY="ip6tables 规则下不去: $(err_line "$_ip6_err")"
+        ip6tables -t filter -F zp_probe6 2>/dev/null || true
+        ip6tables -t filter -X zp_probe6 2>/dev/null || true
+        return 1
+    fi
+    ip6tables -t filter -F zp_probe6 2>/dev/null || true
+    ip6tables -t filter -X zp_probe6 2>/dev/null || true
+    return 0
+}
+
 # ---------------------------------------------------------------- 内核 BTF (CO-RE 类型信息)
 # 不带 CONFIG_DEBUG_INFO_BTF 编译的固件没有 /sys/kernel/btf/vmlinux, 于是 CO-RE eBPF
 # (dae / daed 那一类, 也是"性能档"的候选) 加载不起来 —— 真机 (GL-MT3600BE · 25.12.5)
@@ -1587,11 +1613,12 @@ compute_ipv6_cap() {
         tun)    NET_IPV6=1 ;;
         tproxy) if nft_v6_ok; then NET_IPV6=1; else CAPS_WHY_IPV6="$PROBE_WHY"; fi ;;
         redirect)
-            if command -v ip6tables >/dev/null 2>&1; then NET_IPV6=1
+            if ip6tables_ok; then NET_IPV6=1
             elif command -v nft >/dev/null 2>&1; then
-                # 没有 ip6tables 时 v6 仍然不进代理 (NET_IPV6=0 是实话), 但zp_redirect_v6_guard
-                # 会拒绝公网 v6 转发 —— 双栈应用回落 IPv4, 不再静默漏出。
-                CAPS_WHY_IPV6="本机没有 ip6tables (老固件), IPv6 不进代理; 公网 v6 转发由守卫拒绝, 双栈应用回落 IPv4"
+                # 没有 ip6tables (或命令在而规则下不去) 时 v6 仍然不进代理
+                # (NET_IPV6=0 是实话), 但 zp_redirect_v6_guard 会拒绝公网 v6 转发 ——
+                # 双栈应用回落 IPv4, 不再静默漏出。
+                CAPS_WHY_IPV6="本机没有能用的 ip6tables (老固件或容器), IPv6 不进代理; 公网 v6 转发由守卫拒绝, 双栈应用回落 IPv4"
             else
                 CAPS_WHY_IPV6="本机没有 ip6tables 也没有 nft, 局域网 IPv6 会直接出去"; fi
             ;;
