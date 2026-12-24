@@ -61,7 +61,7 @@ os.environ.setdefault("ZP_CHANGE_GUARD_AUTO", "0")
 
 DOMAIN = "proxy.example.com"
 USERNAME = "admin"
-PASSWORD = "s3cretpass"  # noqa: S105
+PASSWORD = "s3cretpass-2026"  # noqa: S105
 
 
 @pytest.fixture()  # noqa: PT001

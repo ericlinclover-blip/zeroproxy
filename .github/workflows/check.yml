@@ -19,6 +19,18 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: python -m pip install -r backend/requirements-dev.txt
+      # 真实内核解锁: 17 个 skipif 测试 (xray -test / 真 hysteria 进程) 以前只在
+      # 开发机跑。CI 下载两个官方二进制 (~30MB), 让「核心升级后配置仍合法」这条
+      # 守卫在每次 push 都生效 —— 26.12.22 嵌套出站被拒那种事故不再漏到线上。
+      - name: Fetch real kernel binaries
+        run: |
+          mkdir -p /tmp/zpk
+          curl -fsSL --retry 3 -o /tmp/zpk/xray.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
+          unzip -q -o /tmp/zpk/xray.zip -d /tmp/zpk xray
+          curl -fsSL --retry 3 -o /tmp/zpk/hysteria https://github.com/HyNetworks/hysteria/releases/latest/download/hysteria-linux-amd64
+          chmod +x /tmp/zpk/xray /tmp/zpk/hysteria
+          echo "ZP_XRAY_BIN=/tmp/zpk/xray" >> "$GITHUB_ENV"
+          echo "ZP_HYSTERIA2_BIN=/tmp/zpk/hysteria" >> "$GITHUB_ENV"
       - run: python -m pytest backend/tests -q -rs
 
   lint:

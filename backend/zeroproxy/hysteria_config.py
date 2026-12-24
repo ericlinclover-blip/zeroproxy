@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 
 import yaml
 
@@ -91,6 +92,33 @@ def _yaml_str(value: str) -> str:
     return f'"{escaped}"'
 
 
+#: Hysteria 流量统计 API 的默认端口起点 (只绑回环, 面板本机轮询用)。
+HYSTERIA_STATS_PORT_BASE = 39900
+
+
+def ensure_hysteria_stats(state: dict) -> tuple[int, str]:
+    """返回 Hysteria 流量统计 API 的固定端口与 secret, 首次调用时生成并写入 state。.
+
+    面板轮询与服务端必须用同一组值: 生成后随 state.json 落盘 (见
+    write_hysteria_config), 之后每次生成都复用 —— 不能每次随机, 否则
+    面板按旧端口轮询、hysteria 听新端口, 永远查不到数。
+    """
+    stats = state.get("hysteria_stats")
+    if isinstance(stats, dict):
+        port = int(stats.get("port") or 0)
+        secret = str(stats.get("secret") or "")
+        if port and secret:
+            return port, secret
+    from . import services  # noqa: PLC0415
+
+    port = HYSTERIA_STATS_PORT_BASE
+    while port < HYSTERIA_STATS_PORT_BASE + 100 and not services.port_available(port, "tcp"):
+        port += 1
+    secret = secrets.token_urlsafe(24)
+    state["hysteria_stats"] = {"port": port, "secret": secret}
+    return port, secret
+
+
 def build_hysteria_config(state: dict) -> str:
     """build_hysteria_config。."""
     enabled = state.get("nodes", {}).get("hysteria2", True)
@@ -132,6 +160,11 @@ def build_hysteria_config(state: dict) -> str:
     if obfs:
         conf += yaml.safe_dump({"obfs": obfs}, sort_keys=False)
     conf += yaml.safe_dump({"quic": QUIC_DEFAULTS}, sort_keys=False)
+    stats_port, stats_secret = ensure_hysteria_stats(state)
+    conf += yaml.safe_dump(
+        {"trafficStats": {"listen": f"127.0.0.1:{stats_port}", "secret": stats_secret}},
+        sort_keys=False,
+    )
     return conf
 
 
@@ -168,6 +201,15 @@ def validate(config_text: str) -> list[str]:  # noqa: C901, PLR0912, PLR0915
                 if not 1 <= int(port) <= 65535:  # noqa: PLR2004
                     problems.append(f"listen 里的端口超出范围: {port}")
                     break
+
+    stats = data.get("trafficStats")
+    if stats is not None and (
+        not isinstance(stats, dict)
+        or not str(stats.get("listen") or "").strip()
+        or not str(stats.get("secret") or "").strip()
+    ):
+        # 「有就必须完整」: listen / secret 缺一个, 面板轮询就永远查不到数。
+        problems.append("trafficStats 段不完整 (listen / secret 必填)")
 
     auth = data.get("auth")
     if not isinstance(auth, dict):
@@ -231,3 +273,6 @@ def write_hysteria_config(state: dict) -> None:
     os.makedirs(p["hysteria_dir"], exist_ok=True)  # noqa: PTH103
     device_credentials.write_hysteria_auth(state)
     config.atomic_write_text(p["hysteria_config"], build_hysteria_config(state), mode=0o600)
+    # build 可能刚生成了 trafficStats 端口/secret —— 必须与配置文件同落盘,
+    # 否则面板重启后 state 里没有它, 轮询端口对不上配置里的监听端口。
+    config.save_state(state)

@@ -51,6 +51,8 @@ def test_setup_validation(client: Any, token: Any) -> Any:  # noqa: ANN401
     base = {"username": USERNAME, "password": PASSWORD, "token": token}
     assert client.post("/api/setup", json={**base, "domain": "not a domain"}).status_code == 400  # noqa: PLR2004, S101
     assert client.post("/api/setup", json={**base, "domain": DOMAIN, "password": "123"}).status_code == 400  # noqa: PLR2004, S101
+    # v5.4.0 密码下限 6 -> 12: 11 位也要挡下来
+    assert client.post("/api/setup", json={**base, "domain": DOMAIN, "password": "***"}).status_code == 400  # noqa: PLR2004, S101
     assert client.post("/api/setup", json={**base, "domain": DOMAIN, "username": "a"}).status_code == 400  # noqa: PLR2004, S101
 
 
@@ -76,7 +78,7 @@ def test_setup_empty_domain_falls_back_to_public_ip(client: Any, token: Any, hom
     assert "listen 443 ssl" not in conf  # noqa: S101
     assert all(port != 443 for port, _proto, _name in apply._wanted_ports(state))  # noqa: S101, SLF001, PLR2004
     # 面板 8899 入口还在 (IP + 自签证书): 用户靠它进面板
-    assert f"listen {config.PANEL_PORT} ssl;" in conf  # noqa: S101
+    assert f"listen {config.PANEL_PORT} ssl http2;" in conf  # noqa: S101
 
     nodes = {n["id"]: n for n in body["nodes"]}
     assert nodes["vless-ws"]["enabled"] is False  # noqa: S101
@@ -4326,7 +4328,7 @@ def test_renew_letsencrypt_refreshes_not_after_and_forces_renewal(configured: An
     assert ok, detail  # noqa: S101
     certbot = [c for c in calls if c and c[0] == "certbot"][0]  # noqa: RUF015
     assert "--force-renewal" in certbot and "--cert-name" in certbot  # noqa: PT018, S101
-    # generate_self_signed 的 not_after 是 now+3650 天, 必须已回读覆盖旧的 5 天
+    # generate_self_signed 的 not_after 是 now+398 天, 必须已回读覆盖旧的 5 天
     assert state["cert"]["not_after"] > int(time.time()) + 300 * 86400  # noqa: S101
 
 
@@ -4389,6 +4391,25 @@ def test_cert_auto_renew_triggers_within_fourteen_days(configured: Any, monkeypa
         config.save_state(state)
     main._cert_once()  # noqa: SLF001
     assert calls == [1]  # 40 天: 不续  # noqa: S101
+
+
+def test_cert_auto_renew_covers_selfsigned(configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """v5.4.0: selfsigned 也纳入自动轮换 —— 纯 IP 部署不再十年不换证书。."""
+    import time  # noqa: PLC0415
+
+    from zeroproxy import main, services  # noqa: PLC0415
+
+    calls = []
+    monkeypatch.setattr(services, "renew_cert", lambda st: calls.append(1) or (True, "ok"))  # noqa: ARG005
+    state = config.load_state()
+    state["cert"] = {
+        "type": "selfsigned", "cert_file": "", "key_file": "",
+        "not_after": int(time.time()) + 10 * 86400,
+    }
+    with config.locked():
+        config.save_state(state)
+    main._cert_once()  # noqa: SLF001
+    assert calls == [1]  # noqa: S101
 
 
 def test_diagnose_bundle_excludes_secrets(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001

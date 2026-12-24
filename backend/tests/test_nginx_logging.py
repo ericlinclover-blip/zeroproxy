@@ -74,8 +74,8 @@ def test_domain_tls_block_does_not_emit_a_literal_backslash(home: Any) -> Any:  
     conf = _conf(home)
     lines = conf.splitlines()
     assert "\\" not in lines  # noqa: S101
-    assert "listen 443 ssl;" in conf  # noqa: S101
-    tls_at = next(i for i, line in enumerate(lines) if line.strip() == "listen 443 ssl;")
+    assert "listen 443 ssl http2;" in conf  # noqa: S101
+    tls_at = next(i for i, line in enumerate(lines) if line.strip() == "listen 443 ssl http2;")
     assert lines[tls_at - 1].strip() == "server {"  # noqa: S101
 
 

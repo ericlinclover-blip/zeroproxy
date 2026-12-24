@@ -26,7 +26,7 @@ def _seed_configured_panel() -> dict:
     state["subscription_token"] = state["subscription_token"] or "subscription-token-for-tests"
     state["trojan_password"] = state["trojan_password"] or "trojan-password"
     state["hysteria_password"] = state["hysteria_password"] or "hysteria-password"
-    state["admin"] = {"username": "admin", "password_hash": crypto.hash_password("s3cretpass")}
+    state["admin"] = {"username": "admin", "password_hash": crypto.hash_password("s3cretpass-2026")}
     config.save_state(state)
     return config.load_state()
 
@@ -328,7 +328,7 @@ def test_failed_rollback_does_not_publish_unconfirmed_desired_subscription(clien
     state["ports"]["reality"] = 12345
     state["runtime"] = {"status": "failed", "rollback_state": "failed"}
     config.save_state(state)
-    client.post("/api/login", json={"username": "admin", "password": "s3cretpass"})
+    client.post("/api/login", json={"username": "admin", "password": "s3cretpass-2026"})
     served = apply.subscription_state(config.load_state())
     assert served["ports"]["reality"] == good_port  # noqa: S101
     sub = client.get(f"/sub/{token}?format=clash")

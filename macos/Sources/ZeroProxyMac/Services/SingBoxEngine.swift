@@ -248,10 +248,12 @@ final class SingBoxEngine {
             "external_controller": "127.0.0.1:\(clashAPIPort)",
             "secret": apiSecret,
         ]
+        // store_rdrc 在 sing-box 1.14 弃用、1.16 移除; 官方迁移方案是 store_dns
+        // (把完整 DNS 缓存持久化到缓存文件)。1.14.x 两者都认, 1.16 只有后者。
         experimental["cache_file"] = [
             "enabled": true,
             "path": cacheDBURL.path,
-            "store_rdrc": true,
+            "store_dns": true,
         ]
         obj["experimental"] = experimental
 

@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.3.16**（**加固小批**：口令哈希 PBKDF2 提到 60 万轮（3 段老格式钉死历史迭代数，存量按登录自动 rehash）；引导期 nginx 加 `access_log off`（初始化 `?token=` 不再落访问日志）；CI 安装演练加 `ZP_FORCE_DEV=1`（GitHub runner 有 systemd 时 setup 走生产路径 500 的根因）；Mac 客户端 1.3.6 —— 热重载失败回滚 / 缓存配置 0600 / Keychain 原地更新 / unpair 与切模式 busy 互斥 / 流量 WS 退避重连；构建脚本版本与架构校验。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.4.0**（**加固小批 · 深度体检五项 P0 快赢落地**：密码下限 6 → 12（存量短密码不受影响——登录走哈希比对不查长度，改密码/重新初始化时才要求）；自签证书 3650 → 398 天并纳入自动轮换（无 certbot 的纯 IP 部署也定期重签 + 重载服务，Apple 生态把 398 天当 TLS 证书有效期上限）；nginx 全部 TLS listen 开 HTTP/2（含引导期配置）；Hysteria 2 自带流量统计 API 接入（闭合 hysteria 节点流量在仪表盘永远 0 B 的缺口，方向语义经上游集成测试核实，端口/secret 随配置同落盘）；Mac 客户端 1.3.7 —— sing-box `store_rdrc` 按官方迁移指引改 `store_dns`（1.16 移除该项）；CI 解锁真实内核门禁（17 个 skipif 测试每次 push 都跑 xray / hysteria / sing-box，不再只在开发机）。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

@@ -1340,7 +1340,7 @@ export const DICT = Object.freeze({
   "设备端连接": "Device-side connection",
   "设备说明": "Device description",
   "设备进程": "Device process",
-  "设置 6–128 位密码": "Set a 6–128 character password",
+  "设置 12–128 位密码": "Set a 12–128 character password",
   "设置和设备授权临时应用 90 秒；请测试后在顶部保留变更。未确认的删除或轮换会恢复旧授权。": "Settings and device authorizations apply temporarily for 90 seconds; test, then keep the changes at the top. Unconfirmed deletions or rotations restore the old authorization.",
   "设置失败:": "Save failed: ",
   "访问被拒绝": "Access denied",

@@ -415,9 +415,14 @@ def local_addresses() -> set[str]:
 
 
 def generate_self_signed(
-    host: str, cert_path: str, key_path: str, days: int = 3650,
+    host: str, cert_path: str, key_path: str, days: int = 398,
 ) -> tuple[bool, str]:
-    """生成自签名证书 (域名或 IP)。certbot 不可用时的兜底方案。."""
+    """生成自签名证书 (域名或 IP)。certbot 不可用时的兜底方案。.
+
+    398 天不是随便选的: Apple 自 2020 年起把 TLS 证书最长有效期压到 398 天,
+    浏览器/系统对超长有效期证书的信任逐年下降。以前是 3650 天 (十年) ——
+    配合 _cert_once 的自动轮换 (v5.4.0 起 selfsigned 也纳入) 才能活下来。.
+    """
     try:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         if is_domain(host):
@@ -565,7 +570,7 @@ def install_cert(host: str, timeout: int = 300) -> tuple[bool, str, dict]:
             "issuer": "ZeroProxy 自签",
             "cert_file": p["cert_file"],
             "key_file": p["cert_key"],
-            "not_after": int(time.time()) + 3650 * 86400,
+            "not_after": int(time.time()) + 398 * 86400,
         }
     return False, f"{detail}; {detail2}", {
         "type": "none", "issuer": "", "cert_file": "", "key_file": "", "not_after": 0,
@@ -596,7 +601,7 @@ def cert_days_left(state: dict) -> int:
     return max(0, int((not_after - time.time()) // 86400)) if not_after else 0
 
 
-def renew_cert(state: dict) -> tuple[bool, str]:
+def renew_cert(state: dict) -> tuple[bool, str]:  # noqa: PLR0911
     """续期已有证书; 当前还是自签证书时, 补签一次 Let's Encrypt。.
 
     「部署时申请失败 → 回退自签 → 之后再也没有机会拿到正式证书」是个死角:
@@ -606,6 +611,10 @@ def renew_cert(state: dict) -> tuple[bool, str]:
     if not is_prod():
         return False, "跳过 (非生产环境, 无 systemd)"
     if not shutil.which("certbot"):
+        # 纯 IP 部署没有 certbot 可跑 —— 但自签证书不能因此十年不换。
+        # 重签 398 天的新证书并重载服务 (v5.4.0 证书轮换闸门的自签分支)。
+        if (state.get("cert") or {}).get("type") == "selfsigned":
+            return rotate_selfsigned(state)
         return False, "certbot 未安装 (apt-get install -y certbot 后重试)"
     if (state.get("cert") or {}).get("type") == "letsencrypt":
         # 手动续期也要把服务带上: certbot 只改了磁盘文件, nginx 与 Xray 的 Trojan
@@ -643,6 +652,31 @@ def renew_cert(state: dict) -> tuple[bool, str]:
     if cert_state.get("type") == "letsencrypt":
         return True, detail
     return False, detail or "Let's Encrypt 申请失败 (域名未解析? 80 端口未开放?)"
+
+
+def rotate_selfsigned(state: dict) -> tuple[bool, str]:
+    """重签自签证书 (398 天) 并重载使用它的服务。.
+
+    纯 IP 部署没有 certbot, 但自签证书不能像以前那样 3650 天一次不换。
+    Hysteria 的证书是独立一份 (客户端 sni + insecure 校验), 一起换掉;
+    换完必须 reload/restart, 否则 nginx 与 Xray 继续用内存里的旧证书。.
+    """
+    cert = state.get("cert") or {}
+    host = (state.get("domain") or "").strip() or "127.0.0.1"
+    p = paths()
+    cert_path = str(cert.get("cert_file") or p["cert_file"])
+    key_path = str(cert.get("key_file") or p["cert_key"])
+    ok, detail = generate_self_signed(host, cert_path, key_path)
+    if not ok:
+        return False, f"自签证书重签失败: {detail}"
+    with contextlib.suppress(Exception):
+        generate_hysteria_cert(host)
+    refresh_cert_expiry(state)
+    reload_service("nginx")
+    for svc in ("xray", "hysteria2"):
+        if (state.get("nodes") or {}).get(svc):
+            restart_service(svc)
+    return True, "自签证书已重签 (398 天) 并重载服务"
 
 
 def refresh_cert_expiry(state: dict) -> bool:
@@ -687,11 +721,17 @@ _stats_read_lock = threading.Lock()
 def xray_stats(state: dict, *, background: bool = False) -> Optional[dict]:  # noqa: UP045
     """Read cumulative inbound counters. Subscriptions refresh stale samples off the response path."""
     binary = bin_path("xray")
-    if binary is None:
-        return None
     api_port = int(state["ports"].get("api", 10085))
     tags = tuple(sorted(traffic_tags(state)))
-    cache_key = (paths()["home"], binary, api_port, tags)
+    # Hysteria 2 的流量不经过 Xray API: 用它自带的流量统计 API (2.9+) 补上。
+    # 没有 xray 二进制但有 hysteria 统计时也要出数 —— 纯 hysteria 部署
+    # 同样需要流量可见 (v5.4.0 闭合「Hysteria 不计流量」缺口)。
+    hy = state.get("hysteria_stats") or {}
+    hy_port = int(hy.get("port") or 0)
+    hy_secret = str(hy.get("secret") or "")
+    if binary is None and not hy_port:
+        return None
+    cache_key = (paths()["home"], binary, api_port, tags, hy_port)
     now = int(time.time())
 
     # Cache entries are replaced atomically, so a subscription can use the last
@@ -709,7 +749,9 @@ def xray_stats(state: dict, *, background: bool = False) -> Optional[dict]:  # n
     def read() -> Any:  # noqa: ANN401
         """read。."""
         try:
-            result = _read_xray_stats(binary, api_port, tags)
+            xray_part = _read_xray_stats(binary, api_port, tags) if binary else None
+            hy_part = _read_hysteria_stats(hy_port, hy_secret)
+            result = _merge_stats(xray_part, hy_part)
             # Cache failures too, so requests cannot repeatedly spawn probes.
             _stats_cache.clear()
             _stats_cache[cache_key] = {"data": result, "ts": now}
@@ -772,6 +814,67 @@ def _read_xray_stats(binary: str, api_port: int, tags: tuple[str, ...]) -> Optio
 
 
 # ---------------------------------------------------------------- 自检 / 诊断
+
+def _read_hysteria_stats(port: int, secret: str) -> Optional[dict]:  # noqa: UP045
+    """轮询 Hysteria 2.9+ 自带的流量统计 API (回环 + secret)。.
+
+    方向语义经上游集成测试核实 (core/internal/integration_tests/
+    trafficlogger_test.go): tx = 客户端→服务器 (上行), rx = 服务器→客户端
+    (下行)。任何失败都安静返回 None, 与 Xray 统计同口径合并 —— hysteria
+    节点的流量以前在仪表盘上永远是 0 B, 这就是缺口本身。.
+    """
+    if not port or not secret:
+        return None
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/traffic",
+        headers={"Authorization": secret, "User-Agent": "ZeroProxy"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:  # noqa: S310
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(data, dict):
+        return None
+    uplink = downlink = 0
+    for entry in data.values():
+        if not isinstance(entry, dict):
+            continue
+        uplink += int(entry.get("tx") or 0)
+        downlink += int(entry.get("rx") or 0)
+    return {
+        "uplink": uplink,
+        "downlink": downlink,
+        "total": uplink + downlink,
+        "by_node": {"hysteria2": {"uplink": uplink, "downlink": downlink}},
+        "available": True,
+    }
+
+
+def _merge_stats(xray_part: Optional[dict], hy_part: Optional[dict]) -> Optional[dict]:  # noqa: UP045
+    """把 Xray 入站计数与 Hysteria 统计合并成面板的单一口径。."""
+    if xray_part is None and hy_part is None:
+        return None
+    if xray_part is None:
+        return hy_part
+    if hy_part is None:
+        return xray_part
+    by_node = dict(xray_part["by_node"])
+    for tag, counters in hy_part["by_node"].items():
+        entry = dict(by_node.get(tag) or {"uplink": 0, "downlink": 0})
+        entry["uplink"] += counters["uplink"]
+        entry["downlink"] += counters["downlink"]
+        by_node[tag] = entry
+    uplink = xray_part["uplink"] + hy_part["uplink"]
+    downlink = xray_part["downlink"] + hy_part["downlink"]
+    return {
+        "uplink": uplink,
+        "downlink": downlink,
+        "total": uplink + downlink,
+        "by_node": by_node,
+        "available": True,
+    }
+
 
 def port_available(port: int, proto: str = "tcp") -> bool:
     """端口是否空闲 (用绑定探测, 不依赖 lsof/ss)。."""

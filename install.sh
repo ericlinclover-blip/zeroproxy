@@ -1075,8 +1075,8 @@ upstream zeroproxy_panel {
     server 127.0.0.1:$NGINX_PANEL_BIND;
 }
 server {
-    listen $PANEL_PORT ssl default_server;
-    listen [::]:$PANEL_PORT ssl default_server;
+    listen $PANEL_PORT ssl default_server http2;
+    listen [::]:$PANEL_PORT ssl default_server http2;
     # 引导期日志脱敏: 初始化链接带着 ?token=<引导令牌>, 默认 combined 访问日志会把它写进
     # /var/log/nginx —— 生产配置 (apply) 有 zeroproxy_safe 日志格式, 引导这份以前没有。
     access_log off;

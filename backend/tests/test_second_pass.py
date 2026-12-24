@@ -125,26 +125,26 @@ def test_vless_uuid_is_random_not_derived_from_password(home: Any, monkeypatch: 
         body = client.post(
             "/api/setup",
             json={"domain": "proxy.example.com", "username": "admin",
-                  "password": "s3cretpass", "token": token},
+                  "password": "s3cretpass-2026", "token": token},
         )
         assert body.status_code == 200, body.text  # noqa: PLR2004, S101
         state = config.load_state()
     uid = state["uuid"]
     uuid_mod.UUID(uid)                                   # 是合法 UUID
-    assert uid != crypto.derive_uuid("admin", "s3cretpass"), "UUID 不能是口令的哈希"  # noqa: S101
-    assert uid != crypto.derive_uuid("admin", "s3cretpass")  # noqa: S101
+    assert uid != crypto.derive_uuid("admin", "s3cretpass-2026"), "UUID 不能是口令的哈希"  # noqa: S101
+    assert uid != crypto.derive_uuid("admin", "s3cretpass-2026")  # noqa: S101
 
 
 def test_password_hash_format_is_versioned() -> Any:  # noqa: ANN401
     """哈希里要记录迭代次数: 否则以后调参数会把所有存量口令锁在门外。."""
-    stored = crypto.hash_password("s3cretpass")
+    stored = crypto.hash_password("s3cretpass-2026")
     assert stored.startswith(f"pbkdf2${crypto.PBKDF2_ITERATIONS}$")  # noqa: S101
-    assert crypto.verify_password("s3cretpass", stored)  # noqa: S101
+    assert crypto.verify_password("s3cretpass-2026", stored)  # noqa: S101
     # 老格式 (3 段, 没有迭代次数) 仍要能验证
     legacy = "pbkdf2$" + "aa" * 16 + "$" + hashlib.pbkdf2_hmac(
-        "sha256", b"s3cretpass", bytes.fromhex("aa" * 16), 120_000,
+        "sha256", b"s3cretpass-2026", bytes.fromhex("aa" * 16), 120_000,
     ).hex()
-    assert crypto.verify_password("s3cretpass", legacy)  # noqa: S101
+    assert crypto.verify_password("s3cretpass-2026", legacy)  # noqa: S101
     assert crypto.password_needs_rehash(legacy) is True  # noqa: S101
     assert crypto.password_needs_rehash(stored) is False  # noqa: S101
 

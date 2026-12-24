@@ -119,8 +119,8 @@ _PANEL_PROXY = """\
 # (nginx -t 直接语法错) 和一份指向不存在证书的 ssl 配置。  # noqa: E501, RUF100
 _TLS_DOMAIN_BLOCK = """\
 server {
-    listen 443 ssl;
-    listen [::]:443 ssl;
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
     server_name @DOMAIN@;
 
     access_log /var/log/nginx/zeroproxy.access.log zeroproxy_safe if=$zeroproxy_loggable;
@@ -194,8 +194,8 @@ server {
 # ---------------- 面板 HTTPS (对外 @PANEL_PORT@) ----------------
 # 默认 server: 引导阶段 / 用 IP 访问时使用自签证书
 server {
-    listen @PANEL_PORT@ ssl default_server;
-    listen [::]:@PANEL_PORT@ ssl default_server;
+    listen @PANEL_PORT@ ssl default_server http2;
+    listen [::]:@PANEL_PORT@ ssl default_server http2;
     server_name _;
 
     access_log /var/log/nginx/zeroproxy.access.log zeroproxy_safe if=$zeroproxy_loggable;
@@ -215,8 +215,8 @@ server {
 _PANEL_DOMAIN_BLOCK = """\
 
 server {
-    listen @PANEL_PORT@ ssl;
-    listen [::]:@PANEL_PORT@ ssl;
+    listen @PANEL_PORT@ ssl http2;
+    listen [::]:@PANEL_PORT@ ssl http2;
     server_name @DOMAIN@;
 
     access_log /var/log/nginx/zeroproxy.access.log zeroproxy_safe if=$zeroproxy_loggable;
@@ -256,8 +256,8 @@ upstream zeroproxy_panel {
 }
 
 server {
-    listen @PANEL_PORT@ ssl default_server;
-    listen [::]:@PANEL_PORT@ ssl default_server;
+    listen @PANEL_PORT@ ssl default_server http2;
+    listen [::]:@PANEL_PORT@ ssl default_server http2;
     server_name _;
 
     ssl_certificate @PANEL_SELFCERT@;

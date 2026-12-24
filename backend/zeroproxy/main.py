@@ -161,10 +161,13 @@ def _cert_once() -> None:
     with config.locked():
         state = config.load_state()
         cert = state.get("cert") or {}
+        # selfsigned 也纳入自动轮换: 以前只认 letsencrypt, 纯 IP 部署 (无域名、
+        # 没有 certbot 可用) 的自签证书 3650 天一次都不换。renew_cert 内部对
+        # selfsigned 走 rotate_selfsigned (重签 398 天 + 重载服务)。
         if (
             not state.get("configured")
             or change_guard.active(state)
-            or cert.get("type") != "letsencrypt"
+            or cert.get("type") not in ("letsencrypt", "selfsigned")
             or services.cert_days_left(state) > services.CERT_AUTO_RENEW_DAYS
             or cert.get("auto_renewed_not_after") == int(cert.get("not_after") or 0)
         ):
