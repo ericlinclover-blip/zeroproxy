@@ -965,13 +965,17 @@ def _warm_one(binary: str, target: dict, timeout: float, state: dict | None = No
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def warmup(state: dict, timeout: float = WARMUP_BUDGET) -> tuple[bool, str]:
+def warmup(state: dict, timeout: float | None = None) -> tuple[bool, str]:
     """把 Reality 冷启动从用户身上挪走: 自己先穿一遍入口。.
 
     返回 (是否全部走通, 面板/操作记录里显示的一句话)。**永不抛异常** —— 预热是
     锦上添花, 任何失败都不该影响刚落地的那次配置变更。.
+
+    `timeout=None` 时取 `WARMUP_BUDGET` —— 在调用时读模块全局 (而不是 def 时绑
+    定), 测试夹具才能把预算封顶, 让后台预热线程快速收尾。
     .
     """
+    budget = WARMUP_BUDGET if timeout is None else float(timeout)
     targets = warmup_targets(state)
     if not targets:
         return True, "无需预热 (本机没有开着的 Reality 入口)"
@@ -980,7 +984,7 @@ def warmup(state: dict, timeout: float = WARMUP_BUDGET) -> tuple[bool, str]:
         # 本地开发环境 / 卸载了 xray: 跳过而不是报错
         return True, "本机没有 xray 二进制, 跳过预热"
 
-    deadline = time.monotonic() + max(5.0, float(timeout))
+    deadline = time.monotonic() + max(0.5, budget)
     rows: list[str] = []
     all_ok = True
     for target in targets:
@@ -992,6 +996,33 @@ def warmup(state: dict, timeout: float = WARMUP_BUDGET) -> tuple[bool, str]:
         all_ok = all_ok and ok
         rows.append(f"{target['port']} {'✓' if ok else '↷'} {cost:.1f}s ({detail})")
     return all_ok, "; ".join(rows)
+
+
+#: 还在跑的后台预热线程。线程 fire-and-forget, 会活过发起它的用例 (测试) 或请求
+#: (面板) —— 测试夹具用 drain_background_warmups() 等它收尾, 免得踩进下一条用例的
+#: monkeypatch。
+_BG_WARMUPS: set[threading.Thread] = set()
+_BG_LOCK = threading.Lock()
+
+
+def drain_background_warmups(timeout: float = 25.0) -> None:
+    """等所有在跑的后台预热线程结束; 没有线程时立即返回。.
+
+    供测试隔离用 (conftest 的 autouse 夹具在每条用例后调用)。默认 25 秒 >
+    `WARMUP_BUDGET` (20 秒): 预热把预算用满是合法的, 不能提前放弃等待。
+    .
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with _BG_LOCK:
+            live = list(_BG_WARMUPS)
+        if not live:
+            return
+        for thread in live:
+            # add 与 start() 之间有纳秒窗口: 未启动的线程 join 会抛 RuntimeError,
+            # 用 ident 守卫跳过 (下一轮循环再等), 不在循环里放 try/except。
+            if thread.ident is not None:
+                thread.join(timeout=max(0.05, deadline - time.monotonic()))
 
 
 def warmup_in_background(state: dict) -> None:
@@ -1009,22 +1040,33 @@ def warmup_in_background(state: dict) -> None:
 
     home_state_path = _paths()["state"]
 
+    holder: list[threading.Thread] = []
+
     def run() -> None:
         """run。."""
         try:
-            ok, detail = warmup(state)
-        except Exception as exc:  # noqa: BLE001 - 预热绝不能影响主流程
-            ok, detail = False, f"预热异常: {exc}"
-        # 留痕失败也不该炸掉线程 (审计是"尽量留痕", 不是主流程)。
-        with contextlib.suppress(Exception):
-            from .config import LOCK, audit, load_state, save_state  # noqa: PLC0415
+            try:
+                ok, detail = warmup(state)
+            except Exception as exc:  # noqa: BLE001 - 预热绝不能影响主流程
+                ok, detail = False, f"预热异常: {exc}"
+            # 留痕失败也不该炸掉线程 (审计是"尽量留痕", 不是主流程)。
+            with contextlib.suppress(Exception):
+                from .config import LOCK, audit, load_state, save_state  # noqa: PLC0415
 
-            if _paths()["state"] != home_state_path:
-                return
-            # F11: 拿锁再写, 防止与面板的并发写入冲突
-            with LOCK:
-                fresh = load_state()
-                audit(fresh, "chain_warmup" if ok else "chain_warmup_failed", detail, actor="system")
-                save_state(fresh)
+                if _paths()["state"] != home_state_path:
+                    return
+                # F11: 拿锁再写, 防止与面板的并发写入冲突
+                with LOCK:
+                    fresh = load_state()
+                    audit(fresh, "chain_warmup" if ok else "chain_warmup_failed", detail, actor="system")
+                    save_state(fresh)
+        finally:
+            with _BG_LOCK:
+                if holder:
+                    _BG_WARMUPS.discard(holder[0])
 
-    threading.Thread(target=run, name="zp-chain-warmup", daemon=True).start()
+    thread = threading.Thread(target=run, name="zp-chain-warmup", daemon=True)
+    holder.append(thread)
+    with _BG_LOCK:
+        _BG_WARMUPS.add(thread)
+    thread.start()

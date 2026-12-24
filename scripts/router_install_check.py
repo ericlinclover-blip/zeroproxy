@@ -341,9 +341,9 @@ class Panel:
 
     def configure(self, domain: str) -> None:
         self.req("POST", "/api/setup", {
-            "domain": domain, "username": "admin", "password": "s3cretpass", "token": TOKEN,
+            "domain": domain, "username": "admin", "password": "s3cretpass-2026", "token": TOKEN,
         })
-        _, _, headers = self.req("POST", "/api/login", {"username": "admin", "password": "s3cretpass"})
+        _, _, headers = self.req("POST", "/api/login", {"username": "admin", "password": "s3cretpass-2026"})
         self.cookie = headers.get("set-cookie", "").split(";")[0]
 
     def req(self, method: str, path: str, body=None):

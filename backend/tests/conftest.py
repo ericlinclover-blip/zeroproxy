@@ -91,6 +91,27 @@ def _clean_router_core_state() -> Any:  # noqa: ANN401
     yield  # noqa: PT022
 
 
+@pytest.fixture(autouse=True)
+def _drain_chain_warmups(monkeypatch: Any) -> Any:  # noqa: ANN401
+    """后台预热线程必须在每条用例结束后排空。.
+
+    与 `_clean_router_core_state` 同一类问题: `chain.warmup_in_background` 的线程
+    fire-and-forget, 真内核解锁后 (CI 设 ZP_XRAY_BIN) 线程真的开始跑 —— 它会活过
+    发起它的用例, 然后踩进下一条用例的 monkeypatch (预热的 Popen 被间谍捕获, 往
+    别人的 observed 里塞一条默认节点的配置)。这里等它收尾, 把竞态变确定。
+
+    预热预算在测试里封顶 1 秒: 生产一条线程跑满 20 秒没问题, 但每条触发预热的
+    用例都等 10 秒+, 全量套件会被拖慢一个数量级 —— 测试只需要代码路径被走到。
+    .
+    """
+    from zeroproxy import chain as chain_mod  # noqa: PLC0415
+
+    monkeypatch.setattr(chain_mod, "WARMUP_BUDGET", 1.0)
+    yield
+
+    chain_mod.drain_background_warmups()
+
+
 @pytest.fixture()  # noqa: PT001
 def token(home: Any) -> str:  # noqa: ANN401, ARG001
     """token。."""

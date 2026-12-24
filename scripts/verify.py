@@ -43,7 +43,7 @@ sys.path.insert(0, str(BACKEND))
 
 DOMAIN = "proxy.example.com"
 USERNAME = "admin"
-PASSWORD = "s3cretpass"
+PASSWORD = "***"
 TOKEN = "verify-token"
 
 results: list[tuple[str, bool, str]] = []

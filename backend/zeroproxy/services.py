@@ -601,6 +601,54 @@ def cert_days_left(state: dict) -> int:
     return max(0, int((not_after - time.time()) // 86400)) if not_after else 0
 
 
+def _renew_letsencrypt(state: dict) -> tuple[bool, str]:
+    """Certbot 续期现有 LE 证书并把服务带上 (P2-1)。.
+    .
+    """
+    hook_ok, hook_path, hook_detail = ensure_renew_hook()
+    # 必须 --force-renewal: 裸 `certbot renew` 只续剩余 <30 天的证书,
+    # 用户点「续期」时若实际剩余 >30 天, certbot 静默退出 0、什么都不做,
+    # 面板却报「已续期」—— 表现为点了没反应。--cert-name 只续本域名的证书,
+    # 避免误续机器上其它站点。
+    cmd = ["certbot", "renew", "--non-interactive", "--quiet", "--force-renewal"]
+    domain = (state.get("domain") or "").strip()
+    if is_domain(domain):
+        cmd += ["--cert-name", domain]
+    if hook_ok:
+        cmd += ["--deploy-hook", hook_path]
+    ok, out = run(cmd, timeout=300)
+    if not ok:
+        return False, f"续期失败: {out[:200]}"
+    # 关键: certbot 只改磁盘文件, state["cert"]["not_after"] 若不回读,
+    # 仪表盘永远显示旧到期日 —— 续期成功了也像没续过 (certbot.timer
+    # 自动续期同理, 故 _cert_view 也直接读盘, 见 routes.py)。
+    refresh_cert_expiry(state)
+    nginx_ok, nginx_detail = reload_service("nginx")
+    xray_ok, xray_detail = restart_service("xray")
+    parts = [
+        "证书已续期",
+        f"nginx: {nginx_detail}",
+        f"xray: {xray_detail}",
+    ]
+    if not hook_ok:
+        parts.append(f"续期钩子未就绪: {hook_detail}")
+    return bool(nginx_ok and xray_ok), " · ".join(parts)
+
+
+def _reload_after_selfsigned_reissue(state: dict, le_detail: str) -> tuple[bool, str]:
+    """LE 没发下来但已回退新的 398 天自签证书: 重载/重启使用它的服务。.
+    .
+    否则 nginx 与 Xray 继续用内存里的旧证书; 报「已重签」而不是裸失败
+    (v5.4.0: 纯 IP 部署装了 certbot 时, LE 失败不再表现为「续期失败」)。
+    .
+    """
+    nginx_ok, nginx_detail = reload_service("nginx")
+    for svc in ("xray", "hysteria2"):
+        if (state.get("nodes") or {}).get(svc):
+            restart_service(svc)
+    return bool(nginx_ok), f"自签证书已重签 (398 天): {le_detail}; nginx reload: {nginx_detail}"
+
+
 def renew_cert(state: dict) -> tuple[bool, str]:  # noqa: PLR0911
     """续期已有证书; 当前还是自签证书时, 补签一次 Let's Encrypt。.
 
@@ -619,38 +667,13 @@ def renew_cert(state: dict) -> tuple[bool, str]:  # noqa: PLR0911
     if (state.get("cert") or {}).get("type") == "letsencrypt":
         # 手动续期也要把服务带上: certbot 只改了磁盘文件, nginx 与 Xray 的 Trojan
         # 入站不 reload/restart 就继续用旧证书 (P2-1)。
-        hook_ok, hook_path, hook_detail = ensure_renew_hook()
-        # 必须 --force-renewal: 裸 `certbot renew` 只续剩余 <30 天的证书,
-        # 用户点「续期」时若实际剩余 >30 天, certbot 静默退出 0、什么都不做,
-        # 面板却报「已续期」—— 表现为点了没反应。--cert-name 只续本域名的证书,
-        # 避免误续机器上其它站点。
-        cmd = ["certbot", "renew", "--non-interactive", "--quiet", "--force-renewal"]
-        domain = (state.get("domain") or "").strip()
-        if is_domain(domain):
-            cmd += ["--cert-name", domain]
-        if hook_ok:
-            cmd += ["--deploy-hook", hook_path]
-        ok, out = run(cmd, timeout=300)
-        if not ok:
-            return False, f"续期失败: {out[:200]}"
-        # 关键: certbot 只改磁盘文件, state["cert"]["not_after"] 若不回读,
-        # 仪表盘永远显示旧到期日 —— 续期成功了也像没续过 (certbot.timer
-        # 自动续期同理, 故 _cert_view 也直接读盘, 见 routes.py)。
-        refresh_cert_expiry(state)
-        nginx_ok, nginx_detail = reload_service("nginx")
-        xray_ok, xray_detail = restart_service("xray")
-        parts = [
-            "证书已续期",
-            f"nginx: {nginx_detail}",
-            f"xray: {xray_detail}",
-        ]
-        if not hook_ok:
-            parts.append(f"续期钩子未就绪: {hook_detail}")
-        return bool(nginx_ok and xray_ok), " · ".join(parts)
+        return _renew_letsencrypt(state)
     ok, detail, cert_state = install_cert(state["domain"])
     state["cert"] = cert_state
     if cert_state.get("type") == "letsencrypt":
         return True, detail
+    if cert_state.get("type") == "selfsigned" and ok:
+        return _reload_after_selfsigned_reissue(state, detail)
     return False, detail or "Let's Encrypt 申请失败 (域名未解析? 80 端口未开放?)"
 
 

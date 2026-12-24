@@ -157,3 +157,40 @@ def test_every_tls_listen_enables_http2(home: Any) -> None:  # noqa: ANN401
     assert tls_lines  # noqa: S101  (sanity: 域名态必须有 TLS 监听)
     for line in tls_lines:
         assert "http2" in line, line  # noqa: S101
+
+
+def test_renew_cert_le_failure_fallback_reloads(home: Any, monkeypatch: Any) -> None:  # noqa: ANN401
+    """装了 certbot 但 LE 签发失败: install_cert 回退自签 → 必须重载服务并报「已重签」。.
+
+    v5.4.0 前的行为: 回退自签被报成裸失败, 且服务不重载 —— 纯 IP 部署装了
+    certbot 时点「续期」永远显示失败, nginx 还继续用内存里的旧证书。
+    """
+    state = config.load_state()
+    state["configured"] = True
+    state["domain"] = "203.0.113.5"
+    state["nodes"] = {"xray": True, "hysteria2": False}
+    state["cert"] = {"type": "selfsigned", "cert_file": "", "key_file": "", "not_after": 0}
+
+    reloaded: list[Any] = []
+    restarted: list[Any] = []
+    monkeypatch.setattr(services, "is_prod", lambda: True)
+    monkeypatch.setattr(services.shutil, "which", lambda _name: "/usr/bin/certbot")
+    monkeypatch.setattr(
+        services, "install_cert",
+        lambda _host: (
+            True,
+            "Let's Encrypt 申请失败: 测试 → 已回退自签证书",
+            {"type": "selfsigned", "issuer": "ZeroProxy 自签",
+             "cert_file": str(home / "certs" / "cert.pem"),
+             "key_file": str(home / "certs" / "key.pem"),
+             "not_after": int(time.time()) + 398 * 86400},
+        ),
+    )
+    monkeypatch.setattr(services, "reload_service", lambda name: reloaded.append(name) or (True, "ok"))
+    monkeypatch.setattr(services, "restart_service", lambda name: restarted.append(name) or (True, "ok"))
+
+    ok, detail = services.renew_cert(state)
+    assert ok, detail  # noqa: S101
+    assert "已重签" in detail  # noqa: S101
+    assert reloaded == ["nginx"]  # noqa: S101
+    assert restarted == ["xray"]  # noqa: S101  (hysteria2 未启用 → 不重启)

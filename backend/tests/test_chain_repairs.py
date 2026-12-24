@@ -266,11 +266,18 @@ def test_local_warmup_keeps_the_inbound_flow(configured: Any, monkeypatch: Any, 
         """spawn。."""
         with open(args[-1], encoding="utf-8") as fh:  # noqa: PTH123
             cfg = json.load(fh)
-        observed.append(cfg["outbounds"][0]["settings"]["flow"])
+        observed.append(cfg)
         return Proc()
     monkeypatch.setattr(chain.services, "tcp_connect_ms", lambda *args: (True, 1, "ok"))  # noqa: ARG005
     monkeypatch.setattr(chain.subprocess, "Popen", spawn)
     monkeypatch.setattr(chain, "_wait_socks", lambda *args: "")  # noqa: ARG005
     monkeypatch.setattr(chain, "read_exit_ip", lambda *args: ("203.0.113.1", "ok"))  # noqa: ARG005
     assert chain._warm_one("fake", target, .1)[0] is True  # noqa: S101, SLF001
-    assert observed == [flow]  # noqa: S101
+    # 泄漏的后台预热线程 (conftest 的 drain 夹具是第一道防线, 这里是第二道) 可能
+    # 也塞进默认节点的配置 —— 只认指向本 target 的那份 (uuid 每次生成唯一)。
+    mine = [
+        c for c in observed
+        if c["outbounds"][0]["settings"].get("id") == target["uuid"]
+    ]
+    assert len(mine) == 1  # noqa: S101
+    assert mine[0]["outbounds"][0]["settings"]["flow"] == flow  # noqa: S101
