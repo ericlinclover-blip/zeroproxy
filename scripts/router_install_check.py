@@ -1961,6 +1961,28 @@ def main() -> int:
                 "esac\nexit 0\n"
             ))
         os.chmod(os.path.join(perf_root, "initd-perf"), 0o755)
+
+        # 产品侧"dae 在不在"的判据现在看**进程** (perf.sh zp_perf_live: pidof 打不中时
+        # pgrep -f 按命令行兜底) —— 演练里 pid 文件式的替身 (写 999999 / 写 getpid())
+        # 不足以表达"在"与"不在": 一个上一步漏下的活进程、或一个"看起来活着"的 pid,
+        # 都会让"dae 不在了"那一档整个判错。所以下面两个 helper 管的是**真进程**:
+        # start = 经 initd-perf 起替身 (pid 文件记真 pid); stop = 先按 pid 文件杀,
+        # 再按命令行兜底扫一遍 (把竞态漏下的也收干净)。
+        _dae_bin_pat = os.path.join(perf_root, "perf", "dae") + " run"
+
+        def _dae_start_for_real() -> None:
+            # stdout/stderr 必须给 DEVNULL: start 起的后台替身继承这两个管道,
+            # capture_output 会一直等管道关闭 —— 替身活着 (while : 循环) 就等成超时。
+            subprocess.run(["sh", os.path.join(perf_root, "initd-perf"), "start"],
+                           env={**os.environ, "ZP_ROOT": perf_root},
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+        def _dae_stop_for_real() -> None:
+            subprocess.run(["sh", os.path.join(perf_root, "initd-perf"), "stop"],
+                           env={**os.environ, "ZP_ROOT": perf_root},
+                           capture_output=True, text=True, timeout=30)
+            subprocess.run(["pkill", "-f", _dae_bin_pat], capture_output=True, text=True)
+
         # 装机那一刻这台"机器"上标准模式是开着的 (真机上就是 tun 在跑) —— 这样"换过去之后
         # mihomo 停了"才有得比。
         with open(os.path.join(perf_root, "core.running"), "w") as fh:
@@ -2147,10 +2169,24 @@ def main() -> int:
               [ln.strip() for ln in prog.splitlines() if "退回" in ln or "回到标准" in ln][:1])
 
         # 3) 看门狗: 说好在用, 而 dae 已经不在了 → 连续三轮之后自动退回
-        _run_cli("perf", "on")           # 探针还是关的, 所以先手工把它置成"在用"
-        time.sleep(1)
+        _prog_path = os.path.join(perf_root, "perf", "progress")
+        _prog_before = open(_prog_path, encoding="utf-8").read() if os.path.exists(_prog_path) else ""
+        _entered = _run_cli("perf", "on")   # 探针还是关的: 出口验证必然失败 → 自动退回
+        # 真的切了, 才需要等这次后台切换落定 (progress 被改写且出现 DONE=) 再摆"在用"
+        # 现场: 否则退回里的 stop 会读到我们随后写的 999999, 真替身 dae 就漏下来了 ——
+        # 产品判据现在看进程, 一个漏下的进程会让"dae 不在了"各档全部判错。
+        # (守卫拦住时后台根本没切, 等下去只是白等。)
+        if "已开始切换" in _entered.stdout:
+            for _ in range(60):
+                prog = open(_prog_path, encoding="utf-8").read() if os.path.exists(_prog_path) else ""
+                if "DONE=" in prog and prog != _prog_before:
+                    break
+                time.sleep(0.5)
+            else:
+                print("  [perf] 看门狗那轮切回等了 30 秒仍无 DONE= —— 下面按现场判")
         with open(os.path.join(perf_root, "perf", "state"), "w") as fh:
             fh.write("on\n")
+        _dae_stop_for_real()             # 真杀掉替身 (pid 文件在前, 命令行兜底扫尾)
         with open(os.path.join(perf_root, "perf", "dae.pid"), "w") as fh:
             fh.write("999999\n")
         for _ in range(4):
@@ -2273,8 +2309,7 @@ def main() -> int:
         # 8) 本机界面的两条入口 (80 端口的 cgi / 8399 的 zpcore) 必须说同一套话: perf 里
         #    少了 `live` 那一页就永远显示"内核已停止 · 全屋代理关 · 性能模式异常", 而 dae
         #    正在分流 —— 真机上用户看到的"还是不能用"就是这一条 (8.85)。
-        with open(os.path.join(perf_root, "perf", "dae.pid"), "w") as fh:
-            fh.write("%d\n" % os.getpid())          # 一个真实活着、kill -0 得过关的 pid
+        _dae_start_for_real()           # 真替身进程 (产品判据看进程: pid 文件式替身不够了)
         # cgi 要跑**仓库里那一份** (路径换成本机根): 装机到这一步还没有 luci_install, 所以
         # 演练根里没有 cgi —— 用仓库那份才能验"两条入口说同一套话"。
         _tok = "router-install-check-token"
@@ -2308,14 +2343,13 @@ def main() -> int:
               [ln.strip() for ln in _doc.stdout.splitlines()
                if ("内核" in ln or "现场" in ln or "数据面" in ln)][:3])
 
-        os.remove(os.path.join(perf_root, "perf", "dae.pid"))
+        _dae_stop_for_real()             # 真停掉 (否则场景 8 的进程还会被后面的判据看见)
 
         # 9) 「打开总开关」在性能模式下不是"把 mihomo 拉起来" —— dae 在跑时它必须什么都不做
         #    (再起 mihomo 就是两个数据面抢包); dae 真不在了才退回标准模式再开。
         with open(os.path.join(perf_root, "perf", "state"), "w") as fh:
             fh.write("on\n")
-        with open(os.path.join(perf_root, "perf", "dae.pid"), "w") as fh:
-            fh.write("%d\n" % os.getpid())
+        _dae_start_for_real()           # "dae 在跑"的现场 = 真进程 (判据现在看进程)
         _on = _run_cli("on")
         # 判据落在 CLI 自己说的话上: 它在守卫里就结束了 —— 既没有去改面板的期望状态
         # (那一条之后就是"把内核拉起来"), 也没有走本机覆盖那条路。这两条是这一档下唯一
@@ -2333,8 +2367,9 @@ def main() -> int:
         _startlog = os.path.join(perf_root, "core.startlog")
         _starts = (len(open(_startlog, encoding="utf-8").read().splitlines())
                    if os.path.exists(_startlog) else 0)
+        _dae_stop_for_real()                         # 真杀掉 (pid 文件在前, 命令行兜底扫尾)
         with open(os.path.join(perf_root, "perf", "dae.pid"), "w") as fh:
-            fh.write("999999\n")                    # dae 不在了
+            fh.write("999999\n")                    # dae 不在了 (留一份旧 pid 文件: 进程确实死了)
         _on2 = _run_cli("on")
         check("dae 不在了: 总开关「on」先退回标准模式, 再把内核拉起来",
               "先退回标准模式" in _on2.stdout and os.path.exists(_core_marker)
@@ -2362,8 +2397,7 @@ def main() -> int:
                 "esac\nexit 0\n"
             ))
         os.chmod(os.path.join(perf_root, "initd-perf"), 0o755)
-        with open(os.path.join(perf_root, "perf", "dae.pid"), "w") as fh:
-            fh.write("%d\n" % os.getpid())
+        _dae_start_for_real()           # "dae 在跑"的现场 = 真进程 (判据现在看进程)
         with open(os.path.join(perf_root, "perf", "state"), "w") as fh:
             fh.write("on\n")
         _caps_path = os.path.join(perf_root, "caps")
@@ -2388,6 +2422,7 @@ def main() -> int:
         check("那次探测不采信: caps 里空机探到的能力位与 chosen 都还在",
               "tun=1" in _caps_after and "chosen=ebpf" in _caps_after,
               [ln for ln in _caps_after.splitlines() if ln.startswith(("tun=", "chosen="))])
+        _dae_stop_for_real()             # 本节收尾: 不给后面的节 / 下一次演练留活进程
 
 
         # [16] LuCI 那三件套: 升级不许毁掉好文件, 坏了要能就地修 (真机事故: 升级之后 403)
