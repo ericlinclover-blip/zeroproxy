@@ -1,5 +1,6 @@
 """设备与路由器客户端路由: /api/devices/* 与 /c/*。."""  # noqa: CPY001.
 import base64
+import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
 import shlex
 from pathlib import Path
 from typing import Any
@@ -259,7 +260,7 @@ def _download_archive_to(url: str, dest: Path, fmt: str) -> bool:
         if _valid_mac_archive(tmp, fmt):
             tmp.replace(dest)
             return True
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return False
     finally:
         tmp.unlink(missing_ok=True)
@@ -1126,10 +1127,12 @@ def client_pair(payload: DeviceRegisterIn, request: Request) -> Any:  # noqa: AN
             # 配对这一刻面板上这一档内核是否已经就绪 (信息位, 便于事后核对;
             # 路由器端真正依据的是 /c/bin 回 200 还是 503)。
             "core_ready": router_client.core_ready(device["arch"]) if device.get("kind") == "router" else True,
-            # 设备凭据不进 URL (B10): 进 URL = 进 ps 进程表 / 中间代理日志 / shell 历史。
-            # 设备端走 Authorization: Bearer (secret 就在本响应的 secret 字段;
-            # agent.sh 1.4.70+ 与 Mac 客户端都是这条路)。?k= 对已发出的链接、旧面板、
-            # 旧客户端保留为永久兼容路径 —— /c/sub 路由两种都认, 谁也不会因此失效。
+            # 设备凭据不进 URL (B10): 进 URL = 进中间代理日志 / 面板访问日志 / 浏览器
+            # 历史 / shell 历史。设备端走 Authorization: Bearer (secret 就在本响应的
+            # secret 字段; agent.sh 1.4.70+ 与 Mac 客户端都是这条路)。注: Bearer 头本身
+            # 仍是 curl 的命令行参数, ps 里照样可见 —— B10 消掉的是 URL 类泄漏, 不是 ps。
+            # ?k= 对已发出的链接、旧面板、旧客户端保留为永久兼容路径 —— /c/sub 路由
+            # 两种都认, 谁也不会因此失效。
             "sub": f"{base}/c/sub/{device['id']}?format=clash&rules=smart",
             "sub_singbox": f"{base}/c/sub/{device['id']}?format=singbox",
             "report": f"{base}/c/report",

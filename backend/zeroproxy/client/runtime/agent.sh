@@ -359,9 +359,11 @@ http_get() {
     # 说没有", 重试没有意义, 也不该把等待加到一次真正的错误上。
     #
     # 第 2 个参数是设备 secret (可选): 给了就先发 `Authorization: Bearer` —— secret
-    # 不进 URL (ps 进程表 / 中间代理日志 / shell 历史里都看不到它)。旧面板不认头
-    # (curl 22 = 明确的 HTTP 拒绝) 时自动退回 URL 带 ?k= 的老路径; 没有 curl 的固件
-    # (uclient-fetch / busybox wget) 头支持不齐, 仍走 URL 老路径 (与改动前相同)。
+    # 不再进 URL (中间代理日志 / 面板访问日志 / 浏览器历史里都看不到它)。注意 Bearer
+    # 头本身仍是 curl 的命令行参数, ps 里照样可见 —— 消掉的是 URL 类泄漏, 不是 ps。
+    # 旧面板不认头 (curl 22 = 明确的 HTTP 拒绝) 时自动退回 URL 带 ?k= 的老路径;
+    # 没有 curl 的固件 (uclient-fetch / busybox wget) 头支持不齐, 仍走 URL 老路径
+    # (与改动前相同)。
     _tries=0
     _url="$1"; _sec="${2:-}"
     _kurl="$_url"
@@ -387,8 +389,13 @@ http_get() {
                         if _out="$(curl -fsSk -m 10 -H "Authorization: Bearer $_sec" "$_url" 2>/dev/null)"; then _rc=0; fi
                     fi
                     # 旧面板不认 Bearer: 退回 URL 带 k 的老路径一次 (仍 22 就按原样退出)。
+                    # 本会话若已因自签证书降级过 (ZP_TLS_WARNED=1), 回退路径同样带 -k ——
+                    # 否则「旧面板不认 Bearer + 自签证书」组合下这里会一直 51, 而 1.4.69
+                    # 的老路径 (URL 自带 ?k=) 同场景是能 -k 降级成功的。
                     if [ "$_rc" = "22" ]; then
-                        if _out="$(curl -fsS -m 10 "$_kurl" 2>/dev/null)"; then _rc=0; fi
+                        if [ "$ZP_TLS_WARNED" = "1" ]; then
+                            if _out="$(curl -fsSk -m 10 "$_kurl" 2>/dev/null)"; then _rc=0; fi
+                        elif _out="$(curl -fsS -m 10 "$_kurl" 2>/dev/null)"; then _rc=0; fi
                     fi
                 fi
             elif _out="$(curl -fsS -m 10 "$_url" 2>/dev/null)"; then

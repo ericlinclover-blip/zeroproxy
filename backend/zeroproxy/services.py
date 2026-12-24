@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
 import ipaddress
 import json
 import os
@@ -121,7 +122,7 @@ def probe_public_panel(domain: str, port: int = 443, timeout: float = 10.0) -> t
         return False, f"{url} 未返回面板信息 (HTTP {exc.code})"
     except urllib.error.URLError as exc:
         return False, f"{url} 不可达: {getattr(exc, 'reason', exc)}"
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         return False, f"{url} 不可达: {exc}"
 
 
@@ -329,7 +330,7 @@ def refresh_public_ip(timeout: float = 5.0) -> dict:
             )
             with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310 - 固定回显地址
                 body = resp.read(256).decode("utf-8", "replace")
-        except (urllib.error.URLError, OSError, TimeoutError):
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException):
             continue
         found = _IPV4_RE.search(body) or _IPV6_RE.search(body)
         if found:

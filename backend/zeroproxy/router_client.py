@@ -16,6 +16,7 @@ from typing import Any
 
 import contextlib
 import hashlib
+import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
 import io
 import json
 import os
@@ -849,7 +850,7 @@ def fetch_core(  # noqa: C901, PLR0912, PLR0915
             if progress is not None:
                 progress(size)
             return True, f"已下载 {size // 1024 // 1024} MB", dst
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError) as exc:
             errors.append(f"{source} {exc}")
         finally:
             if os.path.exists(tmp):  # noqa: PTH110
@@ -1178,7 +1179,7 @@ def fetch_geo(  # noqa: C901, PLR0912, PLR0915
                     continue
                 os.replace(tmp, dst)  # noqa: PTH105
                 return True, f"已下载 {size // 1024} KB", dst
-            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError) as exc:
                 errors.append(f"{source} {exc}")
             finally:
                 if os.path.exists(tmp):  # noqa: PTH110
@@ -1382,7 +1383,7 @@ def btf_sums_lookup(asset: str, *, timeout: int = 25, deadline: float | None = N
                     if status is not None and status != 200:  # noqa: PLR2004
                         continue
                     raw = resp.read(BTF_SUMS_MAX_BYTES)
-            except (urllib.error.URLError, OSError, TimeoutError):
+            except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError):
                 continue
             parsed = _parse_sha256sums(raw.decode("utf-8", "replace"))
             if parsed:
@@ -1444,7 +1445,7 @@ def btf_upstream_assets(
         request = urllib.request.Request(url, headers=headers)  # noqa: S310
         with urllib.request.urlopen(request, timeout=max(5, int(timeout))) as resp:  # noqa: S310
             payload = json.loads(resp.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except (http.client.HTTPException, urllib.error.URLError, OSError, ValueError) as exc:
         return False, f"上游资产清单取不到 ({exc})", []
     if not isinstance(payload, dict):
         # 上游被反代换成数组/字符串时, 以前是 `payload.get` 抛 AttributeError 变成 500
@@ -1783,7 +1784,7 @@ def _btf_download(picks: list[dict], deadline: float) -> tuple[bool, str, str]: 
                     continue
                 os.replace(tmp, dst)  # noqa: PTH105
                 return True, f"已下载 {size // 1024} KB", dst
-            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError) as exc:
                 errors.append(f"{source} {exc}")
             finally:
                 if os.path.exists(tmp):  # noqa: PTH110
@@ -2027,7 +2028,7 @@ def fetch_perf(arch: str, *, deadline: float | None = None) -> tuple[bool, str, 
                 os.replace(tmp, tar_path)  # noqa: PTH105
                 downloaded = True
                 break
-            except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError) as exc:
                 errors.append(f"{source} {exc}")
             finally:
                 if os.path.exists(tmp):  # noqa: PTH110

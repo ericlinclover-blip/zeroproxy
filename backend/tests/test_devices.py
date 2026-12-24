@@ -3511,7 +3511,7 @@ def test_pair_response_sub_url_carries_no_secret(client: Any, configured: Any) -
     assert "rules=smart" in device["sub"], device["sub"]  # noqa: S101
     # 凭据仍在响应里, 只是不再进 URL
     assert device["secret"]  # noqa: S101
-    assert "secret" not in device["sub_singbox"]  # noqa: S101  # 这条本来就不带, 盯着别回归
+    assert "?k=" not in device["sub_singbox"]  # noqa: S101  # 这条本来就不带, 盯着别回归
 
 
 def test_download_only_advances_downloaded_rev_not_applied_rev(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001

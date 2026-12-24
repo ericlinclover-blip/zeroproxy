@@ -4,6 +4,7 @@ from typing import Any
 
 import contextlib
 import hashlib
+import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
 import json
 import os
 import platform
@@ -104,6 +105,9 @@ def _redirect_location(url: str, timeout: int) -> str:
         if exc.code in {301, 302, 303, 307, 308}:
             return exc.headers.get("Location") or ""
         raise
+    except http.client.HTTPException:
+        # 响应头被截断: 当作"没读到跳转", 让调用方换下一个镜像, 而不是炸穿。
+        return ""
     return ""
 
 
@@ -113,7 +117,7 @@ def _read_mirrored(url: str, timeout: int, limit: int) -> bytes:
         try:
             with _request(candidate, timeout) as response:
                 return response.read(limit)
-        except OSError as exc:  # noqa: PERF203
+        except (OSError, http.client.HTTPException) as exc:  # noqa: PERF203
             last = exc
     msg = "镜像与直连都读不到发行文件"
     raise OSError(msg) from last
@@ -128,7 +132,7 @@ def _content_length(url: str) -> int:
                 length = headers.get("Content-Length") if headers is not None else None
                 if length and str(length).isdigit() and 0 < int(length) <= MAX_ASSET:
                     return int(length)
-        except OSError as exc:  # noqa: PERF203
+        except (OSError, http.client.HTTPException) as exc:  # noqa: PERF203
             last = exc
     msg = "读不到发行包大小"
     raise OSError(msg) from last
@@ -198,7 +202,7 @@ def _release(core: str, version: str = "") -> dict:
     try:
         with _request(f"https://api.github.com/repos/{repo}/releases/{ref}", 6) as response:
             release = json.loads(response.read(2 * 1024 * 1024))
-    except (OSError, json.JSONDecodeError, UnicodeError):
+    except (OSError, json.JSONDecodeError, UnicodeError, http.client.HTTPException):
         return _release_from_github(core, version)
     if not isinstance(release, dict):
         return _release_from_github(core, version)
@@ -291,7 +295,7 @@ def _download(release: dict, target: Path) -> None:
     for candidate in _candidates(release["url"]):
         try:
             _download_from(candidate, release, target)
-        except (OSError, ValueError) as exc:  # noqa: PERF203
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # noqa: PERF203
             last = exc
             with contextlib.suppress(OSError):
                 target.unlink()
