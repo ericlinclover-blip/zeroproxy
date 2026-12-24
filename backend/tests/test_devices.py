@@ -3497,7 +3497,7 @@ def test_device_endpoints_accept_authorization_bearer(client: Any, configured: A
 
 
 def test_pair_response_sub_url_carries_no_secret(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
-    """配对响应里的 sub 链接不把设备 secret 放进 query (B10)。
+    """配对响应里的 sub 链接不把设备 secret 放进 query (B10)。.
 
     凭据进 URL = 进 ps 进程表 / 中间代理日志 / shell 历史 / 浏览器历史。设备端
     Bearer 已是主路 (agent.sh 1.4.70+ 的 GET 与 Mac 客户端 1.3.x 都走它); secret
@@ -3507,9 +3507,11 @@ def test_pair_response_sub_url_carries_no_secret(client: Any, configured: Any) -
     _login(client)
     device = _register(client, _pair_code(client)["code"])
     assert "?k=" not in device["sub"], device["sub"]  # noqa: S101
-    assert "format=clash" in device["sub"] and "rules=smart" in device["sub"]  # noqa: S101
-    assert device["secret"]  # 凭据仍在响应里, 只是不再进 URL
-    assert "secret" not in device["sub_singbox"]  # 这条本来就不带, 盯着别回归
+    assert "format=clash" in device["sub"], device["sub"]  # noqa: S101
+    assert "rules=smart" in device["sub"], device["sub"]  # noqa: S101
+    # 凭据仍在响应里, 只是不再进 URL
+    assert device["secret"]  # noqa: S101
+    assert "secret" not in device["sub_singbox"]  # noqa: S101  # 这条本来就不带, 盯着别回归
 
 
 def test_download_only_advances_downloaded_rev_not_applied_rev(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
