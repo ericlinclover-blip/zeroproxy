@@ -752,8 +752,9 @@ def test_install_script_builds_the_perf_mode_switch_the_honest_way() -> Any:  # 
     assert "curl -4 -fsSk" in code, "探针不能再用默认(优先 v6)的方式出去"  # noqa: S101
     # 解析路径换了要丢缓存, 否则被污染的旧答案会一直被发出去
     assert "zp_perf_flush_dns" in code  # noqa: S101
-    # dae 在不在也要以进程为准 (与 mihomo 那条同一个道理)
-    assert "pidof dae" in code  # noqa: S101
+    # dae 在不在也要以进程为准 (与 mihomo 那条同一个道理): 脚本形态的 dae (演练替身)
+    # 进程名是 sh, pidof 永远打不中 —— 必须有 pgrep 按命令行兜底 (带 run, 免得误认 dae.log)。
+    assert "pidof dae" in code and 'pgrep -f "$ZP_PERF_BIN run"' in code  # noqa: PT018, S101
     # 总开关「on」在性能模式下不许把 mihomo 拉起来 (两个数据面抢包)
     assert "性能模式已经在用" in code and "不必再起标准模式" in code  # noqa: PT018, S101
     # caps 里的那几个字段是界面 / 面板 / 诊断读的同一份
@@ -879,7 +880,8 @@ def test_luci_cgi_speaks_the_same_perf_vocabulary_as_zpcore() -> Any:  # noqa: A
     for field in ("cap", "state", "live", "why", "exit_ip", "wan_ip", "busy", "progress"):
         assert f'"{field}"' in serve, f"zpcore 少了 {field}"  # noqa: S101
         assert f'"{field}":"%s"' in cgi, f"cgi 少了 perf.{field}"  # noqa: S101
-    assert "pidof dae" in cgi, "判据与 perf.sh 一致: 先看进程 (服务状态只作兜底)"  # noqa: S101
+    assert "pidof dae" in cgi and 'pgrep -f "$ZP_DIR/perf/dae run"' in cgi, \
+        "判据与 perf.sh 一致: 先看进程 (脚本形态的替身 comm 不是 dae, pidof 打不中时用 pgrep 兜底), 服务状态只作兜底"  # noqa: PT018, S101
 
 
 def test_install_while_perf_mode_is_on_does_not_misdiagnose() -> Any:  # noqa: ANN401

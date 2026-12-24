@@ -30,10 +30,18 @@ zp_perf_why_set() { mkdir -p "$ZP_PERF_DIR"; printf '%s\n' "$1" | tr -d '\r\n' >
 #
 # 与 mihomo 那边同一个道理 (见 zp_perf_mihomo_live): 固件上的 `init running` 不可靠, 而这一档
 # "说好在用而 dae 已经不在"是要立刻退回的 (家里断着不能被看门狗漏掉)。所以进程判据能用时
-# 只认它; 只有这台机器连 pidof 都没有, 才回落到服务状态。
+# 只认它; 只有这台机器连 pgrep 都没有, 才回落到服务状态。
+#
+# pgrep 兜底与 mihomo 那条同一个理由: **脚本形态**的 dae (演练替身、个别发行版的启动脚本)
+# 进程名是 sh, pidof 永远打不中 —— 那时判据就成了"不在", 性能模式被一个明明活着的 dae
+# 挡在门外 (演练 CI 的红就是这个形状)。按完整命令行 (路径 + run) 匹配, 不按裸路径 ——
+# 否则 `tail -f …/dae.log` 这类也会被误认成 dae 在跑。
 zp_perf_live() {
     pidof dae >/dev/null 2>&1 && return 0
-    command -v pidof >/dev/null 2>&1 && return 1
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -f "$ZP_PERF_BIN run" >/dev/null 2>&1 && return 0
+        return 1
+    fi
     "$ZP_PERF_INIT" running >/dev/null 2>&1
 }
 
