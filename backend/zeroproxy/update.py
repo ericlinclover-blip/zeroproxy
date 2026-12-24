@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
 import json
 import os
 import re
@@ -104,7 +105,7 @@ def remote_version(timeout: int = 8) -> tuple[bool, str, str]:
             )
             with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
                 text = response.read(8192).decode("utf-8", "replace")
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (http.client.HTTPException, urllib.error.URLError, OSError, ValueError) as exc:
             return "", f"{host}: {exc}"
         match = _VERSION_RE.search(text)
         return (match.group(1).strip(), host) if match else ("", f"{host}: 未找到 __version__")

@@ -23,6 +23,7 @@ from typing import Any
 import contextlib
 import errno
 import hashlib
+import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
 import json
 import os
 import re
@@ -332,7 +333,7 @@ def _fetch(  # noqa: PLR0913
                 errors.append(f"{url} 体积异常 ({size} 字节)")
                 continue
             return True, f"{size} 字节", size, url  # noqa: TRY300
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError) as exc:
             errors.append(f"{url} {exc}")
     return False, "; ".join(errors)[-300:], 0, ""
 
@@ -377,7 +378,7 @@ def fetch_expected(name: str, *, timeout: int = SUMS_TIMEOUT) -> tuple[bool, str
                 if status is not None and status != 200:  # noqa: PLR2004
                     continue
                 text = resp.read(4096).decode("utf-8", "replace")
-        except (urllib.error.URLError, OSError, TimeoutError):
+        except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError):
             continue
         match = _SHA256_RE.search(text)
         if match:
@@ -402,7 +403,7 @@ def dataset_info(*, timeout: int = META_TIMEOUT) -> tuple[bool, dict]:
             )
             with urllib.request.urlopen(request, timeout=timeout) as resp:  # noqa: S310
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
-        except (urllib.error.URLError, OSError, TimeoutError, ValueError):
+        except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError, ValueError):
             continue
         sha = str(payload.get("sha") or "")
         date = str(((payload.get("commit") or {}).get("author") or {}).get("date") or "")

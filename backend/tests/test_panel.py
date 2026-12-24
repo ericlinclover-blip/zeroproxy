@@ -2304,6 +2304,69 @@ def test_geodata_rejects_too_small_download(client: Any, configured: Any, home: 
 # + release 分支最新提交的日期 / sha。下面用 file:// 假镜像覆盖三条路径:
 # 一致 (跳过下载) / 上游换版 (如实报"有新版本") / 问不到上游 (三态里的 None)。
 
+@pytest.fixture(autouse=True)
+def _offline_meta_source(tmp_path: Any) -> Any:  # noqa: ANN401
+    """构建信息源也走 file:// —— 本文件全程离线, 一条连接都不出。.
+
+    META_SOURCES 原本指向真实 GitHub API: _geo_sources_with_sums 的注释说"测试不需要
+    任何网络", 但 dataset_info 的真联网调用是例外。网络把响应截断时 (2026-12-24 终验
+    在基线提交上复现), http.client.IncompleteRead 穿过 except 把整片 geodata 测试打红
+    —— 基线绿只是网络恰好完好的运气, 不是设计。
+    """
+    from zeroproxy import geodata  # noqa: PLC0415
+
+    meta = tmp_path / "meta-offline.json"
+    meta.write_text(
+        json.dumps({"sha": "e" * 40, "commit": {"author": {"date": "2026-12-24T08:00:00Z"}}}),
+        encoding="utf-8",
+    )
+    original = geodata.META_SOURCES
+    geodata.META_SOURCES = (meta.as_uri(),)
+    yield
+    geodata.META_SOURCES = original
+
+
+def test_geodata_dataset_info_survives_truncated_response() -> Any:  # noqa: ANN401
+    """HTTP 响应被截断不得穿透 dataset_info —— 钉住 HTTPException 的捕获。.
+
+    2026-12-24 终验时 geodata 测试簇全红的根因: IncompleteRead 继承
+    http.client.HTTPException 而不是 OSError, 穿过 dataset_info 的 except 直接炸出去。
+    生产上同一条路会炸穿整个 geodata.update —— 面板「更新分流数据」只因收到少几字节
+    的 JSON 就整体失败。捕获修在 geodata.py 三处 urlopen, 这条测试盯住不再漏。
+    """
+    import http.server  # noqa: PLC0415
+    import socketserver  # noqa: PLC0415
+    import threading  # noqa: PLC0415
+
+    from zeroproxy import geodata  # noqa: PLC0415
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        """声明 1000 字节实际只写 400 —— 客户端 read() 必然撞上 IncompleteRead。."""
+
+        def do_GET(self):  # noqa: ANN202
+            """do_GET。."""
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b"x" * 400)
+
+        def log_message(self, *args):  # pragma: no cover - 别刷屏  # noqa: ANN002, ANN202
+            """log_message。."""
+            pass  # noqa: PIE790
+
+    httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    httpd.daemon_threads = True
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        geodata.META_SOURCES = (f"http://127.0.0.1:{httpd.server_address[1]}/meta.json",)
+        assert geodata.dataset_info(timeout=5) == (False, {})  # noqa: S101
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def _geo_sources_with_sums(tmp_path: Any, size: int = 1_200_000, *, sums: str = "match") -> dict:  # noqa: ANN401
     """假数据源 + 随数据集一起发布的 `<文件>.sha256sum`。.
 
