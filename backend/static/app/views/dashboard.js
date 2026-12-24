@@ -282,7 +282,9 @@ export function renderNetworkSummary() {
   $("#summary-proof").textContent = fresh ? `服务器检查 · ${new Date(data.checked_at * 1000).toLocaleTimeString("zh-CN")} · 不代表设备端结果` : "无近期出网证据；可先检查当前路线";
   const ds = S.dash.devices || {};
   const needs = (ds.items || []).filter((d) => !d.online || d.syncing || d.report?.covered === "none" || String(d.report?.ipv6) === "0" || (d.downloaded_rev && d.downloaded_rev !== d.applied_rev)).length;
-  $("#summary-devices").textContent = `${ds.online || 0} 台在线 / ${ds.count || 0} 台已登记`;
+  const sumDev = $("#summary-devices");
+  sumDev.textContent = `${ds.online || 0} 台在线 / ${ds.count || 0} 台已登记`;
+  sumDev.title = "在线 = 最近有心跳回报的设备；已登记 = 已配对录入面板的设备（不一定在线）。与「设备」页、导航徽章同一口径。";
   $("#summary-device-note").textContent = needs ? `${needs} 台需核对离线、接管或应用状态` : "外部手机/电脑客户端无法由面板确认在线";
   const next = $("#summary-next");
   next.href = !ds.count || needs ? "#sec-clients" : failed ? "#diag-card" : "#connection-field";

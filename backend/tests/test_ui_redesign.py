@@ -14,6 +14,20 @@ VIEWS = STATIC / "app" / "views"
 LIB = STATIC / "app" / "lib"
 
 
+def test_device_online_count_single_metric() -> Any:  # noqa: ANN401
+    """三处设备计数统一到「在线」口径。."""
+    clients_js = (VIEWS / "clients.js").read_text(encoding="utf-8")
+    dash_js = (VIEWS / "dashboard.js").read_text(encoding="utf-8")
+    # 导航徽章 (#nav-clients) 必须基于 dev.online (在线), 不得拿 dev.on (已接管) 冒充。
+    m = re.search(r"nav\.textContent = dev\.count \? `\$\{(dev\.\w+)", clients_js)
+    assert m is not None, "找不到 #nav-clients 徽章赋值"
+    assert m.group(1) == "dev.online", f"导航徽章应基于 dev.online (在线口径), 实为 {m.group(1)}"
+    # 网络概况 (#summary-devices) 基于 ds.online —— 与导航徽章同源。
+    assert "ds.online" in dash_js, "网络概况应基于 ds.online"
+    # 设备页明细仍分列「已接管 / 在线 / 共」(各自显式标注), 其中「在线」一项与上两处同源。
+    assert "dev.online" in clients_js, "设备页在线计数应基于 dev.online"
+
+
 def test_liquid_glass_tokens_and_ambient_canvas_without_olive_legacy() -> Any:  # noqa: ANN401
     """test_liquid_glass_tokens_and_ambient_canvas_without_olive_legacy。."""
     tokens = (STYLE / "tokens.css").read_text(encoding="utf-8")

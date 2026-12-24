@@ -36,7 +36,14 @@ export function renderClients(dash) {
   const routers = dev.items.filter((d) => d.kind === "router");
 
   const nav = $("#nav-clients");
-  if (nav) nav.textContent = dev.count ? `${dev.on}/${dev.count}` : "—";
+  if (nav) {
+    // 单一口径: 导航徽章与网络概况都用「在线」(dev.online, 心跳在 ONLINE_WINDOW 内),
+    // 不再拿「已接管」(dev.on) 冒充在线数 —— 两者会分叉 (在线但不接管 / 接管但掉线)。
+    nav.textContent = dev.count ? `${dev.online || 0}/${dev.count}` : "—";
+    nav.title = dev.count
+      ? `${dev.online || 0} 台在线 · 共 ${dev.count} 台已登记（在线 = 最近有心跳回报）`
+      : "尚未登记设备";
+  }
   $("#client-count").textContent = dev.count
     ? `${dev.on} 台已接管 · ${dev.online || 0} 台在线 · 共 ${dev.count} 台`
     : "尚未登记路由器";
@@ -78,8 +85,8 @@ export function renderClients(dash) {
 function statusPill(d) {
   if (!d.running && d.installation?.status === "running") return `<span class="pill warn"><i class="dot warn"></i>正在安装</span>`;
   if (!d.running && d.installation?.status === "failed") return `<span class="pill bad"><i class="dot err"></i>安装未完成</span>`;
-  if (d.connection_state === "waiting") return `<span class="pill other"><i class="dot other"></i>等待首次心跳</span>`;
-  if (!d.online) return `<span class="pill other" title="控制通道已失联，代理的当前运行状态待确认"><i class="dot other"></i>控制通道离线</span>`;
+  if (d.connection_state === "waiting") return `<span class="pill other" title="已登记：配对已录入面板，但这台设备还没发出第一次心跳——去设备上完成配对，或检查它是否开机联网"><i class="dot other"></i>等待首次心跳</span>`;
+  if (!d.online) return `<span class="pill other" title="控制通道已失联${d.control_seen || d.last_seen ? `（最后心跳 ${ago(d.control_seen || d.last_seen)}）` : ""}，代理的当前运行状态待确认——设备可能关机、断网或掉了 Wi-Fi"><i class="dot other"></i>控制通道离线</span>`;
   if (d.state_fresh === false) return `<span class="pill warn"><i class="dot warn"></i>等待状态回报</span>`;
   // 本机覆盖优先说。面板不可达时用户能在路由器上直接开关 (zeroproxy on|off), 那之后
   // 面板改不动它 —— 这时显示"同步中…"会让人以为再等等就好, 而其实要回路由器上
@@ -98,7 +105,7 @@ function statusPill(d) {
   if (!["full", "lan", "lan_tcp", "none"].includes(cov)) return `<span class="pill warn"><i class="dot warn"></i>接管范围未知</span>`;
   if (cov === "none") return `<span class="pill bad"><i class="dot err"></i>未接管</span>`;
   if (cov === "lan_tcp") return `<span class="pill warn" title="仅接管局域网 TCP —— 语音、游戏与 QUIC 应用会不可用或回落，需要 TUN 或 TPROXY 档"><i class="dot warn"></i>已连接 (仅 TCP)</span>`;
-  return `<span class="pill ok"><i class="dot running"></i>已连接</span>`;
+  return `<span class="pill ok" title="已接管：这台路由器正在为局域网代理流量，覆盖范围见下方标签"><i class="dot running"></i>已连接</span>`;
 }
 
 /** 设备上报的数据面与它真正覆盖到的范围。
