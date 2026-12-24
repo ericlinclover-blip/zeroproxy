@@ -505,7 +505,7 @@ function sessionsAndSubCard(d) {
       <span class="muted fs-sm">在线会话 ${sessions.length} 个</span>
     </div>
     <div class="session-list mt-3">${rows}</div>
-    <div class="field mt-3">
+    <div class="field sub-rotate-zone">
       <label for="sub-rotate-pass">轮换主订阅地址（防订阅链接泄露）</label>
       <div class="row">
         <input type="password" id="sub-rotate-pass" autocomplete="current-password" placeholder="输入当前密码后轮换">

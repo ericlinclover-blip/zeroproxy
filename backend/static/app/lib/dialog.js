@@ -48,13 +48,31 @@ $("#confirm-ok").onclick = async () => {
 export const SUB_FMT_LABEL = { base64: "Base64", clash: "Clash", singbox: "sing-box" };
 let qrState = { link: "", png: "", file: "" };
 
+/* 订阅链接的路径里带着订阅令牌 (/sub/<32 位 token>) —— 整条明文铺出来, 隔着一个
+ * 屏幕都能把令牌抄走。默认只打码令牌段, 点击才显示完整链接; 复制与二维码仍然
+ * 用完整链接 (qrState.link 不打码, 打码只发生在展示层)。 */
+const SUB_TOKEN_RE = /^(https?:\/\/[^/]+\/sub\/)([A-Za-z0-9_-]+)([^]*)$/;
+export function maskSubToken(link) {
+  const m = SUB_TOKEN_RE.exec(String(link || ""));
+  if (!m) return String(link || "");
+  const token = m[2];
+  const masked = token.length <= 10
+    ? "•".repeat(token.length)
+    : `${token.slice(0, 4)}${"•".repeat(8)}${token.slice(-4)}`;
+  return m[1] + masked + m[3];
+}
+
 export function openQr({ title, sub, link, svg, png, file }) {
   $("#qr-title").textContent = title;
   $("#qr-sub").textContent = sub || "手机 App 扫码导入";
   $("#qr-img").src = svg;
-  $("#qr-link").textContent = link;
-  $("#qr-link").title = link;
-  qrState = { link, png, file: file || "zeroproxy-qr.png" };
+  const full = String(link || "");
+  const shown = maskSubToken(full);
+  const linkEl = $("#qr-link");
+  linkEl.textContent = shown;
+  linkEl.title = shown === full ? full : "订阅令牌已打码 — 点击显示完整链接";
+  linkEl.classList.toggle("masked", shown !== full);
+  qrState = { link: full, png, file: file || "zeroproxy-qr.png" };
   openDialog("#qr-mask");
 }
 
@@ -62,6 +80,15 @@ export function closeQr() {
   closeDialog("#qr-mask");
   $("#qr-img").removeAttribute("src");   // 关闭后别把二维码留在内存里
 }
+
+/* 打码的订阅链接点击才展开成完整链接; 展开后保持完整 (不必再点一次)。 */
+$("#qr-link").onclick = () => {
+  const el = $("#qr-link");
+  if (!el.classList.contains("masked")) return;
+  el.textContent = qrState.link;
+  el.title = "";
+  el.classList.remove("masked");
+};
 
 $("#qr-copy").onclick = () => copyText(qrState.link);
 $("#qr-save").onclick = () => {

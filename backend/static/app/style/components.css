@@ -531,6 +531,8 @@ dialog.modal-mask::backdrop { background: transparent; }
   border-radius: var(--radius-sm); padding: 8px 10px; text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.qr-link.masked { cursor: pointer; }
+.qr-link.masked:hover { color: var(--text); }
 .qr-tip { color: var(--sub); font-size: 11.5px; margin-top: 9px; }
 .owrt-steps {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
@@ -960,6 +962,12 @@ dialog.modal-mask::backdrop { background: transparent; }
   flex-wrap: wrap;
 }
 .session-meta { min-width: 0; overflow-wrap: anywhere; }
+/* 轮换订阅令牌是破坏性操作 (旧链接立即失效): 与会话列表拉开距离, 视觉上独立成区。 */
+.sub-rotate-zone {
+  margin-top: 22px;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 16px;
+}
 @media (max-width: 560px) {
   .totp-setup { grid-template-columns: 1fr; }
 }

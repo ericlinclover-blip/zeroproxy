@@ -82,7 +82,9 @@ function check(name,ok,detail=''){console.log(`${ok?'✓':'✗'} ${name}${detail
       check(`${id} 订阅存在`,!!url);
       await copy.click();check(`${id} 复制真实订阅`,await page.evaluate(url=>window.lastCopied===url,url));
       await card.locator('[data-sub-qr]').click();
-      check(`${id} 二维码正文与复制一致`,await page.locator('#qr-link').textContent()===url);
+      check(`${id} 订阅链接默认打码`,await page.evaluate(u=>{const el=document.querySelector('#qr-link');return el.classList.contains('masked')&&el.textContent!==u&&el.textContent.includes('/sub/');},url));
+      await page.click('#qr-link');
+      check(`${id} 点击展开后二维码正文与复制一致`,await page.locator('#qr-link').textContent()===url);
       const image=await page.locator('#qr-img').getAttribute('src');
       const parsed=new URL(url);const imageURL=new URL(image,base);
       check(`${id} 二维码保留格式和平台`,['format','client'].every(key=>(imageURL.searchParams.get(key)||'base64')===(parsed.searchParams.get(key)||'base64')));

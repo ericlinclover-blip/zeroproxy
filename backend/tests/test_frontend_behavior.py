@@ -321,3 +321,40 @@ assert.match(messages[0], /正在确认/);
 """)
     result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
     assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101
+
+
+def test_subscription_token_masked_by_default_and_reveal_on_click(tmp_path: Any) -> Any:  # noqa: ANN401
+    """订阅链接含令牌默认打码, 点击才显示完整; 复制/二维码仍走完整链接。."""
+    from pathlib import Path  # noqa: PLC0415
+    source = (Path(__file__).parents[1] / "static/app/lib/dialog.js").read_text()
+    # 1) maskSubToken 是纯函数: 只打码 /sub/<token> 的令牌段, 其它链接原样返回。
+    snippet = source[source.index("const SUB_TOKEN_RE"):source.index("export function openQr")]
+    script = tmp_path / "mask.mjs"
+    script.write_text("""
+import assert from 'node:assert/strict';
+""" + snippet + """
+const token = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+assert.equal(maskSubToken(`https://p.example/sub/${token}?format=clash`),
+  'https://p.example/sub/AbCd••••••••2345?format=clash');
+assert.equal(maskSubToken(`https://p.example/sub/${token}`),
+  'https://p.example/sub/AbCd••••••••2345');
+assert.equal(maskSubToken('vless://uuid@host:443?security=tls'), 'vless://uuid@host:443?security=tls');
+assert.equal(maskSubToken(''), '');
+assert.equal(maskSubToken('https://p.example/sub/short'), 'https://p.example/sub/•••••');
+assert.ok(!maskSubToken(`https://p.example/sub/${token}`).includes(token));
+""")
+    result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
+    assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101
+    # 2) openQr 默认打码 + 点击展开; 复制按钮仍复制完整链接 (qrState.link 不打码)。
+    assert "maskSubToken(full)" in source  # noqa: S101
+    assert 'classList.toggle("masked"' in source  # noqa: S101
+    assert '$("#qr-link").onclick' in source  # noqa: S101
+    assert "copyText(qrState.link)" in source  # noqa: S101
+    # 3) 轮换订阅令牌: 与会话列表拉开距离 (sub-rotate-zone), 且确认弹窗不得回归掉。
+    css = (Path(__file__).parents[1] / "static/app/style/components.css").read_text()
+    assert ".qr-link.masked" in css  # noqa: S101
+    assert ".sub-rotate-zone" in css  # noqa: S101
+    panel = (Path(__file__).parents[1] / "static/app/views/panel.js").read_text()
+    assert "sub-rotate-zone" in panel  # noqa: S101
+    assert "openConfirm({" in panel  # noqa: S101
+    assert "轮换主订阅令牌?" in panel  # noqa: S101
