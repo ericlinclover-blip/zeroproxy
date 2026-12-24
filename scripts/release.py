@@ -38,6 +38,16 @@ def run(args: list[str], *, cwd: Path = ROOT, timeout: int = 120) -> subprocess.
     )
 
 
+def probe_python() -> str:
+    """跑面板 import 探针用的解释器: 优先项目 venv (系统 python3 没有依赖).
+
+    update.remote_version() 要 import zeroproxy (带 cryptography / fastapi),
+    用系统 python3 会 ModuleNotFoundError —— 探针永远空输出, 第 4 步空转到超时。
+    """
+    venv = ROOT / ".venv" / "bin" / "python"
+    return str(venv) if venv.is_file() else sys.executable
+
+
 def read_version() -> str:
     """从 backend/zeroproxy/__init__.py 读 __version__ (版本号的唯一来源)."""
     text = INIT.read_text(encoding="utf-8")
@@ -145,13 +155,13 @@ def step_visible(version: str, timeout: int) -> bool:
             "from zeroproxy import update; ok, ver, src = update.remote_version();"
             "print(ver if ok else '')"
         )
-        res = run([sys.executable, "-c", probe], timeout=90)
+        res = run([probe_python(), "-c", probe], timeout=90)
         ver = res.stdout.strip()
         if ver == version:
             print(f"  线上版本 = {ver}")  # noqa: T201
             return True
         time.sleep(15)
-    print(f"  超时: 线上版本仍不是 {version} (镜像/raw 缓存? 稍后再跑 --no-wait 模式或重试)", file=sys.stderr)  # noqa: T201
+    print(f"  超时: 线上版本仍不是 {version} (镜像/raw 缓存? 稍后再跑 --no-wait 模式或重试; 探针解释器 {probe_python()})", file=sys.stderr)  # noqa: T201
     return False
 
 
