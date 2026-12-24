@@ -1752,7 +1752,13 @@ def probe_all(state: dict, timeout: float = 4.0, deep: bool = False) -> dict:  #
     dest_host, dest_port = state["reality"]["dest"].rsplit(":", 1)
     if deep and is_prod() and bin_path("xray") is not None:
         results = deep_probe_all(state, max(timeout, 9.0))
-        results.append(deep_probe_node(state, "hysteria2", max(timeout, 9.0)))
+        # 与 deep_probe_all 逐节点兜底同款: hysteria ping 二进制存在但不可执行 /
+        # 架构不符时 subprocess 会抛 PermissionError/OSError, 不能让它 500 整个接口。
+        try:
+            results.append(deep_probe_node(state, "hysteria2", max(timeout, 9.0)))
+        except Exception as exc:  # noqa: BLE001 — 体检异常不能让接口 500
+            results.append({"node": "hysteria2", "ok": False, "kind": "deep", "ms": None,
+                            "detail": f"深度体检异常: {exc}"})
         dest_ok, dest_ms, dest_detail = tcp_connect_ms(dest_host, int(dest_port or 443), max(timeout, 5.0))
     else:
         with ThreadPoolExecutor(max_workers=min(6, len(nodes) + 1)) as pool:

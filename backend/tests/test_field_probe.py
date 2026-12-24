@@ -91,3 +91,22 @@ def test_field_cache_does_not_cross_credentials_changed_in_same_second(client: A
         config.save_state(state)
     assert client.get("/api/probe?node=vless-reality&deep=1").status_code == 200  # noqa: PLR2004, S101
     assert len(calls) == 2  # noqa: PLR2004, S101
+
+
+def test_field_probe_all_deep_survives_hysteria2_exception(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """probe_all 深路径的 hysteria2 体检抛异常 (二进制存在但不可执行) 时退异常条目, 不炸整个接口。."""
+    monkeypatch.setattr(services, "is_prod", lambda: True)
+    monkeypatch.setattr(services, "bin_path", lambda name: "/fake/xray" if name == "xray" else None)
+    monkeypatch.setattr(services, "deep_probe_all", lambda state, timeout: [])  # noqa: ARG005
+
+    def boom(state: Any, node: Any, timeout: Any) -> Any:  # noqa: ANN401, ARG001
+        """boom。."""
+        raise PermissionError("fake: 二进制不可执行")  # noqa: TRY003, EM101
+
+    monkeypatch.setattr(services, "deep_probe_node", boom)
+    monkeypatch.setattr(services, "tcp_connect_ms", lambda host, port, timeout: (True, 1.0, "stub"))  # noqa: ARG005
+    result = services.probe_all(config.load_state(), timeout=1.0, deep=True)
+    hy = [r for r in result["nodes"] if r["node"] == "hysteria2"]
+    assert len(hy) == 1  # noqa: S101
+    assert hy[0]["ok"] is False  # noqa: S101
+    assert "深度体检异常" in hy[0]["detail"]  # noqa: S101
