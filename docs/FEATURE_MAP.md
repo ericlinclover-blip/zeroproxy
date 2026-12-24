@@ -1,0 +1,166 @@
+# ZeroProxy FEATURE_MAP
+
+> **用途**: 共享词汇表 + 功能 → 代码 → 测试 → 演练的映射。改代码前先读这里；增删改功能时同一提交更新本文件。
+> **基线**: 面板 v5.4.3 / 路由器客户端 1.4.69 / zpcore 1.4.4 / Mac 客户端 1.3.9（2026-12-24 实查）。
+> **维护规则**: 锚点写 `文件:行` 或 `文件 §符号`；行号会漂移，对不上时以符号名为准。标「未确认」的条目未经复核，引用前先验。
+> 本文件由 Wave A（2026-12-24）建立，素材经 explorer 全仓实查 + 主笔复核缺口。
+
+## 1. 共享词汇表
+
+改任何一侧之前先确认双方说的是同一个词。
+
+| 术语 | 权威定义 / 锚点 | 性质 |
+|---|---|---|
+| 节点 | `config/defaults.py:102`（节点元数据，id 与 `state["nodes"]` 的键一致）、`:237`（NODE_IDS 开关表） | 代码精确定义 |
+| 订阅令牌 subscription_token | `config/defaults.py:318`；订阅 URL = `/sub/<token>`（`share_links.py:2143`）；轮换见 `security_routes.py:306` | 代码精确定义 |
+| 设备 device | `devices.py:1`「客户端设备注册表 (路由器/手机/电脑)」；API `/api/devices/*`（`routes/clients.py:459+`） | 代码精确定义 |
+| 设备凭据 | `device_credentials.py:1`「每设备数据面身份；兼容旧共享凭据」；路由器面 `/c/*` 用 Bearer 优先、`?k=` 仅作旧面板回退（`router_client.py:167`） | 代码精确定义 |
+| 链式代理 chain | `chain.py:1`「链式代理 (中转 → 落地): 把两台服务器接成一条链的最短路径」；QUIC 内层 `chain_quic.py:1` | 代码精确定义 |
+| 配对码 | 落地端生成、入口端粘贴即连（`views/chain.js:3`）；路由器装机用一次性配对码换设备凭据（`client/router-install.sh:9`）；`/api/devices/pair`（`routes/clients.py:165`）、`/c/pair`（`:1083`） | 代码精确定义 |
+| 落地端 / 入口端 | `views/chain.js:1-4`；`routes/chain_routes.py:1`「落地端与入口条目」 | 代码精确定义 |
+| WireGuard / AmneziaWG | `wireguard.py:1`「原生 UDP 节点，给官方 WireGuard 客户端直接连接」；AWG 混淆参数生成 `wireguard.py:301 generate_awg_params`（H1–H4/S1–S2/Jc/Jmin/Jmax）；兼容边界见 `docs/VALIDATION.md:36-43` | 代码精确定义 |
+| zpcore | `client/agent/main.go:1`「zpcore —— ZeroProxy 路由器本地控制面」；`:17-19` 明确不做的事 | 代码精确定义 |
+| LuCI | 业界术语（OpenWrt Web 框架），仓库内无定义；使用处 `main.go:7`、`client/luci/cgi:214` | 业界用语 |
+| 引导令牌 bootstrap token | `config/store.py:9-12`「优先级: 环境变量 ZP_BOOTSTRAP_TOKEN > $ZP_HOME/data/bootstrap_token」；`:37-40` 初始化成功即作废防重放；校验 `routes/panel.py:38-60` | 代码精确定义 |
+| 分流模板 | `share_links.py:13`「同一 URL, `?rules=smart\|global\|direct`」；`:91` 四档 smart/precision/global/direct；优先级「设备独立模板 > 显式请求 > 面板全局模板」见 `docs/UPGRADE-2.16.0.md:8`；入口 `template_of`（`share_links.py:784`） | 代码精确定义 |
+| GeoIP / GeoSite | `geodata.py:1`「数据管理与基于它的分流防护」；API `/api/geodata/*`（`routes/diagnostics.py:563-651`） | 代码精确定义 |
+| 性能模式 dae | `dae_config.py:1`「性能模式 (eBPF / dae) 的数据面配置 —— dae 用的是它自己的一套配置语言」；统一代理组边界见 `README.md:5` | 代码精确定义 |
+| MPTCP | `config/defaults.py:190`「Linux 6.x + Mihomo/sing-box 支持双网口/Wi-Fi+5G 并发与无感切换」；sysctl `install.sh:567` | 代码精确定义（注释级） |
+| 端口跳跃 | `hysteria_config.py:4`「附录 C 方案 B: 启用时 listen 为逗号分隔的多端口字符串」；`:67`、`:125`；API `POST /api/hysteria/hopping`（`routes/system_routes.py:94`） | 代码精确定义 |
+| 能力阶梯（五级） | `router_client.py:32`「1.3.0: 数据面…两级改成五级能力阶梯」；每级真做一次、结论写 `/etc/zeroproxy/caps`（`router-install.sh:1066`）；明细 tun→tproxy→REDIRECT→不接管（eBPF 只探不选）见 `analysis.md:340`；设计出处 `docs/ROUTER-CLIENT-REDESIGN.md:201` | 代码精确定义 |
+| 现场判据 live.sh | `client/runtime/live.sh:2`「数据面'现场'的唯一判据 (谁在接管/覆盖到哪)」；`:10-11`「判据一律是现场…不是 caps 里的意图——'永不撒谎'的那一半」 | 代码精确定义 |
+| revert / 可证明还原 | CLI `revert`：停用 + 拆数据面 + 与装机前快照**逐条比对**（演练 `scripts/router_install_check.py:1439-1538`；对称拆除的成立条件 `client/runtime/tunfw.sh:64`） | 代码精确定义 |
+| change_guard | `change_guard.py:1`「持久化、需显式确认的网络变更。状态锁下不调服务」；状态机视图 `views/change.js:6-10`；确认 API `/api/changes/{identity}/confirm`（`routes/panel.py:1202`） | 代码精确定义 |
+| zp_ui cookie | `client/agent/serve.go:213`「给局域网里打开页面的浏览器种一份 zp_ui cookie —— '无感'写动作的凭据」；Set-Cookie 实现 `luci/cgi:83-87,148-151`；写动作须令牌或此 cookie（`router_client.py:189`，1.4.68 收紧） | 代码精确定义 |
+| X-ZP-Operation | 前端写请求头（`static/app/lib/api.js:24`；无此头的写无法逐项核对，`lib/jobs.js:189`）；后端消费 `routes/common.py:672`（读 `x-zp-operation` 头） | 代码精确定义 |
+| 节点/服务状态 desired≠actual | 面板是唯一事实来源，期望态与实际态不一致时显示「同步中」（`views/clients.js:1-9`） | 代码精确定义 |
+
+## 2. 功能地图
+
+每行: 功能 | 用户入口 | 前端 | 后端 | 测试 | 演练/验证。测试与脚本名以实查为准。
+
+### 2.1 服务端面板（backend/static + backend/zeroproxy）
+
+| 功能 | 前端 | 后端 | 测试 | 演练/验证 |
+|---|---|---|---|---|
+| 初始化与登录（引导令牌、三输入、会话） | `views/setup.js` | `routes/panel.py`（/api/setup:7、/api/login:214）、`account.py`、`crypto.py`、`config/store.py` | `test_panel.py`、`test_security_upgrades.py`、`test_frontend_behavior.py`（引导令牌 URL 清理:295） | `scripts/auth_ui_check.cjs` |
+| 仪表盘与巡检条 | `views/dashboard.js`、`views/triage.js` | `GET /api/dashboard`（panel.py:739）、triage 零额外 API | `test_ui_redesign.py`（main/dashboard/triage 接线:54,125） | `scripts/browser_check.cjs` |
+| 节点与协议（Xray/Hysteria2/共享 443） | `views/status.js` | `xray_config.py`、`hysteria_config.py`、`nginx_config.py`、`apply.py`（生成→真校验→重载闭环） | `test_panel.py`、`test_real_kernel_policy.py`、`test_hysteria_congestion.py`、`test_hardening_v540.py`、`test_reality_compatibility.py` | `scripts/verify.py`、`scripts/real_kernel_check.py`、CI 真内核门禁（check.yml:25-34 下载真实二进制） |
+| dae 性能模式 | `views/traffic.js`（系统卡片） | `dae_config.py` | `test_network_performance.py`、`test_audit_fixes.py` | `scripts/router_install_check.py`（四档数据面一致性矩阵） |
+| 订阅与分享（三格式、三档模板、二维码） | `views/traffic.js`、`views/clients.js` | `share_links.py`（模板:91、simulate_match:367、订阅 URL:2143）、`GET /sub/{token}`（panel.py:1357）、`POST /api/routing/preview`（:1253） | `test_routing_preview.py`、`test_client_profiles.py`、`test_leak_protection.py` | `scripts/clients_check.cjs`、`client_profiles_check.cjs` |
+| 流量统计 | `views/traffic.js` | Xray Stats API（仅 127.0.0.1）、Hysteria 2 统计 API（v5.4.0 接入）、`subscription-userinfo` 头 | `test_hardening_v540.py`、`test_nginx_logging.py` | — |
+| 链式代理 | `views/chain.js` | `chain.py`、`chain_quic.py`、`routes/chain_routes.py`（exit:21、entries:165、pair:430、probe:527） | `test_chain.py`、`test_chain_repairs.py` | `scripts/chain_model_check.mjs`、`verify.py`（两台机器真跑一条链） |
+| WireGuard / AWG | `views/wireguard.js` | `wireguard.py`、`routes/wireguard.py`（settings:147、peers CRUD:290-489、`/wg/one/{token}`:516） | `test_wireguard.py`、`test_guarded_network_mutations.py` | — |
+| 设备与路由器客户端 | `views/clients.js` | `devices.py`、`device_credentials.py`、`device_installation.py`、`router_client.py`、`routes/clients.py`（pair:165、`/c/{code}`:795、`/c/pair`:1083、`/c/sub`:1134、`/c/rt/bundle`:1036、`/c/report`:1298） | `test_devices.py`、`test_device_connection.py`、`test_router_onboarding.py` | 见 2.2 |
+| 诊断与自愈 | `views/diag.js` | `routes/diagnostics.py`（diagnose:241、repair:290、probe:332、geodata/update:563）、`services.py`、`device_diagnostics.py` | `test_field_probe.py`、`test_interaction_audit.py` | `scripts/browser_check.cjs`、`field_ui_check.cjs` |
+| 连接场域（逐跳检查） | `views/field.js`（connectionModel 纯模型:11） | `device_diagnostics.py`（一次性有界证据，不接受命令/探测目标） | `test_field_probe.py` | `scripts/field_model_check.mjs`、`field_ui_check.cjs` |
+| 网络变更确认（change_guard） | `views/change.js`（pending_change 状态机:6-10） | `change_guard.py`、`/api/changes/{identity}/confirm`（panel.py:1202） | `test_guarded_network_mutations.py`、`test_completion_repairs.py` | `scripts/guarded_network_ui_check.cjs`、`completion_ui_check.cjs` |
+| GeoIP 分流防护 | `views/traffic.js`（高级设置） | `geodata.py`（guard 自愈、多镜像、真机校验、原子替换）、`rule_analysis.py`（按订阅同一 first-match 顺序比较） | `test_panel.py`（geodata 可见性:2331） | `scripts/geo_slow_check.cjs` + `geo_slow_panel.py`（150s 慢速桩） |
+| 安全（TOTP/会话/令牌轮换） | `views/panel.js` | `security_routes.py`（totp:132-223、sessions:250、subscription/rotate:306）、`totp.py` | `test_security_upgrades.py` | `scripts/auth_ui_check.cjs`、`audit_ui_check.cjs` |
+| 备份与恢复 | `views/panel.js` | `routes/maintenance.py`（backup:89/139、restore:200）、AES-256-GCM 可选加密 | `test_panel.py`（state 权限:1419） | — |
+| 审计日志 | `views/audit.js`（id 游标分页:1-8） | `config/audit.py:7-10`（单调递增 id、游标分页） | `test_audit_fixes.py`、`test_interaction_audit.py` | `scripts/audit_ui_check.cjs` |
+| 程序更新与内核更新 | `views/update.js` | `update.py`（版本检查+触发 upgrade.sh+回读进度）、`core_update.py`（两个内置内核独立版本化） | `test_core_update.py`、`test_upgrade_performance.py` | `scripts/upgrade_sim.sh`（假机器+桩二进制） |
+| 面板设置/域名/交接 | `views/panel.js` | `routes/system_routes.py`（domain:507 等 12 条）、`services.py`（certbot/自签） | `test_panel.py` | `scripts/browser_check.cjs` |
+| 五工作区导航 | `views/workspace.js:6-12`（network/devices/routing/diagnostics/maintenance） | — | `test_ui_redesign.py` | — |
+| CLI 终端兜底 `z` | — | `cli.py`（面板进不去时的备选路；totp-reset 等） | `test_security_upgrades.py`（cli import:24） | — |
+
+### 2.2 路由器端（backend/zeroproxy/client/）
+
+关系一句话：**面板（`router_client.py` 渲染模板）→ 一行命令（`/c/{配对码}`）→ `router-install.sh` 装机（配对换凭据 → 装 mihomo → 落 config/init/agent/CLI → 自检，router-install.sh:2-14）→ 运行时 `agent.sh` 配置协调、`zpcore`（`agent/main.go:1`）本地控制面（起 HTTP 服务替代固件 Web 服务器、保持 cgi 契约，main.go:12-19）、`exchange.go:3-4` 有界并发心跳、`luci/cgi:2-8` 页面+JSON 接口、`live.sh:2-11` 现场唯一判据。**
+
+| 组件 | 锚点 | 测试 |
+|---|---|---|
+| router-install.sh（装机） | `client/router-install.sh`（SCRIPT_VERSION 由 `router_client.py:193` 渲染 `__ZP_CLIENT_VERSION__`） | `test_runtime_scripts.py`、`test_router_onboarding.py` |
+| zpcore（Go 控制面） | `client/agent/main.go`（agentVersion 构建期注入，唯一来源 `router_client.py:2359 AGENT_VERSION`）、`serve.go`（zp_ui cookie:213）、`exchange.go` | go test（CI router job）、`test_devices.py:1791`（单源守卫） |
+| runtime 脚本 | `client/runtime/`（agent.sh、cli、perf.sh、live.sh、tunfw.sh 等 12 个） | `test_runtime_scripts.py`、`test_tls_log_regressions.py`、`test_upgrade_performance.py`、`test_router_proxy_contract.py` |
+| LuCI 界面 | `client/luci/`（cgi、app.js 等 7 个文件） | `test_router_proxy_contract.py:77-112`、`test_router_onboarding.py` |
+| 安装演练 | `scripts/router_install_check.py`（真 shell 跑安装脚本，四类机器/本机覆盖/revert 比对/zpcore 真跑/四档数据面矩阵；214 项） | CI drill job（check.yml:103-117，当前 continue-on-error） |
+
+### 2.3 macOS 客户端（macos/）
+
+| 组件 | 锚点 | 测试 |
+|---|---|---|
+| 主程序 | `Sources/ZeroProxyMac/`（ConnectionController、SystemProxyManager、SingBoxEngine、PanelClient、UI/） | `test_mac_client.py`（版本一致守卫:263-276、心跳/最新:231-249）；**无 XCTest** |
+| 构建 | `scripts/build-macos-app.sh`（swift build + codesign + dmg；版本从 Swift 源读） | CI swift job（swift build） |
+| 分发 | 面板一键下载 `.dmg`（`__mac_app_version__` = `backend/zeroproxy/__init__.py:7`） | `test_mac_client.py:244,249` |
+
+## 3. 版本与发布锚点
+
+（Wave A 第 3 项实施后本节更新为 version.json 单源描述；当前为实查锚点清单。）
+
+| 锚点 | 位置 | 现有守卫 |
+|---|---|---|
+| 面板版本 `__version__` | `backend/zeroproxy/__init__.py:6` | `test_devices.py:2017`（CHANGELOG 最后一条 ### 8.x == __version__，含客户端联动条款） |
+| Mac 版本 `__mac_app_version__` | `__init__.py:7` | `test_mac_client.py:263`（Swift appVersion == __mac_app_version__） |
+| Swift `appVersion` | `macos/Sources/ZeroProxyMac/Services/ConnectionController.swift:8` | 同上 |
+| `SCRIPT_VERSION`（路由器客户端） | `backend/zeroproxy/router_client.py:193` | 无独立守卫（CHANGELOG「(客户端 v…)」联动测试部分覆盖） |
+| `AGENT_VERSION`（zpcore） | `backend/zeroproxy/router_client.py:2359`（env 可覆盖） | `test_devices.py:1791`（main.go 必须 `var agentVersion = "dev"` + build-agent.sh 注入） |
+| README 版本横幅 | `README.md:3`「当前面板版本：v5.4.0」 | **无守卫——已漂移**（实际 5.4.3） |
+| CHANGELOG 版本横幅 | `docs/CHANGELOG.md:7`「v5.3.5」 | 无守卫（拆分时快照，已加注明） |
+| 内核钉版 XRAY_PINNED | `install.sh:661`（env 可覆盖，默认 26.11.9） | 无（语义=跟踪上游 Xray 发布，与面板版本解耦，刻意不并入单源） |
+| 内核钉版 PINNED_PERF/CORE_VERSION + PINNED_SHA256 | `router_client.py:587-588,515`（mihomo v1.19.34 / dae v2.1.1 摘要表） | `verify_asset` 一致性检查（router_client.py:593-599） |
+| SHA256SUMS | 仓库根（`scripts/gen_sha256sums.sh` 生成） | `test_second_pass.py` 兜底 + CI lint lock 一致性 |
+| 发布流程 | `scripts/bump_version.py`（升版+重建清单）、`scripts/release.py`（推 main→tag→CI 绿→线上可见） | CI lint 覆盖两脚本（check.yml:46） |
+
+## 4. 目录职责速查
+
+```
+zeroproxy/
+├── install.sh / upgrade.sh / uninstall.sh / dev.sh   # 装机/升级/卸载/开发（9,452 行 shell 的主体）
+├── README.md                # 产品现状 + 安装/升级说明（现状权威源）
+├── analysis.md              # 架构快照（新旧混排，引用需按节核对日期）
+├── version.json             # 版本锚点单一来源（Wave A 第 3 项新增）
+├── docs/                    # 38 篇：INDEX.md 为索引，FEATURE_MAP.md 为本文件
+├── backend/
+│   ├── zeroproxy/           # FastAPI 面板（24,752 行）：main/config/routes/apply/services/
+│   │                        #   xray_config/hysteria_config/dae_config/nginx_config/wireguard/
+│   │                        #   geodata/share_links/chain/chain_quic/router_client/devices/...
+│   │   └── client/          # 路由器端：router-install.sh、agent/(Go zpcore)、runtime/、luci/
+│   ├── static/              # 零构建前端（JS 15,619 行 / CSS 2,916 行）：app/{lib,views,style}
+│   ├── tests/               # pytest 35 文件（913 passed + 17 skipped，2026-12-24 实测）
+│   └── requirements*.lock   # 运行时/开发依赖锁（CI 有漂移检查）
+├── macos/                   # Swift 客户端（5,564 行）+ dist/ 制品
+├── scripts/                 # 24 个：发布(bump/release/gen_sha256sums)、演练(router_install_check/
+│                            #   upgrade_sim/verify/real_kernel_check)、浏览器验收(*.cjs)、构建(build-*)
+├── systemd/                 # 服务单元（zeroproxy/hysteria2/xray/wg-userspace）
+└── .github/workflows/check.yml  # CI：python(3.10/3.12+真内核)/lint/router/shell/drill/swift
+```
+
+## 5. 测试与演练入口（怎么验）
+
+```bash
+# 内环（本地全绿基线：913 passed + 17 skipped，2026-12-24 实测）
+.venv/bin/pytest backend/tests -q
+.venv/bin/ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py
+.venv/bin/mypy backend/zeroproxy/
+(cd backend/zeroproxy/client/agent && go test ./...)
+shellcheck -S warning install.sh upgrade.sh uninstall.sh dev.sh \
+  backend/zeroproxy/client/luci/cgi backend/zeroproxy/client/router-install.sh \
+  backend/zeroproxy/client/runtime/*.sh
+
+# 演练/二线验收（手工，CI 只跑 drill）
+python3 scripts/router_install_check.py     # 路由器安装端到端演练（214 项）
+bash scripts/upgrade_sim.sh                 # 升级模拟（假机器+桩二进制）
+python3 scripts/verify.py                   # 真实内核端到端（需 ZP_XRAY_BIN/ZP_HYSTERIA2_BIN）
+python3 scripts/real_kernel_check.py        # 真实内核验收（缺二进制拒绝跳过）
+node scripts/browser_check.cjs              # 真 Chromium 全流程 + 截图留证（其余 *.cjs 同理）
+
+# 发布（唯一入口）
+python3 scripts/bump_version.py patch       # 升面板版本 + 同步全部锚点 + 重建 SHA256SUMS
+python3 scripts/release.py                  # 体检→推 main→tag→等 CI 绿→等线上可见
+```
+
+CI job 对照（`.github/workflows/check.yml`）：python（pytest，py3.10/3.12，下载真实 xray/hysteria 二进制）、lint（ruff+mypy+lock 漂移）、router（go test + node --check 全部前端 JS）、shell（shellcheck）、drill（router_install_check.py，**continue-on-error 观察态**）、swift（macos-latest swift build）。
+
+## 6. 已知文档陈旧点（引用前先看这里）
+
+| 位置 | 陈旧内容 | 现状 |
+|---|---|---|
+| `docs/VALIDATION.md` | 验收日志止于 v5.1.0（2026-12-22）；:9/:22 称 check.yml「未推送」 | v5.2–v5.4 验收记录只在 CHANGELOG 横幅；check.yml 已在仓库 |
+| `docs/CHANGELOG.md:7` | 横幅 v5.3.5 | 拆分时快照；现行版本以 README 横幅与 `__version__` 为准 |
+| `analysis.md` | :3 横幅 v2.17.0/1.4.62；:9 起为 2026-10-31 v2.12.33 旧快照 | 新旧混排，按节核对日期后引用 |
+| `README.md:3` | 横幅 v5.4.0 | Wave A 第 3 项修正为 v5.4.3 |
+| `README.md:97` | 「887 通过 + 16 skip (2026-12-22)」 | 实测 913 + 17（2026-12-24）；Wave A 第 5 项修正 |
+| `README.md:94,322` | PBKDF2「12 万轮」 | `crypto.py:104` 已 60 万轮（12 万为存量兼容值 :108）；Wave A 第 5 项修正 |
+| `docs/RESEARCH.md` 主体 | 2026-09-28 竞品快照 | §1b（2026-12-24）已修订结论先行 |
+| 仓库外 `../outputs/` | 深度分析、REA 证据包、产品总结与改进、Wave A 执行记录 | 工作区级审计轨迹，不入 git 仓库 |
