@@ -281,15 +281,30 @@ mod tests {
         }
     }
 
-    /// HOME 是进程级环境变量 —— 全部场景合并为一个测试串行跑, 避免并行互踩。
+    /// 进程级环境变量互斥闸: 三个路径敏感测试共用 HOME/LOCALAPPDATA,
+    /// 并行会互踩 (run 51815629324: Windows runner 上 store_lifecycle 首断言
+    /// load().is_none() 失败 —— 并行测试先把凭据写进了共享目录)。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// HOME (macOS/Linux 路径) 与 LOCALAPPDATA (Windows 路径, app_dir() 里
+    /// 优先于 HOME) 同时隔离进临时目录, 且经 ENV_LOCK 串行。
+    /// run 51815629324 教训: 只 set HOME 在 Windows 上等于没隔离 —— runner
+    /// 必带 LOCALAPPDATA, 三个测试共享 %LOCALAPPDATA%\ZeroProxy 并行互踩。
     fn with_temp_home<T>(f: impl FnOnce() -> T) -> T {
+        let _gate = ENV_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let prev = std::env::var("HOME").ok();
+        let prev_home = std::env::var("HOME").ok();
+        let prev_local = std::env::var("LOCALAPPDATA").ok();
         std::env::set_var("HOME", dir.path());
+        std::env::set_var("LOCALAPPDATA", dir.path().join("AppData"));
         let out = f();
-        match prev {
+        match prev_home {
             Some(v) => std::env::set_var("HOME", v),
             None => std::env::remove_var("HOME"),
+        }
+        match prev_local {
+            Some(v) => std::env::set_var("LOCALAPPDATA", v),
+            None => std::env::remove_var("LOCALAPPDATA"),
         }
         out
     }
