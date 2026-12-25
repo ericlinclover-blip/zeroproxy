@@ -206,7 +206,14 @@ struct PairingTicket: Equatable {
             let i: Int?
             let d: String?
         }
-        let decoded = try JSONDecoder().decode(WirePayload.self, from: raw)
+        // 校验和通过但 JSON 坏: 裸 DecodingError 的 errorDescription 为 nil,
+        // 用户侧只会看到空白提示 —— 归入校验未通过 (重新复制即恢复)。
+        let decoded: WirePayload
+        do {
+            decoded = try JSONDecoder().decode(WirePayload.self, from: raw)
+        } catch {
+            throw ParseError.invalidChecksum
+        }
         let host = decoded.d?.isEmpty == false ? decoded.d! : (URL(string: decoded.p)?.host ?? decoded.p)
         return PairingTicket(
             panelURL: normalizeBaseURL(decoded.p),

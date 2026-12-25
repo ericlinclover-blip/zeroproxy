@@ -104,6 +104,19 @@ final class PairingTicketZPM1Tests: XCTestCase {
         }
     }
 
+    func testChecksumPassesButJSONMalformedThrowsInvalidChecksum() {
+        // P3-4: 校验和通过但 payload JSON 坏 —— 裸 DecodingError 的 errorDescription
+        // 为 nil (用户侧只见空白提示), 归入 invalidChecksum。makeZPM1 现场构造:
+        // payload 本身不是 JSON, 但 base64 与校验和自洽, 必过校验和关卡、卡在 JSON。
+        XCTAssertThrowsError(
+            try PairingTicket.parse(text: makeZPM1(payloadJSON: "not json at all"))
+        ) { error in
+            let e = error as? PairingTicket.ParseError
+            XCTAssertEqual(e, .invalidChecksum)
+            XCTAssertNotNil(e?.errorDescription)
+        }
+    }
+
     func testUppercaseChecksumPrefixIsAccepted() throws {
         let upper = zpm1Normal.replacingOccurrences(of: "35851b", with: "35851B")
         let t = try PairingTicket.parse(text: upper)
