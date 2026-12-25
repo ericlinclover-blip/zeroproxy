@@ -195,7 +195,7 @@ from .config import paths
 #: 1.4.70: 订阅 GET 凭据不再进 URL —— agent.sh 的 http_get 支持 Bearer 头 (secret 不进
 #:         ps 进程表 / 中间代理日志 / shell 历史), 旧面板不认头 (22) 时回退 ?k= 老路径;
 #:         配对响应的 sub 链接同步去掉 ?k= (B10)。?k= 对已发出链接永久兼容。
-SCRIPT_VERSION = "1.4.70"
+SCRIPT_VERSION = "1.4.71"
 
 #: 固定的 mihomo 版本。固定而不是跟随最新, 是因为路由器端配置文件 (tun/dns/sniffer)
 #: 是按某一版的行为写的; 内核升级可能带来字段废弃, 那种问题在用户家里"全屋断网"
