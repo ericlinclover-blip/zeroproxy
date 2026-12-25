@@ -56,6 +56,17 @@ if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
 fi
 echo "    SHA256 校验通过: $ACTUAL_SHA256"
 
+# Git Bash (MSYS) 的 pwd 产出 /d/a/... 式路径, powershell.exe 不认 ——
+# windows job 首跑 Expand-Archive 即败在此。调 PowerShell 前转 Windows 路径;
+# 非 MSYS 环境 (无 cygpath) 保持原样 (本地 Linux/macOS 不走此分支)。
+to_win() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 # 解包: zip 内是 sing-box-<ver>-windows-amd64/{sing-box.exe, libcronet.dll, LICENSE}
 EXTRACT_DIR="$CACHE_DIR/extract-${SINGBOX_VERSION}-${SINGBOX_TARGET}"
 rm -rf "$EXTRACT_DIR"
@@ -64,7 +75,7 @@ if command -v unzip >/dev/null 2>&1; then
   unzip -q -o "$CACHE_DIR/$TARBALL" -d "$EXTRACT_DIR"
 else
   # Windows 无 unzip 时退回 PowerShell
-  powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$CACHE_DIR/$TARBALL' -DestinationPath '$EXTRACT_DIR'"
+  powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$(to_win "$CACHE_DIR/$TARBALL")' -DestinationPath '$(to_win "$EXTRACT_DIR")'"
 fi
 
 FOUND_EXE="$(find "$EXTRACT_DIR" -type f -name 'sing-box.exe' | head -n 1)"
@@ -113,7 +124,7 @@ mkdir -p "$WINTUN_EXTRACT"
 if command -v unzip >/dev/null 2>&1; then
   unzip -q -o "$CACHE_DIR/$WINTUN_TARBALL" -d "$WINTUN_EXTRACT"
 else
-  powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$CACHE_DIR/$WINTUN_TARBALL' -DestinationPath '$WINTUN_EXTRACT'"
+  powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$(to_win "$CACHE_DIR/$WINTUN_TARBALL")' -DestinationPath '$(to_win "$WINTUN_EXTRACT")'"
 fi
 
 # zip 内布局: wintun/bin/{amd64,arm,arm64,x86}/wintun.dll —— 只取 amd64。
