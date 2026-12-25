@@ -25,12 +25,13 @@ _diagnostics = _importlib.import_module(".diagnostics", __package__)
 _maintenance = _importlib.import_module(".maintenance", __package__)
 _system_routes = _importlib.import_module(".system_routes", __package__)
 _wireguard = _importlib.import_module(".wireguard", __package__)
+_ai = _importlib.import_module(".ai", __package__)
 
 # 收集各子模块顶层名字, 供 routes.<name> 兼容访问
 import sys as _sys  # noqa: E402
 
-for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith("__")] + [n for n in dir(_diagnostics) if not n.startswith("__")] + [n for n in dir(_maintenance) if not n.startswith("__")] + [n for n in dir(_system_routes) if not n.startswith("__")] + [n for n in dir(_chain_routes) if not n.startswith("__")] + [n for n in dir(_wireguard) if not n.startswith("__")] + [n for n in dir(_clients) if not n.startswith("__")]:
-    for _src in (_panel, _diagnostics, _maintenance, _system_routes, _chain_routes, _wireguard, _clients, common):
+for _name in [n for n in _common_all if not n.startswith("__")] + [n for n in dir(_panel) if not n.startswith("__")] + [n for n in dir(_diagnostics) if not n.startswith("__")] + [n for n in dir(_maintenance) if not n.startswith("__")] + [n for n in dir(_system_routes) if not n.startswith("__")] + [n for n in dir(_chain_routes) if not n.startswith("__")] + [n for n in dir(_wireguard) if not n.startswith("__")] + [n for n in dir(_clients) if not n.startswith("__")] + [n for n in dir(_ai) if not n.startswith("__")]:
+    for _src in (_panel, _diagnostics, _maintenance, _system_routes, _chain_routes, _wireguard, _clients, _ai, common):
         if hasattr(_src, _name):
             globals()[_name] = getattr(_src, _name)
             break
@@ -40,7 +41,7 @@ del _name, _src
 # 函数按 __globals__ (子模块 __dict__) 查名字, 只改包层会补丁落空。
 # 把包换成会向各子模块广播 __setattr__ 的模块子类。
 class _RoutesPropagatingModule(_sys.modules[__name__].__class__):  # type: ignore[misc]
-    _subs = (_panel, _diagnostics, _maintenance, _system_routes, _chain_routes, _wireguard, _clients, common)
+    _subs = (_panel, _diagnostics, _maintenance, _system_routes, _chain_routes, _wireguard, _clients, _ai, common)
 
     def __setattr__(self, name: Any, value: Any) -> Any:  # noqa: ANN401
         super().__setattr__(name, value)

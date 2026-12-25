@@ -43,6 +43,14 @@ known-first-party = ["zeroproxy"]
 "backend/zeroproxy/config/*.py" = ["F405"]
 # 测试里 open().read() 一行式 61 处, 先豁免 (后端 SIM115 已清零)。
 "backend/tests/*.py" = ["SIM115", "E501"]
+# ai_core.py = 春丽交付件 (2026-12-26 AI 小核心 Phase 0): 语义冻结、保持字节
+# 不变, 便于与下一次交付直接 diff; 风格/注解规则不适用于交付文体。
+# 类型正确性由 mypy 单独把关 (该文件 mypy 0 错误)。
+"backend/zeroproxy/ai_core.py" = [
+    "D101", "D107", "D209", "D415", "ANN001", "ANN201", "ANN204", "ANN205",
+    "PTH100", "PTH118", "PTH120", "PTH123", "BLE001", "RUF003", "B905",
+    "N806", "E702", "T201", "I001",
+]
 "backend/zeroproxy/nginx_config.py" = ["E501"]
 "*" = ["CPY001", "RUF002", "INP001", "EXE002", "D205"]  # CJK docstring 的 。/引号是特性; 版权头/命名空间/空行风格不加
 # common 的导入大多只经 `from .common import *` 在子模块用, F401 会误删。

@@ -707,6 +707,7 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
         },
         "xhttp": state.get("xhttp", {}),
         "mptcp": bool(state.get("mptcp")),
+        "ai": {"enabled": bool((state.get("ai") or {}).get("enabled", True))},
         "ports": state.get("ports", {}),
         "traffic": traffic,
         "audit": audit["entries"],
@@ -822,6 +823,8 @@ class SettingsIn(BaseModel):
     xhttp_xmux: str | None = None
     xhttp_padding: bool | None = None
     mptcp: bool | None = None
+    # AI 小核心总开关 (Phase 0 影子模式; 数据在独立 data/ai/ai.db, 见 ai.py)
+    ai_core_enabled: bool | None = None
     ports: dict[str, int] | None = None
     # 客户端分流模板 (只影响订阅生成, 不动服务端配置)  # noqa: ERA001
     template: str | None = None
@@ -858,6 +861,8 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
         xxmux_changed = payload.xhttp_xmux is not None and payload.xhttp_xmux != str(x_cur.get("xmux") or "off")
         xpad_changed = payload.xhttp_padding is not None and bool(payload.xhttp_padding) != bool(x_cur.get("padding"))
         mptcp_changed = payload.mptcp is not None and bool(payload.mptcp) != bool(state.get("mptcp"))
+        ai_cur = bool((state.get("ai") or {}).get("enabled", True))
+        ai_changed = payload.ai_core_enabled is not None and bool(payload.ai_core_enabled) != ai_cur
         require_confirmation = (
             payload.require_confirmation
             or congestion_changed
@@ -1000,6 +1005,12 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
             state["mptcp"] = bool(payload.mptcp)
             changed.append(f"mptcp={'on' if state['mptcp'] else 'off'}")
 
+        if ai_changed:
+            # AI 小核心只是巡检旁路: 不动服务端配置, 不需要确认/重载 (见 client_rules_only)。
+            ai_cfg = state.setdefault("ai", {})
+            ai_cfg["enabled"] = bool(payload.ai_core_enabled)
+            changed.append(f"ai={'on' if ai_cfg['enabled'] else 'off'}")
+
         if new_template and new_template != state.get("routing", {}).get("template"):
             state.setdefault("routing", {})["template"] = new_template
             changed.append(f"template={new_template}")
@@ -1071,24 +1082,28 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
             return _err("没有需要修改的内容")
 
         config.audit(state, "settings", ", ".join(changed), actor=_client_ip(request))
-        # 只有模板/自定义客户端规则跳过应用；基础防护不再依赖 Geo 数据。  # noqa: RUF003
+        # 只有模板/自定义客户端规则/AI 开关跳过应用: 三者都只影响订阅生成或巡检旁路, 不动服务端配置。
         client_rules_only = all(
             item.startswith("template=")  # noqa: PIE810
             or item.startswith("custom_rules")
+            or item.startswith("ai=")
             for item in changed
         )
         if client_rules_only:
             steps = _steps_recorder()
+            ai_only = all(item.startswith("ai=") for item in changed)
             action_title = (
                 "切换分流模板"
                 if any(item.startswith("template=") for item in changed)
                 else "更新分流规则"
+                if any(item.startswith("custom_rules") for item in changed)
+                else "切换 AI 小核心"
             )
             steps.append(
                 {
                     "name": action_title,
                     "ok": True,
-                    "detail": f"{', '.join(changed)} (订阅即刻生效, 未重载服务)",
+                    "detail": f"{', '.join(changed)} ({'巡检' if ai_only else '订阅'}即刻生效, 未重载服务)",
                     "ms": 0,
                 },
             )
@@ -1121,7 +1136,7 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
         callback = None
         if require_confirmation:
             identity = change_guard.begin(state, before, "settings",
-                ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing"],
+                ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing", "ai"],
                 payload.confirmation_timeout)
             def callback(steps: Any, error: Any) -> Any:  # noqa: ANN401, D401, RUF100
                 """callback。."""  # noqa: D401

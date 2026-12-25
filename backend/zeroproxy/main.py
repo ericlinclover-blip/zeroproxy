@@ -25,7 +25,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, chain_quic, change_guard, config, geodata, routes, services, wireguard
+from . import __version__, ai, chain_quic, change_guard, config, geodata, routes, services, wireguard
 
 #: GeoIP 数据自动更新的检查间隔 (6 小时检查一次; 是否真的下载由 TTL 决定)
 GEODATA_CHECK_INTERVAL = 6 * 3600
@@ -233,6 +233,10 @@ async def lifespan(app: FastAPI) -> Any:  # noqa: ANN401
     guard.start()
     worker = threading.Thread(target=_geodata_loop, args=(stop,), daemon=True, name="zp-geodata")
     worker.start()
+    # AI 小核心 (Phase 0 影子模式): 每分钟聚合遥测 + 影子预测写独立 data/ai/ai.db。
+    # 开关关 / 库损坏 / 写失败都在 ai.ai_loop 内部静默兜底, 不拖垮面板主流程。
+    ai_worker = threading.Thread(target=ai.ai_loop, args=(stop,), daemon=True, name="zp-ai")
+    ai_worker.start()
     # 链式内层 QUIC (Hysteria 2) 的进程由面板托管: systemd 重启面板会把子进程一起
     # 收走, 这里在启动时对齐一次 (并把上次崩溃留下的孤儿清掉), 之后由看门线程兜底。
     keeper = threading.Thread(

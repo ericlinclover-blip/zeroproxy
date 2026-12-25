@@ -34,7 +34,8 @@ except ImportError:  # pragma: no cover
 #: v8: 新增 admin.totp (RFC 6238 两步验证与一次性恢复码)
 #: v9: 新增 hysteria_obfs (Salamander UDP 混淆) 与 chain.failover (多落地高可用切换)
 #: v10: 新增 xhttp.xmux / xhttp.padding 与全局 mptcp 多路径开关
-STATE_VERSION = 10
+#: v11: 新增 ai (AI 小核心: 遥测/影子预测开关, 数据在独立 data/ai/ai.db, 见 ai.py)
+STATE_VERSION = 11
 #: SQLite 存储层 schema (v4.0.0): state.db 存整份 state JSON, state.json 仍写
 #: 镜像 (外部工具 / 人工编辑兼容), load_state 按 mtime 取新者。
 DB_SCHEMA_VERSION = 1
@@ -309,6 +310,11 @@ DEFAULTS: dict = {
         "peers": [],               # [{id,name,private_key,public_key,preshared_key,address,...}]
         "one_time_links": [],      # [{token,peer_id,created_at,expires_at}]
     },
+    # AI 小核心 (Phase 0, 2026-12-26): 影子模式 —— 只记录遥测与预测, 不执行任何动作。
+    # 遥测/预测数据在独立 data/ai/ai.db (不进 state.db), 本键只是总开关。见 ai.py。
+    "ai": {
+        "enabled": True,
+    },
     "cert": {
         "type": "none",  # none | letsencrypt | selfsigned
         "issuer": "",
@@ -343,6 +349,9 @@ def paths() -> dict:
         "state": f"{h}/data/state.json",
         "state_db": f"{h}/data/state.db",
         "lock": f"{h}/data/state.lock",
+        # AI 小核心 (Phase 0): 遥测/影子预测独立库 + 权重运行时覆盖位 (主本在包内)
+        "ai_dir": f"{h}/data/ai",
+        "ai_db": f"{h}/data/ai/ai.db",
         # install.sh 生成的一次性引导令牌 (0600): 只有拿到它的人能完成初始化
         "bootstrap_token": f"{h}/data/bootstrap_token",
         "xray_dir": f"{h}/xray",
@@ -391,7 +400,7 @@ def _ensure_dirs() -> None:
     p = paths()
     for key in (
         "data_dir", "xray_dir", "hysteria_dir", "cert_dir", "nginx_dir", "www", "panel_dir",
-        "geo_dir", "chain_quic_dir", "wireguard_dir",
+        "geo_dir", "chain_quic_dir", "wireguard_dir", "ai_dir",
     ):
         os.makedirs(p[key], exist_ok=True)  # noqa: PTH103
 

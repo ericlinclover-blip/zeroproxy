@@ -50,6 +50,9 @@ list_files() {
   printf '%s\n' install.sh upgrade.sh uninstall.sh dev.sh backend/requirements.txt backend/requirements-runtime.lock
   find systemd -maxdepth 1 -type f -name '*.service' 2>/dev/null || true
   find backend/zeroproxy -type f -name '*.py' ! -path '*/__pycache__/*' 2>/dev/null || true
+  # AI 小核心权重 (2026-12-26): 包根 *.json —— 随代码分发, 同样钉住摘要。
+  # maxdepth 1: client/luci/*.json 已由下面的 client find 覆盖, 不重复收。
+  find backend/zeroproxy -maxdepth 1 -type f -name '*.json' 2>/dev/null || true
   find backend/static -type f 2>/dev/null || true
   find backend/zeroproxy/client -type f ! -path '*/dist/*.gz' 2>/dev/null || true
 }
