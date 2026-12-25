@@ -84,8 +84,8 @@
 
 | 组件 | 锚点 | 测试 |
 |---|---|---|
-| 主程序 | `Sources/ZeroProxyMac/`（ConnectionController、SystemProxyManager、SingBoxEngine、PanelClient、UI/） | `test_mac_client.py`（版本一致守卫:263-276、心跳/最新:231-249）；**无 XCTest** |
-| 构建 | `scripts/build-macos-app.sh`（swift build + codesign + dmg；版本从 Swift 源读） | CI swift job（swift build） |
+| 主程序 | `Sources/ZeroProxyMac/`（ConnectionController、SystemProxyManager、SingBoxEngine、PanelClient、UI/） | `test_mac_client.py`（版本一致守卫:263-276、心跳/最新:231-249）；`Tests/ZeroProxyMacTests/AppModelsTests.swift`（XCTest 46 例：ZPM1/deep link/配置档三路径解析、ByteFormatter 档位、遥测曲线单调性、DeviceCredential 钥匙串键名钉、wire 枚举 rawValue） |
+| 构建 | `scripts/build-macos-app.sh`（swift build + codesign + dmg；版本从 Swift 源读） | CI swift job（swift test，兼守零错误编译；testTarget 不进默认 build） |
 | 分发 | 面板一键下载 `.dmg`（`__mac_app_version__` = `backend/zeroproxy/__init__.py:7`） | `test_mac_client.py:244,249` |
 
 ## 3. 版本与发布锚点
@@ -132,7 +132,7 @@ zeroproxy/
 │   ├── static/              # 零构建前端（JS 15,619 行 / CSS 2,916 行）：app/{lib,views,style}
 │   ├── tests/               # pytest 35 文件（913 passed + 17 skipped，2026-12-24 实测）
 │   └── requirements*.lock   # 运行时/开发依赖锁（CI 有漂移检查）
-├── macos/                   # Swift 客户端（5,564 行）+ dist/ 制品
+├── macos/                   # Swift 客户端（Sources 5,564 行 + Tests 481 行 XCTest）+ dist/ 制品
 ├── scripts/                 # 27 个：发布(bump/release/gen_sha256sums)、演练(router_install_check/
 │                            #   upgrade_sim/verify/real_kernel_check)、浏览器验收(*.cjs)、构建(build-*)
 ├── systemd/                 # 服务单元（zeroproxy/hysteria2/xray/wg-userspace）
@@ -163,7 +163,7 @@ python3 scripts/bump_version.py patch       # 升面板版本 + 同步全部锚�
 python3 scripts/release.py                  # 体检→推 main→tag→等 CI 绿→等线上可见
 ```
 
-CI job 对照（`.github/workflows/check.yml`）：python（pytest，py3.10/3.12，下载真实 xray/hysteria 二进制）、lint（ruff+mypy+lock 漂移）、router（go test + node --check 全部前端 JS）、shell（shellcheck）、drill（router_install_check.py，**continue-on-error 观察态**）、swift（macos-latest swift build）。
+CI job 对照（`.github/workflows/check.yml`）：python（pytest，py3.10/3.12，下载真实 xray/hysteria 二进制）、lint（ruff+mypy+lock 漂移）、router（go test + node --check 全部前端 JS）、shell（shellcheck）、drill（router_install_check.py，**continue-on-error 观察态**）、swift（macos-latest swift test，兼编译主程序）。
 
 ## 6. 已知文档陈旧点（引用前先看这里）
 

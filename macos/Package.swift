@@ -14,5 +14,10 @@ let package = Package(
             name: "ZeroProxyMac",
             path: "Sources/ZeroProxyMac"
         ),
+        .testTarget(
+            name: "ZeroProxyMacTests",
+            dependencies: ["ZeroProxyMac"],
+            path: "Tests/ZeroProxyMacTests"
+        ),
     ]
 )

@@ -120,10 +120,12 @@ jobs:
           # "死在哪一步、那 97 秒在等什么" 无法从日志自证 (17:27 那个 run 的形状)。
           PYTHONUNBUFFERED: "1"
 
-  # Mac 客户端 (SwiftUI) 以前没有任何 CI 覆盖 —— 至少守住"零错误编译"。
+  # Mac 客户端 (SwiftUI): Wave B2-5 起跑 swift test —— 覆盖 PairingTicket 配对解析 /
+  # ByteFormatter / TelemetrySnapshot / DeviceCredential 钥匙串键名等纯逻辑;
+  # swift test 同时编译主程序, 「零错误编译」门禁一并守住。
   swift:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - run: swift build
+      - run: swift test
         working-directory: macos

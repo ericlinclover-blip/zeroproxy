@@ -4,7 +4,7 @@
   1. 密码下限 6 -> 12 (P0 安全闸门)
   2. 自签证书 3650 -> 398 天 + 自动轮换 (含无 certbot 的纯 IP 分支)
   3. nginx TLS listen 全开 HTTP/2 (断言在 test_nginx_logging / test_panel)
-  4. sing-box store_rdrc -> store_dns (macos/Sources, swift build 校验)
+  4. sing-box store_rdrc -> store_dns (macos/Sources, swift test 编译守卫)
   5. Hysteria 流量统计 API 接入 (闭合「Hysteria 不计流量」缺口)
 另验证 trafficStats 段的稳定性: 端口/secret 跨生成复用、与配置同落盘。
 """
