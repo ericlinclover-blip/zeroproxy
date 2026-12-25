@@ -5884,3 +5884,12 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **版本**: 面板 5.4.2 → **5.4.3**；Mac 客户端 1.3.9 → **1.3.10**（P3-4 进二进制）；zpcore **1.4.4** / 路由器客户端脚本 **1.4.70** 不变。四锚点全部出自 version.json，sync_versions.py 同步，test_version_sources.py 门禁。
 - **验证（光幕）**: Playwright 真浏览器端到端 —— 临时面板初始化进仪表盘 → 完整光幕循环（升幕 → 置旗 → 重载 → 接手 → 溶开揭示），11/11 断言通过（光幕可见 / 旗标跨页 / 首帧在场 / 重载零空白帧 / 揭示后清理 / 零 console 错误）；0.1s 粒度连续 12 帧核对重载无缝无白闪。
 - **验证（Wave A/B1/B2 + 方案 A）**: local_gate（ruff+mypy+pytest）**959 passed, 17 skipped** 全绿；swift test **47/47**；upgrade_sim.sh 实跑成功与失败两条路径全过（校验失败回滚 / apply 内部失败 / 下载失败 / 提交 SHA 读不到 / ZP_CHECK_ONLY 三态）；step_assets 端到端六份 .gz 在 v5.4.3 Draft 验证在位；三波 reviewer 结论均「可提交」；CI 全绿（发布前最后一跑确认）。
+
+### 8.214 v5.4.4: 发版版本号对齐 —— v5.4.3 内容线以新版本号正式落地 (2026-12-25)
+
+- **为什么 bump**: v5.4.3 Draft 一直未发布, 而线上面板已经通过 main 分支更新路径 (upgrade.sh 取 main tarball, 版本号读 main `__version__`) 到达 5.4.3 的代码 —— 直接发布旧 Draft, 线上「检查更新」仍是 5.4.3 = 5.4.3「已是最新」, 在线更新流程测不到。v5.4.4 是 v5.4.3 内容线的正式发布版本号。
+- **内容**: 与 8.213 (v5.4.3) 完全一致 —— 升级光幕过渡 + Wave A 工程底座 + Wave B1 只读体验 7 项 + Wave B2 结构减法 5 项 + 方案 A zpcore 制品出 git + Mac 客户端 1.3.10 (P3-4) + CI 矩阵 3.10 修复。v5.4.4 提交 = 8.213 发布树 + 版本号 bump 本身, 无其它代码变化。
+- **发布资产**: 六份 zpcore-{amd64,arm64,armv6,armv7,mips,mipsle}-1.4.4.gz + ZeroProxy-macOS-arm64.dmg/.zip (1.3.10), 从旧 v5.4.3 Draft 迁移至 v5.4.4 Release (迁移核对 sha256 后旧 Draft 删除)。面板惰性拉取候选地址 (v{版本} tag 在前、latest 兜底, github.com 与 github.i3.pub 两族) 命中 v5.4.4 Release; 制品文件名自带 agent/mac 版本, 与面板版本解耦, 迁移无需重打包。
+- **tag 对齐**: v5.4.3 tag 从 90a7a47 (Wave A 前基线, 与发布内容不符) fast-forward 到 09d101b (面板自报 5.4.3 的发布树); v5.4.4 tag 指向本 bump 提交。
+- **版本**: 面板 5.4.3 → **5.4.4**; Mac 客户端 **1.3.10** / zpcore **1.4.4** / 路由器客户端脚本 **1.4.70** 不变。四锚点出自 version.json, sync_versions.py 同步。
+- **验证**: test_version_sources + 清单卡口通过; CI 全绿 (run 51732081062, 7/7 jobs); 发布后资产匿名下载与远端版本号以发布记录为准。
