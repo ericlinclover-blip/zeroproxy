@@ -128,3 +128,26 @@ def test_valid_archive_accepts_pe_magic(tmp_path: Any) -> None:  # noqa: ANN401
     assert not clients_route._valid_archive(tiny, "exe")  # noqa: S101, SLF001
 
     assert not clients_route._valid_archive(tmp_path / "missing.exe", "exe")  # noqa: S101, SLF001
+
+
+def test_long_os_is_truncated_and_still_dispatches_windows(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
+    """审查缺口: os 超 64 字符被截断, 且前缀判据截断后仍成立 (分派不误判回 mac_app)。."""
+    from zeroproxy import __windows_app_version__  # noqa: PLC0415
+
+    long_os = "Windows 11 (build 26100.4652 " + "x" * 80  # > 64 字符
+    reg = _pair_windows(client, os_value=long_os)
+    headers = {"Authorization": f"Bearer {reg['secret']}"}
+    hb = client.post(
+        "/c/report",
+        headers=headers,
+        json={"device": reg["id"], "actual": False, "version": "1.0.0", "os": long_os, "arch": "amd64"},
+    )
+    assert hb.status_code == 200, hb.text  # noqa: PLR2004, S101
+    # 截断后仍以 "Windows" 开头 → 分派照旧
+    assert hb.json()["windows_app"]["version"] == __windows_app_version__  # noqa: S101
+
+    # 落盘值被截到 64
+    devices = client.get("/api/devices").json()["devices"]["items"]
+    dev = next(d for d in devices if d["id"] == reg["id"])
+    assert len(dev["os"]) == 64  # noqa: PLR2004, S101
+    assert dev["os"].startswith("Windows")  # noqa: S101
