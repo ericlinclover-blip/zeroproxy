@@ -112,7 +112,7 @@ async function main() {
     await page.waitForSelector("#view-setup:not(.hidden)");
     await page.fill("#in-domain", "proxy.example.com");
     await page.fill("#in-user", "admin");
-    await page.fill("#in-pass", "s3cretpass");
+    await page.fill("#in-pass", "s3cretpass-2026");
     await page.click("#btn-setup");
     await page.waitForSelector("#view-dash:not(.hidden)", { timeout: 60000 });
 

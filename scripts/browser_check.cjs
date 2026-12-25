@@ -250,7 +250,7 @@ async function main() {
 
     await page.fill("#in-domain", "proxy.example.com");
     await page.fill("#in-user", "admin");
-    await page.fill("#in-pass", "s3cretpass");
+    await page.fill("#in-pass", "s3cretpass-2026");
     await page.click("#btn-setup");
     await page.waitForSelector("#view-dash:not(.hidden)", { timeout: 60000 });
     check("一键生成 → 进入仪表盘", true);
@@ -1183,7 +1183,7 @@ async function main() {
     check("登录页提供登录说明且不重复初始化状态",
       loginHero.ps === 1 && !/已初始化/.test(loginHero.text), loginHero.text);
     // 继续用同一套凭据登录, 后面的检查 (深浅色 / 控制台) 仍要有仪表盘
-    await page.fill("#login-pass", "s3cretpass");
+    await page.fill("#login-pass", "s3cretpass-2026");
     await page.click("#btn-login");
     await page.waitForSelector("#view-dash:not(.hidden)", { timeout: 20000 });
     check("用刚设置的凭据可登录", (await page.locator("#node-grid .node-card").count()) === 5, "");
@@ -1463,13 +1463,13 @@ async function main() {
     }
     await page.waitForFunction(
       () => document.querySelector("#side-user").innerText.trim() === "admin", { timeout: 5000 });
-    // 密码填对了才真的改; 改完再改回来 (密码不动 —— 后面的登录断言还要用 s3cretpass)
-    await page.fill("#acct-now", "s3cretpass");
+    // 密码填对了才真的改; 改完再改回来 (密码不动 —— 后面的登录断言还要用 s3cretpass-2026)
+    await page.fill("#acct-now", "s3cretpass-2026");
     await page.click("#btn-acct-save");
     await page.waitForFunction(
       () => document.querySelector("#side-user").innerText.trim() === "operator", { timeout: 15000 });
     check("改用户名立即生效 (侧栏同步)", true, "admin → operator");
-    await page.fill("#acct-now", "s3cretpass");
+    await page.fill("#acct-now", "s3cretpass-2026");
     await page.fill("#acct-user", "admin");
     await page.click("#btn-acct-save");
     await page.waitForFunction(

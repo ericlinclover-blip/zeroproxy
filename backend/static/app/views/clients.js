@@ -18,6 +18,7 @@ let tab = "router";
 let bodySignature = "";
 let pairInfo = null;      // 刚生成的配对码 (含命令与有效期)
 let macPairInfo = null;   // 刚生成的 Mac 零参数配对信息 (Deep Link / .zpconnect / ZPM1 码)
+let winPairInfo = null;   // 刚生成的 Windows 零参数配对信息 (同上)
 let busy = false;         // 生成命令 / 切换开关期间禁用按钮
 let syncTimers = {};      // device_id -> 轮询定时器
 const syncGenerations = {};
@@ -69,7 +70,7 @@ export function renderClients(dash) {
 
   box.setAttribute("aria-labelledby", `client-tab-${tab}`);
   const desktops = dev.items.filter((d) => d.kind === "desktop");
-  const signature = tab === "router" ? "" : JSON.stringify([tab, dash.subscription_formats, dash.deep_links, macPairInfo?.code || "", desktops.map((d) => [d.id, d.name, d.online, d.actual, d.version])]);
+  const signature = tab === "router" ? "" : JSON.stringify([tab, dash.subscription_formats, dash.deep_links, macPairInfo?.code || "", winPairInfo?.code || "", desktops.map((d) => [d.id, d.name, d.online, d.actual, d.version])]);
   const focusedId = box.contains(document.activeElement) ? document.activeElement.id : "";
   if (tab === "router") box.innerHTML = routerTab(dash, routers);
   else if (signature !== bodySignature) box.innerHTML = mobileTab(dash, tab, desktops);
@@ -564,8 +565,9 @@ export const CLIENT_APPS = [
 ];
 
 const CLIENT_FORMATS = { base64: "通用订阅 · Base64", clash: "Clash YAML", singbox: "sing-box JSON" };
+const _IS_WINDOWS = (d) => /windows/i.test(d.os || "");
 function macNativeCard(desktops) {
-  const macs = (desktops || []).filter((d) => /mac/i.test(d.os || "") || d.kind === "desktop");
+  const macs = (desktops || []).filter((d) => (!_IS_WINDOWS(d)) && (/mac/i.test(d.os || "") || d.kind === "desktop"));
   const activePair = macPairInfo && macPairInfo.expires_at * 1000 > Date.now() ? macPairInfo : null;
   const pairedHtml = macs.length
     ? `<div class="mac-paired-list mt-2">${macs.map((d) => `
@@ -603,9 +605,44 @@ function macNativeCard(desktops) {
     ${pairedHtml}
   </div>`;
 }
+function windowsNativeCard(desktops) {
+  const wins = (desktops || []).filter((d) => _IS_WINDOWS(d));
+  const activePair = winPairInfo && winPairInfo.expires_at * 1000 > Date.now() ? winPairInfo : null;
+  const pairedHtml = wins.length
+    ? `<div class="mac-paired-list mt-2">${wins.map((d) => `
+      <div class="row-between mac-paired-row">
+        <span><b>${esc(d.name || "Windows")}</b> <span class="muted fs-xs">${esc([d.os, d.arch, d.version ? "v" + d.version : ""].filter(Boolean).join(" · "))}</span></span>
+        <span class="row">
+          <span class="pill ${d.online && d.actual ? "ok" : d.online ? "warn" : "other"}">${d.online && d.actual ? "已连接" : d.online ? "待机" : "离线"}</span>
+          <button type="button" class="btn ghost small danger" data-dev-remove="${escAttr(d.id)}">解绑</button>
+        </span>
+      </div>`).join("")}</div>`
+    : "";
+  return `<div class="cmd-card mac-hero-card mb-3" id="windows-native-card">
+    <div class="mac-hero-head">
+      <div class="mac-hero-brand">
+        <span class="mac-hero-mark" aria-hidden="true">Z</span>
+        <div>
+          <div class="mac-hero-title"><b>ZeroProxy for Windows</b><span class="mac-hero-badge">Windows 10+ · x64</span></div>
+          <div class="muted fs-xs">与面板同源液态玻璃设计 · 无需填写任何参数 · 独立设备密钥自动热同步</div>
+        </div>
+      </div>
+    </div>
+    <p class="muted fs-sm mt-2">下载并运行安装包（按当前用户安装，无需管理员；首次运行如出现 SmartScreen 提示，点「更多信息 → 仍要运行」），然后把配对码粘贴进客户端主窗口，或拖入 .zpconnect 文件完成零参数绑定。</p>
+    <div class="mini-actions mt-2">
+      <a class="btn primary small" id="btn-win-download" href="/api/windows-app/download" download="ZeroProxy-windows-x64.exe"><svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载 Windows 安装包 (.exe)</span></a>
+      <button type="button" class="btn ghost small" id="btn-win-connect">${activePair ? "重新唤起 Windows 绑定" : "已装过？一键连接 Windows"}</button>
+      ${activePair ? `<a class="btn ghost small" id="btn-win-profile" href="${escAttr(activePair.profile_url)}" download>下载 .zpconnect 配对文件</a>` : ""}
+      ${activePair ? `<button type="button" class="btn ghost small" id="btn-win-copy-code" data-copy-cmd="${escAttr(activePair.connect_code)}">复制配对码</button>` : ""}
+    </div>
+    ${activePair ? `<div class="muted fs-xs mt-2">一次性配对通道（30 分钟内有效）：安装完成后点上方「重新唤起 Windows 绑定」，或把配对码粘贴进客户端主窗口的粘贴栏。</div>` : `<div class="muted fs-xs mt-2">提示：安装包暂未签名，SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息 → 仍要运行」即可；PowerShell 一键安装命令随后续版本提供。</div>`}
+    ${pairedHtml}
+  </div>`;
+}
 function mobileTab(dash, kind, desktops = []) {
   const macBanner = kind === "desktop" ? macNativeCard(desktops) : "";
-  return `${macBanner}<div class="client-hint">选择正在使用的客户端，导入对应格式。面板变更后需在客户端更新并应用订阅；面板无法确认外部客户端是否在线。</div>
+  const windowsBanner = kind === "desktop" ? windowsNativeCard(desktops) : "";
+  return `${macBanner}${windowsBanner}<div class="client-hint">选择正在使用的客户端，导入对应格式。面板变更后需在客户端更新并应用订阅；面板无法确认外部客户端是否在线。</div>
   <div class="dev-grid client-app-grid">${CLIENT_APPS.filter((app) => app.kind === kind).map((app) => {
     const url = dash.subscription_formats?.[app.profile || app.format] || "";
     const deep = dash.deep_links?.[app.importKey] || "";
@@ -638,6 +675,8 @@ function bind(dash, routers) {
   }
   const macBtn = $("#btn-mac-connect");
   if (macBtn) macBtn.onclick = connectMacApp;
+  const winBtn = $("#btn-win-connect");
+  if (winBtn) winBtn.onclick = connectWindowsApp;
   const copy = $("#btn-copy-cmd");
   if (copy) copy.onclick = () => copyText(pairInfo.command);
   const add = $("#btn-add-device");
@@ -776,6 +815,28 @@ async function connectMacApp() {
     }
   } catch (e) {
     toast(e.message || "生成 Mac 配对信息失败");
+  } finally {
+    busy = false;
+  }
+}
+
+async function connectWindowsApp() {
+  if (busy) return;
+  busy = true;
+  try {
+    winPairInfo = await api("/api/devices/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "Windows" }),
+    });
+    bodySignature = "";
+    renderClients(S.dash);
+    if (winPairInfo.deep_link) {
+      toast("正在唤起 ZeroProxy for Windows 完成零参数绑定…");
+      window.location.href = winPairInfo.deep_link;
+    }
+  } catch (e) {
+    toast(e.message || "生成 Windows 配对信息失败");
   } finally {
     busy = false;
   }
