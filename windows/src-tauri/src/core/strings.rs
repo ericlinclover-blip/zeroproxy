@@ -134,6 +134,35 @@ pub fn update_check_failed(lang: &str, detail: &str) -> String {
     }
 }
 
+// ─────────────────────────────────────────────── 托盘菜单 (W1-9)
+
+/// 托盘: 开关连接。
+pub fn tray_toggle(lang: &str) -> String {
+    if is_en(lang) {
+        "Connect / Disconnect".to_string()
+    } else {
+        "连接 / 断开".to_string()
+    }
+}
+
+/// 托盘: 打开主窗口。
+pub fn tray_open(lang: &str) -> String {
+    if is_en(lang) {
+        "Open ZeroProxy".to_string()
+    } else {
+        "打开主窗口".to_string()
+    }
+}
+
+/// 托盘: 退出。
+pub fn tray_quit(lang: &str) -> String {
+    if is_en(lang) {
+        "Quit ZeroProxy".to_string()
+    } else {
+        "退出 ZeroProxy".to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +193,9 @@ mod tests {
         assert!(up_to_date("zh", "1.0.0").contains("1.0.0"));
         assert!(update_check_failed("zh", "x").contains("x"));
         assert!(update_check_failed("en", "x").contains("x"));
+        assert_ne!(tray_toggle("zh"), tray_toggle("en"));
+        assert_ne!(tray_open("zh"), tray_open("en"));
+        assert_ne!(tray_quit("zh"), tray_quit("en"));
     }
 
     #[test]

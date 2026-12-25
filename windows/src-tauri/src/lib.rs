@@ -6,6 +6,7 @@
 //! - `platform::` 凭据存储 (DPAPI, W1-3) / 系统代理 (WinINET, W1-4) / 深链协议注册 / 主机信息。
 //! - `services::` 面板 HTTP / 配对编排 / sing-box 进程 / 遥测 / 连接控制器 (状态机编排)。
 //! - `state::`    AppState 全局状态 + 前端快照 (事件 `zp://state`)。
+//! - `tray::`     系统托盘常驻 (关窗只隐藏 / 菜单开关连接·打开·退出, W1-9)。
 //! - `ui` (../ui) 液态球主窗口 + 系统托盘。
 
 use tauri::{AppHandle, Manager};
@@ -14,6 +15,7 @@ pub mod core;
 pub mod platform;
 pub mod services;
 pub mod state;
+pub mod tray;
 
 use services::connection_controller::ConnectionController;
 use state::AppState;
@@ -192,9 +194,8 @@ pub fn run() {
             if let Some(url) = platform::protocol::find_deep_link_arg(&argv) {
                 services::pairing_flow::spawn_pair_from_url(app.clone(), url);
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_focus();
-            }
+            // 深链/二次启动 → 唤起主窗口 (可能处于隐藏状态)。
+            tray::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
@@ -250,16 +251,31 @@ pub fn run() {
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(&format!("ZeroProxy {APP_VERSION}"));
-                // 真退出 (窗口销毁) → 拆代理 + 停内核 (对齐 Mac cleanupBeforeTermination)。
                 let window_bg = window.clone();
                 window.on_window_event(move |event| {
-                    if matches!(event, tauri::WindowEvent::Destroyed) {
-                        if let Some(ctl) = window_bg.try_state::<ConnectionController>() {
-                            ctl.cleanup_before_termination();
+                    match event {
+                        // 关主窗口只隐藏不退出 —— 托盘常驻 (派单 W1-9)。
+                        tauri::WindowEvent::CloseRequested { api, .. } => {
+                            api.prevent_close();
+                            let _ = window_bg.hide();
                         }
+                        // 真退出 (窗口销毁) → 拆代理 + 停内核。兜底路径;
+                        // 托盘「退出」走 tray::quit_app (同一清理时序)。
+                        tauri::WindowEvent::Destroyed => {
+                            if let Some(ctl) = window_bg.try_state::<ConnectionController>() {
+                                ctl.cleanup_before_termination();
+                            }
+                        }
+                        _ => {}
                     }
                 });
             }
+
+            // 系统托盘 (派单 W1-9): 常驻 + 菜单 (开关连接/打开主窗口/退出)。
+            if let Err(e) = tray::setup_tray(app) {
+                log::warn!("托盘创建失败: {e}");
+            }
+
             state.emit(&handle);
             Ok(())
         })
