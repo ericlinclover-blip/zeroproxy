@@ -961,7 +961,6 @@ export const DICT = Object.freeze({
   "有新版本 v$1": "New version v$1 available",
   "有观测证据": "Observed evidence",
   "服务 / 配置 / 证书 / 端口 / 链式落地端": "Service / config / certificate / ports / chained exits",
-  "服务、证书与安全配置状态良好": "Service, certificate and security configuration are healthy",
   "服务健康、深度握手、端口可达与流媒体解锁检测。": "Service health, deep handshake, port reachability and streaming-unblock checks.",
   "服务器": "Server",
   "服务器 Geo 规则已启用": "Server Geo rules enabled",
@@ -2009,7 +2008,6 @@ export const PATTERNS = Object.freeze([
   // jobs.js
   { "src": "^· 第 (.*?)\\/(.*?) 步 · (.*?) · 已用 (.*?)s$", "en": "· Step $1 of $2 · $3 · $4s elapsed" },
   { "src": "^期望版本 (.*?) \\/ 应用版本 (.*?)$", "en": "Desired version $1 / Applied version $2" },
-  { "src": "^(.*?)；当前为临时配置，请在顶部倒计时内测试并保留变更，超时自动回滚$", "en": "$1; this is a temporary config — test within the top countdown and keep the change, or it rolls back automatically on timeout." },
   // diag.js
   { "src": "^上次检查 · (.*?) · VPS 本机检查 · (.*?)$", "en": "Last checked · $1 · VPS local check · $2" },
   { "src": "^(.*?) · VPS 本机检查 · (.*?)$", "en": "$1 · VPS local check · $2" },
