@@ -5869,11 +5869,18 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **版本**: 面板 5.4.1 → **5.4.2**; Mac 客户端 1.3.8 → **1.3.9** (`__mac_app_version__` 与 Swift 常量同抬, dist 重建)。
 - **验证**: swift build 绿；真机录屏核对关闭过渡态中心为 sparkle 星芒。
 
-### 8.213 v5.4.3: 升级光幕过渡 —— 液态玻璃光幕接住在线升级后自动重载的白闪，跨页无缝 (2026-12-24)
+### 8.213 v5.4.3: 升级光幕过渡 + Wave A/B1/B2 —— 面板结构减法 / 只读体验 7 项修复 / zpcore 制品出 git / Mac 客户端 1.3.10 (2026-12-25)
 
 - **创始人要求**: 「在线升级」完成后整页自动重新加载，那一下只是白闪。给这个自动重新加载的过程加一个温馨、丝滑流畅、通透高级感拉满的过渡动画。
 - **光幕过渡** (`style/veil.css` + `lib/veil.js` + `index.html` + `views/update.js` + `main.js`): 升级完成后不再裸 `location.reload()`，而是先升起一道液态玻璃光幕（与面板 Liquid Glass 同一设计语言：ambient 光池折射 + 玻璃「Z」徽标呼吸辉光 + 旋转光环 + 漂浮微光），再置 `sessionStorage` 旗标重载。新页 head 同步脚本据旗标挂 `.zp-veil-pending` —— 光幕首帧即在场（无白闪），短暂亦停后缩放 + 模糊溶开露出新面板。切点恰落在光幕全不透明、徽标 scale(1) 那一刻，两侧渲染同一套标记与样式，用户看到的是一段连续动画而不是一次刷新。
 - **i18n**: 「正在为你准备新版面板…」已入 DICT（英「Preparing your new panel…」）；「升级完成」由既有片段覆盖。覆盖率回归 `test_index_html_fully_covered_by_dictionary` 守门。
 - **主题自适应 + 减动效友好**: 颜色 / 缓动全部取自 tokens，自动跟随 `[data-theme]` 深浅色切换；`prefers-reduced-motion` 由 tokens.css 全局规则统一压至 0.01ms。隐私模式 sessionStorage 不可用时退回普通重载（顶多白闪，不影响功能）。
-- **版本**: 面板 5.4.2 → **5.4.3**（纯面板前端改动；Mac 客户端保持 **1.3.9** 不变）。
-- **验证**: Playwright 真浏览器端到端 —— 临时面板初始化进仪表盘 → 完整光幕循环（升幕 → 置旗 → 重载 → 接手 → 溶开揭示），11/11 断言通过（光幕可见 / 旗标跨页 / 首帧在场 / 重载零空白帧 / 揭示后清理 / 零 console 错误）；0.1s 粒度连续 12 帧核对重载无缝无白闪。
+- **Wave A 工程底座**（10 提交）: docs 新增 FEATURE_MAP.md（22 术语共享词汇 + 功能地图 + 版本锚点表）与 INDEX.md（41 条文档索引）；**版本锚点单一来源** —— version.json + sync_versions.py（--check/--write）+ 防漂移门禁 test_version_sources.py（panel/mac_app/client_script/agent 四锚点；历史两次漂移后立此门禁）；设备 secret 不再进订阅 URL；geodata/update 的 IncompleteRead 漏捕修复；README 横幅止血。
+- **Wave B1 只读体验 7 项**（21 提交，源于线上面板只读体验总结）: 设备在线数口径统一（`dev.online` 单一判据 + 白话解释 + 离线显示最后心跳）；订阅令牌打码展示（首4+8点+尾4，点击展开）；导航锚点落点修复 + 孤编号清理；诊断结果持久化回显 + 一键「全部运行」；分流保存模型统一（`customRulesDirty()` 单一判据）+ 规则预览筛选；**Hysteria 2 深度体检**（`hysteria ping` 完整 QUIC 握手 + 代理内 TCP 往返，替代「无延迟只显示可达」）；流量趋势曲线 localStorage 持久化（24→90 点 / 30 分钟窗口）；小号灰字对比度修复；会话危险按钮二次确认。另建 scripts/local_gate.sh（ruff+mypy+pytest 对齐 CI 可本地检查项）。
+- **Wave B2 结构减法 5 项**: dist/ 入库集合钉住（防 zpcore 制品无限增长）；状态层读-改-写收敛唯一入口 `mutate_state`；私网 CIDR 名单单一来源 `cidrs.py`；KPI 卡片差分渲染 + setHtml 签名守卫；Mac 客户端 XCTest 基础覆盖 46 例。
+- **方案 A: zpcore 制品出 git**（2026-12-25 拍板）: release.py 新增 step_assets（六份 zpcore-*.gz 上传 Release 资产，幂等 --clobber）；面板侧 dist 缺失时惰性拉取 + 缓存 + 对 dist/SHA256SUMS 验 sha256（候选地址 ZP_ZPCORE_URL 覆盖 > github.com 版本 tag/latest > github.i3.pub 同两档，与 mac 包先例同构）；`.gz` 退出 git 索引（dist 只留 SHA256SUMS 信任锚）；upgrade_sim.sh newsrc 按 git ls-files 剪枝保真 codeload 语义。
+- **Mac 客户端 1.3.10**: P3-4 —— ZPM1 校验和通过但 JSON 坏不再裸抛 DecodingError，归入 invalidChecksum 友好错误（AppModels.swift do/catch，不加新 case）；mac 包（dmg+zip，对齐 v5.4.2 资产先例）从发布树重建，替换 12-24 构建的落后一提交旧包。
+- **CI 矩阵 3.10 修复**: test_devices.py 的 `typing.Self`（3.11+）回退 `typing_extensions.Self` —— CI 矩阵含 3.10，本地 3.12 曾掩盖此层。
+- **版本**: 面板 5.4.2 → **5.4.3**；Mac 客户端 1.3.9 → **1.3.10**（P3-4 进二进制）；zpcore **1.4.4** / 路由器客户端脚本 **1.4.70** 不变。四锚点全部出自 version.json，sync_versions.py 同步，test_version_sources.py 门禁。
+- **验证（光幕）**: Playwright 真浏览器端到端 —— 临时面板初始化进仪表盘 → 完整光幕循环（升幕 → 置旗 → 重载 → 接手 → 溶开揭示），11/11 断言通过（光幕可见 / 旗标跨页 / 首帧在场 / 重载零空白帧 / 揭示后清理 / 零 console 错误）；0.1s 粒度连续 12 帧核对重载无缝无白闪。
+- **验证（Wave A/B1/B2 + 方案 A）**: local_gate（ruff+mypy+pytest）**959 passed, 17 skipped** 全绿；swift test **47/47**；upgrade_sim.sh 实跑成功与失败两条路径全过（校验失败回滚 / apply 内部失败 / 下载失败 / 提交 SHA 读不到 / ZP_CHECK_ONLY 三态）；step_assets 端到端六份 .gz 在 v5.4.3 Draft 验证在位；三波 reviewer 结论均「可提交」；CI 全绿（发布前最后一跑确认）。
