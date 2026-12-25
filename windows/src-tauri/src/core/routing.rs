@@ -5,10 +5,11 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoutingMode {
-    /// 智能分流 —— 国内直连 · 海外高速
+    /// 智能分流 —— 国内直连 · 海外高速 (默认档)
+    #[default]
     Smart,
     /// 精细专线 —— AI / 流媒体独立落地
     Precision,
@@ -48,9 +49,10 @@ impl RoutingMode {
     ];
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TakeoverMode {
-    /// 无感智能代理 (系统代理)
+    /// 无感智能代理 (系统代理) —— 默认档 (TUN 在 W2)
+    #[default]
     #[serde(rename = "smartProxy")]
     SmartProxy,
     /// 全局透明接管 (TUN, W2)

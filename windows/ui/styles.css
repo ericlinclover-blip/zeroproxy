@@ -1,15 +1,23 @@
-/* ZeroProxy Windows 客户端 —— 骨架样式 (完整主题在 W1 UI 提交中复刻 Mac 视觉) */
+/* ZeroProxy Windows 客户端 —— W1-2 样式 (夜间基调; 完整主题/中英视觉在 W1-8 复刻 Mac) */
 :root {
   color-scheme: dark;
-  --bg: #0b1020;
-  --ink: #f4f7fc;
+  --bg: #070b18;
+  --bg-tint: rgba(7, 11, 24, 0.8);
+  --card: rgba(255, 255, 255, 0.055);
+  --card-border: rgba(255, 255, 255, 0.09);
+  --ink: rgba(248, 250, 252, 0.973);
+  --sub: rgba(248, 250, 252, 0.62);
+  --accent: #0a84ff;
+  --ok: #4ade80;
+  --warn: #fbbf24;
+  --err: #fb7185;
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
 html, body {
   height: 100%;
-  background: var(--bg);
+  background: radial-gradient(120% 90% at 50% 0%, #0d1430 0%, var(--bg) 62%);
   color: var(--ink);
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   user-select: none;
@@ -20,11 +28,109 @@ html, body {
   height: 100%;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
+  padding: 14px 18px 18px;
+  gap: 14px;
 }
 
-h1 { font-size: 22px; font-weight: 600; letter-spacing: 0.5px; }
+/* ── 顶栏 ── */
+#topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
 
-#phase { font-size: 13px; opacity: 0.72; }
+.brand { font-size: 13px; font-weight: 600; letter-spacing: 1px; opacity: 0.85; }
+
+#status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--sub); }
+
+#status-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.28);
+}
+#status-dot.on   { background: var(--ok);   box-shadow: 0 0 8px var(--ok); }
+#status-dot.busy { background: var(--warn); box-shadow: 0 0 8px var(--warn); animation: pulse 1.1s ease-in-out infinite; }
+#status-dot.err  { background: var(--err);  box-shadow: 0 0 8px var(--err); }
+
+@keyframes pulse { 50% { opacity: 0.45; } }
+
+/* ── 状态卡 ── */
+#status-card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 18px;
+  padding: 18px 20px;
+  text-align: center;
+}
+
+#headline { font-size: 19px; font-weight: 600; }
+#subtitle { font-size: 12px; color: var(--sub); margin-top: 6px; }
+#device-line { font-size: 11.5px; color: var(--sub); margin-top: 8px; min-height: 14px; }
+
+/* ── 配对卡 ── */
+#pair-card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 18px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#pair-card h2 { font-size: 14px; font-weight: 600; }
+#pair-card .hint { font-size: 11.5px; color: var(--sub); line-height: 1.5; }
+
+#pair-text {
+  resize: none;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  color: var(--ink);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 11.5px;
+  padding: 9px 11px;
+  outline: none;
+}
+#pair-text:focus { border-color: var(--accent); }
+#pair-text::placeholder { color: rgba(248, 250, 252, 0.34); }
+
+.row { display: flex; gap: 9px; }
+
+button {
+  flex: 1;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 9px 12px;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+button:hover { background: rgba(255, 255, 255, 0.12); }
+button:active { transform: scale(0.98); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+button.primary:hover { background: #3593ff; }
+
+/* ── Toast ── */
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  max-width: 86%;
+  background: rgba(20, 26, 48, 0.92);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  z-index: 50;
+}

@@ -2,9 +2,10 @@
 //! 连接状态机 (纯逻辑): 状态枚举 + isActive/isBusy 判定 + 中文文案表。
 //! 英文文案在 UI 层 i18n (ui/i18n.js), 与本文件的 zh 文案一一对应。
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ConnectionPhase {
-    /// 未配对 (无凭据)
+    /// 未配对 (无凭据) —— 初始档
+    #[default]
     Unpaired,
     /// 已就绪 (有凭据, 未连接)
     Disconnected,

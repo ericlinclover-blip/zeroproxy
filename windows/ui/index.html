@@ -8,8 +8,29 @@
 </head>
 <body>
   <main id="app">
-    <h1>ZeroProxy</h1>
-    <p id="phase">骨架装配中…</p>
+    <header id="topbar">
+      <div class="brand">ZeroProxy</div>
+      <div id="status"><span id="status-dot"></span><span id="status-text">…</span></div>
+    </header>
+
+    <section id="status-card">
+      <h1 id="headline">加载中…</h1>
+      <p id="subtitle"></p>
+      <p id="device-line"></p>
+    </section>
+
+    <!-- 配对区: 未配对时显示 (W1-2 三入口; 完整界面在 W1-8) -->
+    <section id="pair-card" hidden>
+      <h2>配对</h2>
+      <p class="hint">在 ZeroProxy 面板「设备 → 电脑」点击一键连接，或复制配对码粘贴到下方。</p>
+      <textarea id="pair-text" rows="4" placeholder="粘贴配对码 / 深链 / 配对 JSON…"></textarea>
+      <div class="row">
+        <button id="pair-submit" class="primary">配对</button>
+        <button id="pair-import">导入 .zpconnect 文件…</button>
+      </div>
+    </section>
+
+    <div id="toast" hidden></div>
   </main>
   <script src="app.js"></script>
 </body>

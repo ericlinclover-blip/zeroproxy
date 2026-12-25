@@ -24,11 +24,12 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# 面板 HTTP: rustls (免 OpenSSL/schannel 差异), 显式 no_proxy 绕过系统代理
-# (对齐 Mac PanelClient 的 connectionProxyDictionary = [:] —— 防隧道自锁)
+# 面板 HTTP: native-tls (Windows=schannel / macOS=security-framework, 都是系统原生 TLS 栈,
+# 且避免 ring 的 C 代码在 macOS 上交叉检查 windows 目标时缺 MSVC SDK 头文件)。
+# 显式 no_proxy 绕过系统代理 (对齐 Mac PanelClient 的 connectionProxyDictionary = [:] —— 防隧道自锁)
 reqwest = { version = "0.12", default-features = false, features = [
   "json",
-  "rustls-tls",
+  "native-tls",
   "charset",
   "http2",
 ] }
