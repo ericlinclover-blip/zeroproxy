@@ -5913,3 +5913,13 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **发布资产**: 与 v5.4.5 同一套 —— 六份 zpcore-{amd64,arm64,armv6,armv7,mips,mipsle}-1.4.4.gz + ZeroProxy-macOS-arm64.dmg/.zip (1.3.10)。本发布无二进制变化, 资产原样复用 (迁移后核对 sha256)。路由器客户端脚本 (cgi / router-install.sh / cli) **随面板分发**, 面板升级后在路由器上执行 `zeroproxy update` 即到 1.4.71。
 - **版本**: 面板 5.4.5 → **5.4.6**; 路由器客户端脚本 1.4.70 → **1.4.71**; Mac 客户端 **1.3.10** / zpcore **1.4.4** 不变。四锚点出自 version.json, sync_versions.py 同步。
 - **验证**: 本地全量 pytest **962 passed, 17 skipped** + drill **214/214** + ruff clean + SHA256SUMS 清单卡口通过; 鉴权矩阵 10 格 + 戳判定五形态 (含前缀误命中格) 全过; reviewer 两轮审查 (0eef2ba → 6285597 → a973bc4), 终判可推送、无必修项; bump 提交 run 51757974225 的红项为本条目的 CHANGELOG 守卫 (bump 必然先行于条目, 条目落地即绿); 发布提交的 run 于发布前确认全绿; 发布后资产匿名下载与远端版本号以发布记录为准。
+
+### 8.217 v5.4.7: 订阅链接打码覆盖全部展示位 —— 两次线上未生效的根因修复 (2026-12-25)
+
+- **背景**: v5.4.5 修了打码正则 (子路径形态), v5.4.6 线上验收订阅打码**仍未生效**。根因坐实: 打码函数 `maskSubToken` (v5.4.4 引入) 只接进了 QR 弹窗 `#qr-link`, 而「设备与订阅」工作区的订阅区三行 `#sub-base64` / `#sub-clash` / `#sub-singbox` 由 `dashboard.js` 直接 `textContent = 完整链接`, **从未调用打码** —— 正则修得再对也打不到用户眼前。这不是正则或缓存问题, 是展示位覆盖不全。
+- **修复架构**: `dialog.js` 抽公共助手 `renderSubLink(el, fullLink)` —— 默认打码令牌段 + 点击双向切换显隐; **完整链接只留在 onclick 闭包, 不进 DOM** (textContent/title/dataset/innerHTML 任何属性都不泄漏完整令牌)。`openQr` 收敛到该助手, 删除原先冗余的独立 `#qr-link` handler, 消灭双实现漂移; `dashboard.js` 订阅区三行接线同一助手。复制按钮与二维码始终从状态层 (`S.dash` / `qrState`) 读完整链接 —— 打码只动展示层, 不受影响。title 中文提示走 i18n ATTRS 自动翻译 (词条已在 `i18n-dict.js`)。
+- **指针 affordance**: 订阅三行的 `masked` 类此前有类无样式 (只有 `.qr-link.masked` 命中 QR 弹窗), 用户看不出可点切换 —— `components.css` 补 `.fmt-row .val.masked { cursor: pointer }` + hover, 与 QR 弹窗同机制。
+- **回归捕手**: 新增 `test_subscription_rows_render_masked_by_default` —— 抽 dashboard 行渲染代码 + renderSubLink, node DOM shim 下**真跑** (非字符串存在断言), 断言三行默认打码 / 点击显隐 / 复制仍用完整链接 / title 不漏令牌。**已实证**: 把三行临时改回裸 textContent 即红, 还原即绿 —— 若有人改回旧写法, 测试当场抓住。另加 CSS affordance 钉 (规则被删即红); 测试切片统一走 `_cut` 助手, 锚点失效时报明确错误而非裸 ValueError。
+- **发布资产**: 与 v5.4.5/v5.4.6 同一套 —— 六份 zpcore-{amd64,arm64,armv6,armv7,mips,mipsle}-1.4.4.gz + ZeroProxy-macOS-arm64.dmg/.zip (1.3.10)。本发布无二进制变化, 资产原样复用 (上传后核对 sha256)。
+- **版本**: 面板 5.4.6 → **5.4.7**; 路由器客户端脚本 **1.4.71** / Mac 客户端 **1.3.10** / zpcore **1.4.4** 不变。四锚点出自 version.json, sync_versions.py 同步。
+- **验证**: 本地全量 pytest **963 passed, 17 skipped** + ruff clean + SHA256SUMS 清单卡口通过; reviewer 两轮审查 (25fedfc → e55aeb4), 终判可推送、无必修项, 四条建议三条修复一条按建议忽略 (EN→zh 往返 title 短暂不一致, 纯外观); 回归捕手红绿实证在案。CI run 51775090107: lint/shell/router/drill/python3.10/python3.12 六绿 —— swift 本轮因 macOS runner 容量取消未跑 (macos/ 未动, 沿用既往绿证据: 本地 swift test + v5.4.6 CI 绿), 按发版惯例豁免; python 3.12 首跑红为内核下载步瞬时 403 (两 URL 本地复验均 200), `rerun --failed` 后双绿。bump 提交 run 的红项为本条目的 CHANGELOG 守卫 (bump 必然先行于条目, 条目落地即绿); 发布提交的 run 于发布前确认全绿; 发布后资产匿名下载与远端版本号以发布记录为准。
