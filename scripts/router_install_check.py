@@ -1466,6 +1466,24 @@ def main() -> int:
             print("\n[10] 本机没有 Go, 跳过本地控制面那一节 "
                   "(面板发不出这一档时装机本来就会退回原来的界面路径)")
 
+        # _fake_init 写一个「假内核服务」脚本: running 看 <root>/core.running 标记判在不在,
+        # start/restart/reload 落标记并留一行 startlog, stop 撤标记。[15] 拿它当假 mihomo
+        # 服务; [11] 的 agent 本机覆盖也拿它当主 root 的假服务 (见下) —— 所以 root 作参数,
+        # 定义上移到 [11] 之前 (原先它定义在 [15] 内部, [11] 还轮不到)。
+        def _fake_init(path_body: str, root: str) -> None:
+            with open(path_body, "w") as fh:
+                fh.write("#!/bin/sh\n" + (
+                    'case "$1" in\n'
+                f'  running) [ -f "{os.path.join(root, "core.running")}" ] && exit 0 || exit 1 ;;\n'
+                # 每次"被拉起来"都留一行: 有的用例要问的不是"现在在不在跑", 而是"有没有人
+                # 动过它" (那才是判据 —— 文件可能本来就存在)。
+                f'  start|restart|reload) touch "{os.path.join(root, "core.running")}"; echo "$1" >> "{os.path.join(root, "core.startlog")}"; exit 0 ;;\n'
+                    f'  stop) rm -f "{os.path.join(root, "core.running")}"; exit 0 ;;\n'
+                    "  enable|disable) exit 0 ;;\n"
+                    "esac\nexit 0\n"
+                ))
+            os.chmod(path_body, 0o755)
+
         # [11] 本机自治: 面板不可达时的开/关, 以及 revert 的逐条比对
         print("\n[11] 本机覆盖 (面板不可达也能开关) 与 revert 的逐条比对")
         check("装机时拍了防火墙 / 策略路由快照",
@@ -1507,6 +1525,16 @@ def main() -> int:
         # agent 从"试面板"到"落本机覆盖"要多久取决于机器快慢 —— 固定 sleep(5) 在慢
         # CI 上等不到回落发生 (17:27 那个 run 的红就是这个形状)。改成有界轮询:
         # 覆盖文件一消失就收现场; 时限到了在日志里留一行, 由下面的检查按现场判。
+        # agent 的本机覆盖 off 路径由 core_up 把关 (core.up 标记 + initd 说「在跑」)。主 root
+        # 的 initd 是真 zeroproxy.init (shebang #!/bin/sh /etc/rc.common): macOS 的 Apple
+        # rc.common 对任何参数恒退 0 → core_up 恒真 → 绿; CI 没有 rc.common → 一切子命令退
+        # 非 0 → 回落看 mihomo 进程, 而 CI 上 initd start 同样坏、mihomo 从未拉起 → core_up
+        # 假 → switch_core off 不执行 → core.up 永在 → 30 秒超时红。给两个平台都造一个
+        # 确定的「内核在跑」现场: 主 root 的 initd 换成假服务 (core.running 标记判据) 并 touch
+        # core.running。[11] 之后主 root 的 initd 再无消费者 (perf 节用 perf_root、维护节用
+        # mroot), 覆写无副作用。
+        _fake_init(os.path.join(fake_root, "initd"), fake_root)
+        open(os.path.join(fake_root, "core.running"), "w").close()
         open(os.path.join(fake_root, "core.up"), "w").close()
         proc = subprocess.Popen(["sh", agent_path], stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
@@ -1870,20 +1898,6 @@ def main() -> int:
         with open(os.path.join(perf_root, "sys/kernel/btf/vmlinux"), "wb") as fh:
             fh.write(b"kernel-provided-btf")
 
-        def _fake_init(path_body: str) -> None:
-            with open(path_body, "w") as fh:
-                fh.write("#!/bin/sh\n" + (
-                    'case "$1" in\n'
-                f'  running) [ -f "{os.path.join(perf_root, "core.running")}" ] && exit 0 || exit 1 ;;\n'
-                # 每次"被拉起来"都留一行: 有的用例要问的不是"现在在不在跑", 而是"有没有人
-                # 动过它" (那才是判据 —— 文件可能本来就存在)。
-                f'  start|restart|reload) touch "{os.path.join(perf_root, "core.running")}"; echo "$1" >> "{os.path.join(perf_root, "core.startlog")}"; exit 0 ;;\n'
-                    f'  stop) rm -f "{os.path.join(perf_root, "core.running")}"; exit 0 ;;\n'
-                    "  enable|disable) exit 0 ;;\n"
-                    "esac\nexit 0\n"
-                ))
-            os.chmod(path_body, 0o755)
-
         perf_tools = os.path.join(tmp, "perftools")
         os.makedirs(perf_tools, exist_ok=True)
 
@@ -1949,7 +1963,7 @@ def main() -> int:
         # mihomo init 脚本 (带 /etc/rc.common 那种 shebang), 而本机 (macOS) 执行它时退出码
         # 是 0 —— 那会让"标准模式还开着没有"永远为真。所以演练用一份自己控制的:
         # core.running 在 = mihomo 在跑。
-        _fake_init(os.path.join(perf_root, "initd"))          # 假 mihomo 服务
+        _fake_init(os.path.join(perf_root, "initd"), perf_root)          # 假 mihomo 服务
         with open(os.path.join(perf_root, "initd-perf"), "w") as fh:
             # 假 dae 服务: start 起一个"daemon", running 看它还活着没有 (真机上是 procd)
             fh.write("#!/bin/sh\n" + (
@@ -2388,7 +2402,7 @@ def main() -> int:
         # 这一步会**重写 init 脚本** (安装脚本本来就该这么做), 所以它只能放在 [15] 末尾:
         # 插在中间会把后面几条用例用的假服务冲掉 (踩过一次)。先自己把"性能模式正在用"的
         # 现场摆好: 假的 mihomo / dae 服务 + dae 进程活着 + state=on。
-        _fake_init(os.path.join(perf_root, "initd"))
+        _fake_init(os.path.join(perf_root, "initd"), perf_root)
         with open(os.path.join(perf_root, "initd-perf"), "w") as fh:
             fh.write("#!/bin/sh\n" + (
                 'case "$1" in\n'
