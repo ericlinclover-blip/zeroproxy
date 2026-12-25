@@ -184,6 +184,64 @@ fn clear_notice(app: AppHandle) {
     app.state::<AppState>().clear_notice();
 }
 
+/// 打开面板 (系统默认浏览器, 对齐 Mac openPanelInBrowser → NSWorkspace.open)。
+#[tauri::command]
+async fn open_panel(app: AppHandle) -> Result<(), String> {
+    let url = app
+        .state::<AppState>()
+        .current_credential()
+        .map(|c| c.panel_url)
+        .ok_or_else(|| "尚未绑定面板，没有可打开的面板地址。".to_string())?;
+    platform::opener::open(&url)
+}
+
+/// 把当前 theme+lang 持久化到 prefs.json (任一项变更后调用; 失败只记日志)。
+fn persist_prefs(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let prefs = platform::prefs::Prefs {
+        theme: state.theme.lock().unwrap().clone(),
+        lang: state.lang.lock().unwrap().clone(),
+    };
+    if let Err(e) = platform::prefs::save(&prefs) {
+        log::warn!("偏好持久化失败: {e}");
+    }
+}
+
+/// 白天/黑夜主题切换 (对齐 Mac toggleTheme): 校验 → 持久化 → 窗口主题 → 快照。
+/// 前端 body 类随快照 theme 字段切换 CSS 变量; 窗口主题跟随影响原生滚动条等。
+#[tauri::command]
+async fn set_theme(app: AppHandle, theme: String) -> Result<state::StateView, String> {
+    if theme != "dark" && theme != "light" {
+        return Err(format!("未知主题: {theme}"));
+    }
+    let state = app.state::<AppState>();
+    *state.theme.lock().unwrap() = theme.clone();
+    persist_prefs(&app);
+    if let Some(window) = app.get_webview_window("main") {
+        let t = if theme == "dark" {
+            tauri::Theme::Dark
+        } else {
+            tauri::Theme::Light
+        };
+        let _ = window.set_theme(Some(t));
+    }
+    Ok(state::snapshot_of(&app))
+}
+
+/// 语言切换 (对齐 Mac lang toggle): 校验 → 持久化 → 重挂托盘菜单 → 快照。
+/// 后端通知文案 (core/strings.rs) 跟随 AppState.lang, 下一次变更即生效。
+#[tauri::command]
+async fn set_lang(app: AppHandle, lang: String) -> Result<state::StateView, String> {
+    if lang != "zh" && lang != "en" {
+        return Err(format!("未知语言: {lang}"));
+    }
+    let state = app.state::<AppState>();
+    *state.lang.lock().unwrap() = lang.clone();
+    persist_prefs(&app);
+    tray::rebuild_tray(&app);
+    Ok(state::snapshot_of(&app))
+}
+
 // ─────────────────────────────────────────────────────────── 入口
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -213,6 +271,9 @@ pub fn run() {
             unpair,
             check_for_updates,
             get_telemetry,
+            open_panel,
+            set_theme,
+            set_lang,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -229,6 +290,15 @@ pub fn run() {
                     log::warn!("凭据读取失败, 按未配对处理: {e}");
                     state.init_from_credential(None);
                 }
+            }
+
+            // 用户偏好 (主题/语言, W1-8): 载入 → 应用到 AppState
+            // (托盘菜单文案与前端快照 theme/lang 字段随之跟随)。
+            let prefs = platform::prefs::load();
+            {
+                let state = handle.state::<AppState>();
+                *state.theme.lock().unwrap() = prefs.theme.clone();
+                *state.lang.lock().unwrap() = prefs.lang.clone();
             }
 
             // 崩溃残留清理: 上次异常退出没还原系统代理 → 按快照还原 (W1-4 语义)。
@@ -251,6 +321,13 @@ pub fn run() {
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(&format!("ZeroProxy {APP_VERSION}"));
+                // 持久化主题应用到窗口 (W1-8): 覆盖 tauri.conf 的默认 Dark。
+                let dark = handle.state::<AppState>().theme.lock().unwrap().clone() == "dark";
+                let _ = window.set_theme(Some(if dark {
+                    tauri::Theme::Dark
+                } else {
+                    tauri::Theme::Light
+                }));
                 let window_bg = window.clone();
                 window.on_window_event(move |event| {
                     match event {

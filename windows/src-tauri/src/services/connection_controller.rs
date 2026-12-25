@@ -61,6 +61,8 @@ pub struct TelemetryView {
     pub connected_secs: Option<i64>,
     /// 总吞吐 (up+down, bytes/s) 最近 28 个样本 —— UI 能量/火花线用。
     pub rate_history: Vec<i64>,
+    /// 涟漪世代号 —— 变化时前端放双环冲击波 (对齐 Mac rippleGeneration)。
+    pub ripple_gen: u64,
 }
 
 impl Default for TelemetryView {
@@ -72,6 +74,7 @@ impl Default for TelemetryView {
             down_rate: 0,
             connected_secs: None,
             rate_history: vec![0; RATE_HISTORY_LEN],
+            ripple_gen: 0,
         }
     }
 }
@@ -84,6 +87,9 @@ struct TelemetryState {
     down_rate: i64,
     connected_since: Option<u64>,
     rate_history: VecDeque<i64>,
+    /// 涟漪世代号 (对齐 Mac rippleGeneration): 落位 connected / 断开落位 disconnected
+    /// 时 +1, 前端据此放双环冲击波。静默重连不放。
+    ripple_gen: u64,
 }
 
 impl Default for TelemetryState {
@@ -95,6 +101,7 @@ impl Default for TelemetryState {
             down_rate: 0,
             connected_since: None,
             rate_history: VecDeque::from_iter(std::iter::repeat_n(0, RATE_HISTORY_LEN)),
+            ripple_gen: 0,
         }
     }
 }
@@ -108,6 +115,7 @@ impl TelemetryState {
             down_rate: self.down_rate,
             connected_secs: self.connected_since.map(|s| now_epoch_secs().saturating_sub(s) as i64),
             rate_history: self.rate_history.iter().copied().collect(),
+            ripple_gen: self.ripple_gen,
         }
     }
 }
@@ -390,6 +398,11 @@ impl ConnectionController {
             t.latency_ms = None;
         }
         state.set_phase(app, ConnectionPhase::Connected);
+        // 落位 connected → 放双环冲击波 (对齐 Mac rippleGeneration &+= 1)。
+        self.telemetry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ripple_gen += 1;
         self.emit_telemetry(app);
 
         // 后台: 延迟探测 + 遥测刷新 + 心跳 (对齐 Mac 的连接后三连)。
@@ -451,7 +464,16 @@ impl ConnectionController {
         } else {
             ConnectionPhase::Unpaired
         };
+        // 落位「已断开」同样放双环冲击波 (与连接动画对称); 静默断开 (热同步重连)
+        // 不放, 保持无感 —— 对齐 Mac disconnectInternal。
+        let ripple = !silent && phase == ConnectionPhase::Disconnected;
         state.set_phase(app, phase);
+        if ripple {
+            self.telemetry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ripple_gen += 1;
+        }
         if !silent {
             // dyn 协变同上: 心跳 → 热重载 → 遥测刷新 → 自愈 → connect_internal 成环。
             let app_bg = app.clone();

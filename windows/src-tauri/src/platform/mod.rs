@@ -7,6 +7,8 @@
 
 pub mod credential_store;
 pub mod network_watch;
+pub mod opener;
+pub mod prefs;
 pub mod protocol;
 pub mod sysinfo;
 pub mod system_proxy;
