@@ -1900,6 +1900,48 @@ export const DICT = Object.freeze({
   "用顶部「诊断」或本卡「全部运行」发起检查；结果与检查时间会保存，刷新页面后仍显示上次结果。": "Run checks with \"Diagnostics\" in the top bar or \"Run all\" on this card; results and check times are saved and remain visible after a page refresh.",
   // index.html:421 分流预览筛选框 placeholder (aria-label「筛选预览结果」基线 :1250 已有)
   "筛选结果：域名 / 策略组 / 规则": "Filter results: domain / policy group / rule",
+  // ---- W3 词典补齐第 4 轮: 设备区三 tab 浏览器实测真实缺口 (2026-12-26) ----
+  // clients.js:435 dev-sub 等待形态 / :439 控制通道 / :441-443 期望·回报 / :447 下载·应用版本
+  "等待设备首次回报": "Waiting for the device's first report",
+  "最后心跳": "Last heartbeat",
+  "从未同步": "Never synced",
+  "心跳在线": "Heartbeat online",
+  "已失联，当前代理状态待确认": "Control channel lost; the proxy's current state is pending confirmation",
+  "开启 / 等待设备回报": "On / waiting for device report",
+  "关闭 / 等待设备回报": "Off / waiting for device report",
+  "开启 / 运行": "On / running",
+  "关闭 / 运行": "Off / running",
+  "开启 / 停止": "On / stopped",
+  "关闭 / 停止": "Off / stopped",
+  "未知 / 未知": "Unknown / unknown",
+  // clients.js:460-461 路由器管理界面入口 (按钮 + 局域网提示; title 基线 :460 已有)
+  "打开路由器管理界面": "Open router admin UI",
+  "同一局域网内可直接打开 (地址里带着这台路由器的界面令牌)": "Can be opened directly on the same LAN (the address carries this router's UI token)",
+  // clients.js:478-479 设备操作按钮 (三态按钮: 升级客户端后诊断 / 诊断排队中… / 分阶段诊断)
+  "启用独立凭据": "Enable independent credentials",
+  "升级客户端后诊断": "Diagnose after client upgrade",
+  "诊断排队中…": "Diagnostic queued…",
+  "分阶段诊断": "Staged diagnostics",
+  // clients.js:351 诊断卡过期后缀 (两分割器 $2 递归生效)
+  "结果已过期，请重新诊断": "Result is stale; run diagnostics again",
+  // clients.js:562+ phone/desktop 客户端卡按钮
+  "复制订阅": "Copy subscription",
+  "使用步骤": "Usage steps",
+  // clients.js:608-641 Windows 原生卡 (镜像 Mac 卡 :1806-1826 措辞)
+  "下载 Windows 安装包 (.exe)": "Download Windows Installer (.exe)",
+  "已装过？一键连接 Windows": "Already Installed? Connect Windows",
+  "重新唤起 Windows 绑定": "Reconnect Windows",
+  "生成 Windows 配对信息失败": "Failed to generate Windows pairing info",
+  "一次性配对通道（30 分钟内有效）：安装完成后点上方「重新唤起 Windows 绑定」，或把配对码粘贴进客户端主窗口的粘贴栏。": "One-time pairing channel (valid 30 min): after installing, click \"Reconnect Windows\" above, or paste the pairing code into the client's main window.",
+  "提示：安装包暂未签名，SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息 → 仍要运行」即可；PowerShell 一键安装命令随后续版本提供。": "Tip: the installer is unsigned — when SmartScreen shows \"Windows protected your PC\", click \"More info → Run anyway\". A one-line PowerShell install command ships in a later release.",
+  // clients.py:207/536 配对码错误 (toast)
+  "配对码无效或已过期，请重新生成": "The pairing code is invalid or expired; generate a new one",
+  "配对码无效或已过期，请在面板重新生成": "The pairing code is invalid or expired; generate a new one in the panel",
+  // clients.js:364 installationCard 失败分支 (重跑安装命令续装)
+  "在同一路由器重新执行安装命令可继续；恢复窗口过期后，可使用更新命令或重新生成安装命令。": "Re-run the install command on the same router to continue; after the recovery window expires, use the update command or regenerate the install command.",
+  // clients.py:1296/1351/1353 配置版本/设备授权变化错误 (toast; 兼防「…同步」尾串被同步规则误吞)
+  "配置版本已变化，请等待下一轮同步": "Config version changed; wait for the next sync round",
+  "设备授权已变化，请等待下一轮同步": "Device authorization changed; wait for the next sync round",
 });
 
 export const PATTERNS = Object.freeze([
@@ -2071,6 +2113,15 @@ export const PATTERNS = Object.freeze([
   { "src": "^(\\d+)天 (\\d+)小时$", "en": "$1d $2h" },
   { "src": "^(\\d+)小时 (\\d+)分$", "en": "$1h $2m" },
   { "src": "^(\\d+)分钟$", "en": "$1 min" },
+  // ---- W3 词典补齐第 4 轮: 设备区三 tab 真实复合串 (2026-12-26) ----
+  // clients.py:178 审计行「配对码 XXXXXXXX… (30 分钟内有效)」(audit-row 文本 + title)
+  { "src": "^配对码\\ (.*?)\\ \\((.*?)\\ 分钟内有效\\)$", "en": "Pairing code $1 (valid for $2 min)" },
+  // clients.js:352 诊断卡数据包汇总 (必须先于三分割器, 否则先被分段)
+  { "src": "^数据包\\ (.*?)\\ ·\\ DNS\\ 包\\ (.*?)\\ ·\\ HTTP\\ (.*?)$", "en": "Packets $1 · DNS packets $2 · HTTP $3" },
+  // clients.js:362 安装进度行 (duration 动态: "X 秒" / "X 分钟", 捕获组递归翻译)
+  { "src": "^已用时\\ (.*?)。进度自动更新，可以保留此页面查看。$", "en": "Elapsed $1. Progress updates automatically; you can keep this page open." },
+  // clients.js:435 dev-sub 离线分支「最后心跳 X」(X = ago 输出/「从未」; 捕获组含数字, DICT 精确键不触发)
+  { "src": "^最后心跳\\ (.*?)$", "en": "Last heartbeat: $1" },
   { "src": "^(.*?)\\ ·\\ (.*?)\\ ·\\ (.*?)$", "en": "$1 · $2 · $3" },
   { "src": "^面板\\ (.*?)\\ ·\\ 管理用户\\ (.*?)$", "en": "Panel $1 · admin user $2" },
   { "src": "^(.*?)\\ ·\\ 服务器\\ Geo\\ 规则已启用$", "en": "$1 · server Geo rules enabled" },
@@ -2144,6 +2195,10 @@ export const PATTERNS = Object.freeze([
   { "src": "^(.*?)\\ 分钟前$", "en": "$1 min ago" },
   { "src": "^(.*?)\\ 小时前$", "en": "$1 h ago" },
   { "src": "^复制订阅：(.*?)$", "en": "Copy subscription: $1" },
+  // W3 第 4 轮: 客户端卡导入按钮 aria-label (与上行复制订阅同款机制, $1 经分割器递归)
+  { "src": "^导入客户端：(.*?)$", "en": "Import client: $1" },
+  // clients.js:435 dev-sub 在线分支「· X同步」(ago 输出与「同步」直连无空格; 须在分割器之后, 否则整串先被吞)
+  { "src": "^(.*?)同步$", "en": "synced $1" },
   { "src": "^(.*?)\\ 分钟内$", "en": "within $1 min" },
   { "src": "^(.*?)\\ 二维码$", "en": "$1 QR code" },
   { "src": "^更新于\\ (.*?)$", "en": "Updated at $1" },
@@ -2371,4 +2426,6 @@ export const FRAGMENTS = Object.freeze({
   "上次出口": "Last exit",
   "未探测": "not probed",
   "主力节点": "core node(s)",
+  // W3 第 4 轮: 「r123 / 未知」混合形态词级兜底 (DICT 精确键「未知」只覆盖裸形态)
+  "未知": "unknown",
 });
