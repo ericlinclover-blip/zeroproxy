@@ -151,3 +151,59 @@ def test_long_os_is_truncated_and_still_dispatches_windows(client: Any, configur
     dev = next(d for d in devices if d["id"] == reg["id"])
     assert len(dev["os"]) == 64  # noqa: PLR2004, S101
     assert dev["os"].startswith("Windows")  # noqa: S101
+
+
+def test_windows_app_latest_shape_and_unconfigured_409(client: Any, configured: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
+    """Latest 响应必须带全客户端 AppReleaseInfo 依赖的三字段; 面板未初始化诚实 409。."""
+    from zeroproxy import __version__  # noqa: PLC0415
+    from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
+
+    reg = _pair_windows(client)
+    headers = {"Authorization": f"Bearer {reg['secret']}"}
+    latest = client.get(f"/c/windows/app/latest?device={reg['id']}", headers=headers)
+    assert latest.status_code == 200, latest.text  # noqa: PLR2004, S101
+    body = latest.json()
+    assert {"version", "panel_version", "download_path"} <= set(body)  # noqa: S101
+    assert body["panel_version"] == __version__  # noqa: S101
+
+    # 面板尚未初始化 → 409 (不是 500, 不是空 200)
+    monkeypatch.setattr(clients_route, "load_state", dict)
+    res = client.get(f"/c/windows/app/latest?device={reg['id']}", headers=headers)
+    assert res.status_code == 409  # noqa: PLR2004, S101
+
+
+def test_first_heartbeat_os_triggers_windows_dispatch(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
+    """配对不带 os、仅首心跳带 os → touch 先于 reply 持久化 → 首心跳即分派 (含小写变体)。."""
+    from zeroproxy import __windows_app_version__  # noqa: PLC0415
+
+    reg = _pair_windows(client, os_value="")  # 配对时不报 os
+    headers = {"Authorization": f"Bearer {reg['secret']}"}
+    hb = client.post(
+        "/c/report",
+        headers=headers,
+        json={"device": reg["id"], "actual": False, "version": "1.0.0", "os": "Windows 11", "arch": "amd64"},
+    )
+    assert hb.status_code == 200, hb.text  # noqa: PLR2004, S101
+    assert hb.json()["windows_app"]["version"] == __windows_app_version__  # noqa: S101
+
+    # 小写变体同样分派 (touch 更新 os 后 lower 判据仍命中)
+    hb2 = client.post(
+        "/c/report",
+        headers=headers,
+        json={"device": reg["id"], "actual": False, "version": "1.0.0", "os": "windows 11", "arch": "amd64"},
+    )
+    assert hb2.status_code == 200, hb2.text  # noqa: PLR2004, S101
+    assert hb2.json()["windows_app"]["version"] == __windows_app_version__  # noqa: S101
+
+
+def test_download_chain_fails_honestly_with_404(client: Any, configured: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
+    """真实 _resolve 链路 (候选 URL 全部拉取失败) → 诚实 404, 不许 500。."""
+    from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
+
+    reg = _pair_windows(client)
+    headers = {"Authorization": f"Bearer {reg['secret']}"}
+    # repo_dist 不存在 (测试环境无 windows/dist) + 缓存空 + 候选全失败
+    monkeypatch.setattr(clients_route, "_download_archive_to", lambda *_a, **_k: False)
+    res = client.get(f"/c/windows/app/download?device={reg['id']}", headers=headers)
+    assert res.status_code == 404  # noqa: PLR2004, S101
+    assert "暂未就绪" in res.json().get("error", "")  # noqa: S101
