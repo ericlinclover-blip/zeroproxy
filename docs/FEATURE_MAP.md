@@ -37,6 +37,9 @@
 | zp_ui cookie | `client/agent/serve.go:216`「给局域网里打开页面的浏览器种一份 zp_ui cookie —— '无感'写动作的凭据」；Set-Cookie 实现 `luci/cgi:87,164`；写动作须令牌或此 cookie（`router_client.py:189`，1.4.68 收紧）；1.4.71：代理型固件回环时信 X-Real-IP 只扩只读放行（`luci/cgi:97-111,235`），威胁模型与取舍见 `docs/ROUTER-UI-AUTH-1.4.71.md` | 代码精确定义 |
 | X-ZP-Operation | 前端写请求头（`static/app/lib/api.js:24`；无此头的写无法逐项核对，`lib/jobs.js:189`）；后端消费 `routes/common.py:672`（读 `x-zp-operation` 头） | 代码精确定义 |
 | 节点/服务状态 desired≠actual | 面板是唯一事实来源，期望态与实际态不一致时显示「同步中」（`views/clients.js:1-9`） | 代码精确定义 |
+| AI 小核心 / HealthNet | `ai_core.py:1-3` 设计纪律（纯标准库、权重缺失/损坏静默禁用、只预测不执行）；权重 `zeroproxy/healthnet-weights.json`，`data/ai/` 运行时覆盖优先（`ai.py` `_weights_candidates`）；开关 `state["ai"]["enabled"]`（`config/defaults.py:315`，面板高级设置） | 代码精确定义 |
+| ai.db | 独立 SQLite 库 `{home}/data/ai/ai.db`（WAL，`ai.py` `_connect`），不碰 state.db；两表 `ai_telemetry`（14 列/节点/分钟）+ `ai_prediction`（5 列）；90 天保留 + 200 万行封顶（`ai.py RETENTION_DAYS/ROW_CAP/_cleanup`） | 代码精确定义 |
+| 影子预测 / 标签回填 | 每分钟写预测（`ai.py minute_cycle`），15 分钟观察窗后回填 label（`LABEL_DELAY`/`_backfill_labels`；窗口无行留 NULL 不猜）；质量只统计已回填部分（`ai_core.shadow_metrics`，阈值严格 `> 0.85`）；汇总端点 `GET /api/ai/shadow`（`routes/ai.py`） | 代码精确定义 |
 
 ## 2. 功能地图
 
@@ -58,6 +61,7 @@
 | 设备与路由器客户端 | `views/clients.js` | `devices.py`、`device_credentials.py`、`device_installation.py`、`router_client.py`、`routes/clients.py`（pair:165、`/c/{code}`:795、`/c/pair`:1083、`/c/sub`:1134、`/c/rt/bundle`:1036、`/c/report`:1298） | `test_devices.py`、`test_device_connection.py`、`test_router_onboarding.py` | 见 2.2 |
 | 诊断与自愈 | `views/diag.js` | `routes/diagnostics.py`（diagnose:241、repair:290、probe:332、geodata/update:563）、`services.py`、`device_diagnostics.py` | `test_field_probe.py`、`test_interaction_audit.py` | `scripts/browser_check.cjs`、`field_ui_check.cjs` |
 | 连接场域（逐跳检查） | `views/field.js`（connectionModel 纯模型:11） | `device_diagnostics.py`（一次性有界证据，不接受命令/探测目标） | `test_field_probe.py` | `scripts/field_model_check.mjs`、`field_ui_check.cjs` |
+| AI 小核心（Phase 0：影子预测 + 连接场 AI 层） | `views/field-ai.js`（神经核心 canvas，数据绑定契约见 `outputs/ZeroProxy-AI连接场-数据对接契约-2026-12-26.md`）、`views/diag.js`（影子卡 renderAiShadow）、`views/traffic.js`（AI 开关）、`views/field.js`（syncFieldAI 接线） | `ai.py`（分钟采集/清理/shadow_report）、`ai_core.py`（推理）、`routes/ai.py`（`GET /api/ai/shadow`）、`main.py:238`（zp-ai 线程）、`routes/panel.py:710`（dashboard ai.enabled） | `test_ai.py`（11 用例：schema/WAL、回填、三平台解析器、契约诚实空态/建议阈值、保留封顶、鉴权） | 手工：mock 三档 prob 截图 + 真实数据录屏 + 断开 AI 接口降级验证 |
 | 网络变更确认（change_guard） | `views/change.js`（pending_change 状态机:6-10） | `change_guard.py`、`/api/changes/{identity}/confirm`（panel.py:1202） | `test_guarded_network_mutations.py`、`test_completion_repairs.py` | `scripts/guarded_network_ui_check.cjs`、`completion_ui_check.cjs` |
 | GeoIP 分流防护 | `views/traffic.js`（高级设置） | `geodata.py`（guard 自愈、多镜像、真机校验、原子替换）、`rule_analysis.py`（按订阅同一 first-match 顺序比较） | `test_panel.py`（geodata 可见性:2331） | `scripts/geo_slow_check.cjs` + `geo_slow_panel.py`（150s 慢速桩） |
 | 安全（TOTP/会话/令牌轮换） | `views/panel.js` | `security_routes.py`（totp:132-223、sessions:250、subscription/rotate:306）、`totp.py` | `test_security_upgrades.py` | `scripts/auth_ui_check.cjs`、`audit_ui_check.cjs` |
