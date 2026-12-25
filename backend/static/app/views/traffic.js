@@ -917,8 +917,16 @@ async function saveAdvanced() {
   payload.expected_settings_revision = S.dash.settings_revision || "";
   payload.require_confirmation = true;
   payload.confirmation_timeout = 90;
+  // 纯 AI 开关改动走后端 client_rules_only 早退 (panel.py): 不重新生成配置、不重载服务、
+  // 没有超时回滚窗口 —— 确认框不能照抄服务端改动的承诺 (review S2: 界面不许撒谎)。
+  const aiOnly = payload.ai_core_enabled !== undefined
+    && !("reality_sni" in payload) && !("masquerade_url" in payload)
+    && !("hysteria_congestion" in payload) && !("hysteria_obfs_enabled" in payload)
+    && !("chain_failover" in payload) && !("xhttp_mode" in payload)
+    && !("xhttp_xmux" in payload) && !("xhttp_padding" in payload)
+    && !("mptcp" in payload) && !("ports" in payload);
   openConfirm({ title: "确认服务器配置变更", okLabel: "应用并验证",
-    html: `<p>将重新生成并校验服务器配置，必要时重载服务，可能短暂中断代理连接。</p>
+    html: `${aiOnly ? "" : "<p>将重新生成并校验服务器配置，必要时重载服务，可能短暂中断代理连接。</p>"}
       <p>${payload.ports ? `端口调整：${Object.entries(payload.ports).map(([key, value]) => `${esc(key)} → ${esc(value)}`).join("；")}` : "未调整节点端口。"}</p>
       ${payload.hysteria_congestion ? `<p>Hysteria 2 拥塞控制将切换为「${esc(congestion.selectedOptions[0].textContent)}」。</p>` : ""}
       ${payload.hysteria_obfs_enabled !== undefined ? `<p>Hysteria 2 Salamander 混淆将${payload.hysteria_obfs_enabled ? "开启（客户端需刷新订阅）" : "关闭"}。</p>` : ""}
@@ -928,7 +936,7 @@ async function saveAdvanced() {
       ${payload.xhttp_padding !== undefined ? `<p>XHTTP 随机填充将${payload.xhttp_padding ? "开启 (100–1000B)" : "关闭"}。</p>` : ""}
       ${payload.mptcp !== undefined ? `<p>多路径 TCP (MPTCP) 将${payload.mptcp ? "开启" : "关闭"}。</p>` : ""}
       ${payload.ai_core_enabled !== undefined ? `<p>AI 小核心（神经核心巡检）将${payload.ai_core_enabled ? "开启" : "关闭"}；只读巡检，不重载服务、不影响转发，巡检即刻生效。</p>` : ""}
-      <p>应用后请在 90 秒内测试并点击「保留变更」，超时自动回滚。${payload.ports || payload.hysteria_obfs_enabled !== undefined || payload.xhttp_mode || payload.xhttp_xmux || payload.xhttp_padding !== undefined || payload.mptcp !== undefined ? "客户端需要更新订阅才能使用新配置。" : ""}</p>`,
+      <p>${aiOnly ? "改动即刻生效，随时可以再次切换。" : "应用后请在 90 秒内测试并点击「保留变更」，超时自动回滚。"}${payload.ports || payload.hysteria_obfs_enabled !== undefined || payload.xhttp_mode || payload.xhttp_xmux || payload.xhttp_padding !== undefined || payload.mptcp !== undefined ? "客户端需要更新订阅才能使用新配置。" : ""}</p>`,
     onOk: () => commitAdvanced(payload),
   });
 }

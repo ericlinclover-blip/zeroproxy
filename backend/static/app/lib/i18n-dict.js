@@ -876,6 +876,7 @@ export const DICT = Object.freeze({
   "支持 OpenWrt / GL.iNet / 小米 / 华硕等基于 OpenWrt 的设备。首次安装需要 ≥ 90 MB 可用 空间 (内核约 57 MB + 分流数据约 5 MB); **已经装过内核的机器**重跑安装命令只需要 十几 MB —— 它只更新客户端与分流数据。内核与分流数据都由面板分": "Supports OpenWrt / GL.iNet / Xiaomi / Asus and other OpenWrt-based devices. The first install needs ≥90 MB free (core ~57 MB + routing data ~5 MB); a machine that already has the core only needs a dozen-plus MB to re-run — it updates just the client and routing data. The core and routing data are served by the panel",
   "支持的连接协议": "Supported connection protocols",
   "改动会重新生成配置并热重载, 订阅内容自动更新": "Changes regenerate the config and hot-reload; subscription content updates automatically",
+  "改动即刻生效，随时可以再次切换。": "Takes effect immediately; you can toggle it again at any time.",
   "改名": "Rename",
   "改名失败": "Rename failed",
   "改回 Reality 内层": "Back to Reality inner",

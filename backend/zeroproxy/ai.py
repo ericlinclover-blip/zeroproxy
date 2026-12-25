@@ -122,7 +122,13 @@ def _weights_candidates() -> list[str]:
 
 
 def load_model() -> ai_core.HealthNet:
-    """加载模型 (进程内缓存一次)。全部候选缺失 → ok=False 静默禁用。."""
+    """加载模型 (进程内缓存一次)。全部候选缺失 → ok=False 静默禁用。.
+
+    缓存语义 (review S1): 进程内只加载一次 —— 运行期往 data/ai/ 补或换权重文件,
+    须重启面板才生效。Phase 0 权重随包分发并钉摘要, 热替换属边缘路径;
+    后续若需要免重启热替换, 在 ai_loop 顺带 stat 权重 mtime 变化即调
+    _reset_model_cache()。
+    """
     with _MODEL_LOCK:
         if _MODEL.model is None:
             candidates = _weights_candidates()
