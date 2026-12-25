@@ -29,6 +29,14 @@ work/
 # Go 构建时落在源码目录里的可执行文件 (制品由 scripts/build-agent.sh 产出到 dist/)
 backend/zeroproxy/client/agent/zpcore
 
+# zpcore 制品当前**有意入库** (install/upgrade 的整仓 tarball 链依赖它; 出 git 迁移
+# 方案待拍板 —— 见工作区 outputs/ZeroProxy-WaveB2 执行记录第 1 项)。防御性三行:
+# 现状构建只产 .gz 与 SHA256SUMS, 这里挡的是将来可能落进 dist/ 的临时件;
+# 入库集合由 test_dist_tracked_set_is_pinned 钉住。
+backend/zeroproxy/client/agent/dist/*.tmp
+backend/zeroproxy/client/agent/dist/*.new
+backend/zeroproxy/client/agent/dist/*.partial
+
 # macOS 客户端构建缓存与打包产物 (由 scripts/build-macos-app.sh 生成)
 macos/.build/
 macos/.cache/

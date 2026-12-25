@@ -20,6 +20,7 @@
 | 落地端 / 入口端 | `views/chain.js:1-4`；`routes/chain_routes.py:1`「落地端与入口条目」 | 代码精确定义 |
 | WireGuard / AmneziaWG | `wireguard.py:1`「原生 UDP 节点，给官方 WireGuard 客户端直接连接」；AWG 混淆参数生成 `wireguard.py:301 generate_awg_params`（H1–H4/S1–S2/Jc/Jmin/Jmax）；兼容边界见 `docs/VALIDATION.md:36-43` | 代码精确定义 |
 | zpcore | `client/agent/main.go:1`「zpcore —— ZeroProxy 路由器本地控制面」；`:17-19` 明确不做的事 | 代码精确定义 |
+| zpcore 制品分发链 | `client/agent/dist/`（六架构 .gz + SHA256SUMS，**有意入库**：install/upgrade 整仓 tarball 依赖）→ 面板 `agent_file()`（`router_client.py:2380`）→ `/c/agent/bin/<arch>`（`routes/clients.py:854`，可选件 404 回退固件界面）→ 路由器 `install_zpcore()`（`router-install.sh:2780`）。入库集合防增长钉：`test_dist_tracked_set_is_pinned`（test_runtime_scripts.py）。出 git 迁移方案待拍板（Wave B2 执行记录第 1 项） | 代码精确定义 |
 | LuCI | 业界术语（OpenWrt Web 框架），仓库内无定义；使用处 `main.go:7`、`client/luci/cgi:214` | 业界用语 |
 | 引导令牌 bootstrap token | `config/store.py:9-12`「优先级: 环境变量 ZP_BOOTSTRAP_TOKEN > $ZP_HOME/data/bootstrap_token」；`:37-40` 初始化成功即作废防重放；校验 `routes/panel.py:38-60` | 代码精确定义 |
 | 分流模板 | `share_links.py:13`「同一 URL, `?rules=smart\|global\|direct`」；`:91` 四档 smart/precision/global/direct；优先级「设备独立模板 > 显式请求 > 面板全局模板」见 `docs/UPGRADE-2.16.0.md:8`；入口 `template_of`（`share_links.py:784`） | 代码精确定义 |

@@ -757,6 +757,49 @@ def test_agent_sha256_matches_dist_sumfile() -> Any:  # noqa: ANN401
     # 旧版本制品不能留在 dist 里 (面板按 AGENT_VERSION 挑文件)
     stale = [n for n in os.listdir(DIST) if n.endswith(".gz") and f"-{rc.AGENT_VERSION}.gz" not in n]  # noqa: PTH208
     assert not stale, f"dist 里还有旧版本制品: {stale}"  # noqa: S101
+    # 清单条目集合必须恰好是这六档 —— 防「多登记一档」(mips64/mips64le 在 ARCHES 里
+    # 但不随常规构建发布, 见 build-agent.sh 的 COMMON 与 ALL)。
+    expected_sums = {f"zpcore-{a}-{rc.AGENT_VERSION}.gz" for a in _SHIPPED_ARCHES}
+    assert set(entries) == expected_sums, (  # noqa: S101
+        f"SHA256SUMS 条目集合漂移: 实际={sorted(entries)} 期望={sorted(expected_sums)} —— "
+        "真要发布更多架构, 请同步更新 _SHIPPED_ARCHES 与 build-agent.sh 的 COMMON"
+    )
+
+
+#: build-agent.sh 常规构建 (COMMON) 发布的六档。mips64/mips64le 只有 `all` 模式才构建,
+#: 历史上 14 个版本全部只发这六档 —— 入库集合按它钉住 (Wave B2 第 1 项防增长)。
+_SHIPPED_ARCHES = ("amd64", "arm64", "armv6", "armv7", "mips", "mipsle")
+
+
+def test_dist_tracked_set_is_pinned() -> None:
+    """防增长: dist/ 的**入库文件集合**必须恰好是六架构制品 + SHA256SUMS。."""
+    # 根因 (Wave B2 第 1 项): .git 已 325MB, 几乎全部来自 client/agent/dist/ —— 14 个
+    # agent 版本各 6 份 .gz, 旧版本永不删除, 每版再净增约 18MB。制品出 git 的迁移方案
+    # 待拍板 (tarball 链会断, 见 outputs/ZeroProxy-WaveB2 执行记录), 拍板前这条测试钉住
+    # 「入库集合」: `git add -A` 带进第 7/8 档 (all 模式)、第二个版本或临时产物都会红。
+    # 工作区侧的「旧版本不留存」由 test_agent_sha256_matches_dist_sumfile 把守, 两者
+    # 合起来 = 工作区与 git 两个维度都不许悄悄长。
+    dist_rel = os.path.join("backend", "zeroproxy", "client", "agent", "dist")  # noqa: PTH118
+    try:
+        res = subprocess.run(  # noqa: S603
+            ["git", "ls-files", "--", dist_rel], cwd=ROOT, capture_output=True, text=True,  # noqa: S607
+            timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pytest.skip("git 不可用")
+    if res.returncode != 0 or not os.path.exists(os.path.join(ROOT, ".git")):  # noqa: PTH110, PTH118
+        pytest.skip("不是 git checkout (tarball 运行时没有索引可查)")
+    # 比对**去前缀后的相对路径**而不是 basename: 子目录里的同名副本 (如
+    # dist/backup/zpcore-amd64-….gz) 也要被钉出来。
+    tracked = {os.path.relpath(p, dist_rel) for p in res.stdout.splitlines() if p.strip()}
+    from zeroproxy import router_client as rc  # noqa: PLC0415
+
+    expected = {"SHA256SUMS"} | {f"zpcore-{a}-{rc.AGENT_VERSION}.gz" for a in _SHIPPED_ARCHES}
+    assert tracked == expected, (  # noqa: S101
+        f"dist 入库集合漂移 (当前 AGENT_VERSION={rc.AGENT_VERSION}, 每版 +18MB 的来源): "
+        f"多出={sorted(tracked - expected)} 缺少={sorted(expected - tracked)} —— "
+        "重跑 scripts/build-agent.sh 并把新的 dist/ 集合 git add 进来"
+    )
 
 
 def test_install_script_sha256_header_matches_rendered_script() -> Any:  # noqa: ANN401

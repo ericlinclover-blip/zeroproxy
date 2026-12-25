@@ -149,6 +149,9 @@ if [ "$FAILED" = "1" ]; then
     exit 1
 fi
 echo "完成。记得把 $DIST 一起提交 (含 .gz 与 SHA256SUMS), 面板才发得出去。"
+echo "体积提示: 六份 .gz 约 18MB/版, 是 .git 增长的主要来源 (14 个版本已积累 ~316MB)。"
+echo "入库集合钉在 test_dist_tracked_set_is_pinned —— 多带一档 (all 模式) 或带第二个版本会红。"
+echo "制品出 git 的迁移方案 (Release 资产 + 面板按需下载) 待拍板, 见 Wave B2 执行记录。"
 echo "只需要部分架构的话: 删掉对应的 zpcore-<架构>-<版本>.gz, 然后刷新摘要清单 ——"
 echo "  (cd $DIST && shasum -a 256 zpcore-*.gz > SHA256SUMS)"
 echo "装了被删掉那一档的路由器会自动退回原来的界面路径 (装机不会失败)。"
