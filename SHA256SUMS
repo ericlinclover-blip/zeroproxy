@@ -8,7 +8,7 @@ cccbd1f66004172f8ef7fb147bf4a5958519cda58769b605b943303c7ad12b10  backend/static
 ccf65988fc7c0b733e18da82138378e57e0c4f8bad94cafb93a9ee0bd340886f  backend/static/app/lib/format.js
 4331f4b437bfabf6558d3b83fc41ef3e9dd0f4c7c6187a7faf16b27a6724f1e9  backend/static/app/lib/freshness.js
 dcc22474f5cb39b168617c9e56c4ef70e2ed9f6de2aceda3440ecc4ade4a3409  backend/static/app/lib/glass.js
-4c0cd00f0bbb6abda0932bab7e8b15f5189f9940060da6f90a53d8bdede15c15  backend/static/app/lib/i18n-dict.js
+4f442801826975f927f79a00f4f21cb652c4e9d2b2cb2ebbfbfc2099d98b7d36  backend/static/app/lib/i18n-dict.js
 69a66b7de1cbc26209a58ebd66228c8fc18e5da9637f1a0ba34fb1a5119e8122  backend/static/app/lib/i18n.js
 20e443b4ff3dd464df7d1f3cc5e9cc10b0d443b9c1b6ae5808c13c2bebc55a9b  backend/static/app/lib/jobs.js
 a85ccf0ade4cd990f658f900bd95a320edb9c88d857dbfb66dbc5ff4c531922c  backend/static/app/lib/raf.js
