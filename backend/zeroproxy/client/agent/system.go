@@ -105,7 +105,8 @@ func isLANIP(ip string) bool {
 // 与安装脚本的 datapath_live / agent.sh 的 actual_covered 是同一条判据, 三处必须一致,
 // 否则面板、路由界面、CLI 会各说各话。
 // initd 是内核的 init 脚本路径; **性能模式那一个**按同样的约定取 (zeroproxy → zeroproxy-perf),
-// 于是 dae 的"在不在"有一条不依赖 /proc 的退路 (macOS 上没有 /proc, 而真机上 procd 才是权威)。
+// 它是 dae "在不在"在**进程判据不可用**的机器上的最后退路 (macOS 没有 /proc、精简固件没有
+// pgrep) —— 进程判据可用时不劳它 (见 daeRunning)。
 // dir 是运行目录 —— dae 的命令行判据要按它拼路径: 真机上 dae 在 <dir>/perf/ 而 initd 在
 // /etc/init.d/, 从 initd 推不出来。
 func liveMode(initd, dir string) (mode string, covered string) {
@@ -132,12 +133,19 @@ func liveMode(initd, dir string) (mode string, covered string) {
 //  1. 有 pidof → 先用它 (busybox 上就有; 路由器上 fork 一次不贵, 而它最直接)。打不中**不判死**:
 //     脚本形态的 dae (演练替身、个别固件的启动脚本) comm 是 sh, pidof 永远打不中, 必须继续
 //     往下按命令行找 —— 旧写法"有 pidof → 只认它"就是在这个形态上与 shell 侧分叉的根源;
-//  2. 有 /proc (Linux) → 先翻 comm (真机 ELF 形态, 快路不起进程), 再扫 cmdline (pgrep -f 的
-//     等价物)。模式按运行目录拼 (<dir>/perf/dae run): 真机上 dae 在 /etc/zeroproxy/perf/ 而
-//     initd 在 /etc/init.d/, 从 initd 推不出来;
-//  3. 上面全部落空 (含没有 pidof 也没有 /proc 的机器, macOS 这类) → 问性能模式自己的服务
-//     (真机上 procd 才是权威)。服务也说不在, 才是真不在 —— 旧写法在 comm 落空时直接
-//     return false, 这条退路永远轮不到。
+//  2. 进程判据可用 (有 pgrep 命令 —— 与 shell 的 `command -v pgrep` 同一个门槛) → 直接扫
+//     /proc: 先翻 comm (真机 ELF 形态, 快路不起进程), 再扫 cmdline (pgrep -f 的等价物;
+//     模式按运行目录拼 <dir>/perf/dae run —— 真机上 dae 在 /etc/zeroproxy/perf/ 而 initd
+//     在 /etc/init.d/, 从 initd 推不出来)。**这一级说了算**: 命中 → 在, 落空 → 不在,
+//     不回落服务 —— 进程判据能用时只认它。真机 8.84 的教训: 固件上的 `init running`
+//     不可靠、可以永远为真, dae 明明死了却回落去问它, 看门狗早已退回标准模式而面板
+//     还在报"性能模式在跑";
+//  3. 进程判据不可用 (没有 pgrep, 或有 pgrep 而 /proc 扫不了 —— macOS 这类没有 /proc
+//     的机器、精简到没有 pgrep 的固件) → 问性能模式自己的服务。服务也说不在, 才是真不在。
+//
+// 第二级的门槛取"pgrep 在不在"而不是"/proc 在不在", 是刻意的: 没有 pgrep 的精简固件上
+// shell 回落服务, Go 也回落 —— Go 扫 /proc 本可以给得更准, 但两边说法不一致时面板与
+// 看门狗就各说各话; 这一家子的事, "三处同一个答案"优先于"一处更准"。
 func daeRunning(initd, dir string) bool {
 	if path, err := exec.LookPath("pidof"); err == nil {
 		if _, good := run(probeTimeout, path, "dae"); good {
@@ -145,11 +153,12 @@ func daeRunning(initd, dir string) bool {
 		}
 		// pidof 打不中不判死: 往下走命令行扫描 (脚本形态的 dae comm 不是 dae)。
 	}
-	if entries, err := os.ReadDir("/proc"); err == nil {
-		if daeProcRunning("/proc", entries, dir) {
-			return true
+	if _, err := exec.LookPath("pgrep"); err == nil {
+		// 进程判据可用: /proc 扫描说了算 (shell 的"pgrep 在 → 全由 pgrep 裁决"的 Go 等价物)。
+		if entries, err := os.ReadDir("/proc"); err == nil {
+			return daeProcRunning("/proc", entries, dir)
 		}
-		// 进程扫描落空也不判死: 回落服务 (与 shell 侧一致 —— 进程判据只是更快的路)。
+		// 有 pgrep 而 /proc 扫不了 (罕见组合): 落到服务兜底。
 	}
 	return ok(probeTimeout, initd+"-perf", "running")
 }
