@@ -137,7 +137,9 @@ def _wireguard_once() -> None:
                 wireguard.reap_expired(fresh)
             config.audit(fresh, "wireguard_expire",
                          ("自动停用到期客户端 · " if ok else "到期客户端停用失败，将重试 · ")  # noqa: RUF001
-                         + detail[:160], actor="scheduler")
+                         + detail[:160], actor="scheduler",
+                         detail_code="wireguard_expire_ok" if ok else "wireguard_expire_failed",
+                         detail_params={"detail": detail[:160]})
             config.save_state(fresh)
 
 

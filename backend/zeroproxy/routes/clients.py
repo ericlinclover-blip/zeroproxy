@@ -175,7 +175,8 @@ def device_pair(payload: DevicePairIn, request: Request) -> Any:  # noqa: ANN401
         entry = devices.create_pair_code(state, payload.label)
         base = share_links.panel_base_url(request, state)
         mac = _mac_connect_bundle(state, base, entry["code"], int(entry["expires_at"]))
-        config.audit(state, "device_pair", f"配对码 {entry['code'][:8]}… (30 分钟内有效)")
+        config.audit(state, "device_pair", f"配对码 {entry['code'][:8]}… (30 分钟内有效)",
+                     detail_code="device_pair", detail_params={"code": entry["code"][:8]})
         save_state(state)
         return {
             "code": entry["code"],
@@ -601,7 +602,8 @@ def device_core_prepare(arch: str, request: Request) -> Any:  # noqa: ANN401
         before = router_client.core_state(arch)["state"]
         st = router_client.ensure_core_async(arch)
         if before != "downloading" and st.get("state") == "downloading":
-            config.audit(state, "client_core", f"开始缓存内核 {arch}")
+            config.audit(state, "client_core", f"开始缓存内核 {arch}",
+                         detail_code="client_core_download", detail_params={"arch": arch})
         save_state(state)
         return {"core": st, "cores": router_client.core_states()}
 
@@ -624,6 +626,8 @@ def device_proxy(device_id: str, payload: DeviceProxyIn, request: Request) -> An
         device["desired"] = bool(payload.on)
         config.audit(
             state, "device_toggle", f"{device['name']} → {'开启' if payload.on else '关闭'}",
+            detail_code="device_toggle_on" if payload.on else "device_toggle_off",
+            detail_params={"name": device["name"]},
         )
         save_state(state)
         return {"device": devices.device_view(device)}
@@ -673,7 +677,8 @@ def device_enable_credentials(device_id: str, request: Request) -> Any:  # noqa:
         if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") == device_credentials.revision(state):
             return _dashboard_body(state, request)
         device_credentials.enable(device)
-        config.audit(state, "device_credentials", f"{device_id}: 启用独立数据面凭据", actor=_client_ip(request))
+        config.audit(state, "device_credentials", f"{device_id}: 启用独立数据面凭据", actor=_client_ip(request),
+                     detail_code="device_credentials_enable", detail_params={"id": device_id})
         return _landing_body(state, request)
 
 @router.delete("/api/devices/{device_id}")
@@ -1427,6 +1432,8 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
                 "device_toggle",
                 f"{device['name']} → {'开启' if payload.set_desired else '关闭'} (设备端操作)",
                 actor="device",
+                detail_code="device_toggle_on_device" if payload.set_desired else "device_toggle_off_device",
+                detail_params={"name": device["name"]},
             )
             changed = True
         info: dict = {

@@ -21,7 +21,22 @@ function auditWhen(ts) {
   return fmtTime(ts).slice(0, 10);
 }
 
-const auditClock = (ts) => new Date(ts * 1000).toLocaleTimeString("zh-CN", { hour12: false });
+const auditClock = (ts) => new Date(ts * 1000).toLocaleTimeString(currentLang() === "en" ? "en-US" : "zh-CN", { hour12: false });
+
+/**
+ * 结构化详情的渲染: 新条目带 detail_code, 按当前语言用 DETAIL_TEMPLATES 出文案,
+ * {param} 占位用 detail_params 原样替换; 历史条目没有 code, 回退 detail 原文
+ * (观察器仍会按 DICT/PATTERNS 翻译其中被覆盖的部分)。
+ */
+function auditDetail(e) {
+  const tpl = e.detail_code ? DETAIL_TEMPLATES[e.detail_code] : null;
+  if (!tpl) return e.detail || "";
+  let s = currentLang() === "en" ? (tpl.en || tpl.zh) : tpl.zh;
+  for (const [k, v] of Object.entries(e.detail_params || {})) {
+    s = s.split(`{${k}}`).join(String(v));
+  }
+  return s;
+}
 
 function auditDay(ts) {
   const d = new Date(ts * 1000), now = new Date();
@@ -39,12 +54,13 @@ function auditRow(e) {
   const who = e.actor
     ? `<span class="who" title="来源: ${escAttr(e.actor)}">${esc(e.actor)}</span>`
     : '<span class="who">—</span>';
+  const detail = auditDetail(e);
   const tip = escAttr(`${fmtTime(e.ts)} · ${auditWhen(e.ts)} · ${e.ok ? "成功" : "失败"}`);
   return `<div class="audit-row${e.ok ? "" : " bad"}">
     <span class="dot ${e.ok ? "running" : "failed"}" title="${e.ok ? "成功" : "失败"}"></span>
     <span class="t" title="${tip}">${esc(auditClock(e.ts))}</span>
     <span class="what"><b>${esc(e.label)}</b>${risk}${times}<span class="code">${esc(e.action)}</span></span>
-    <span class="detail" title="${escAttr(e.detail)}">${esc(e.detail) || "—"}</span>
+    <span class="detail" title="${escAttr(detail)}">${esc(detail) || "—"}</span>
     ${who}
   </div>`;
 }
@@ -103,6 +119,9 @@ function bindAudit() {
   const q = $("#audit-q");
   if (!q) return;
   bindAudit.done = true;
+  // 结构化详情按当前语言渲染; 切换语言后要按 auditSt 重画 —— 观察器只改写
+  // CJK 文本节点, 渲染出来的英文模板不会被它翻译, 切回中文时也不会自己变回去。
+  onLangChange(() => renderAuditView());
   let timer = null;
   q.addEventListener("input", () => {
     clearTimeout(timer);
@@ -210,5 +229,6 @@ export function renderAudit(entries, facets, stats, more) {
 import { $, esc, escAttr, toast } from "../lib/dom.js";
 import { openConfirm } from "../lib/dialog.js";
 import { fmtTime } from "../lib/format.js";
-import { currentLang } from "../lib/i18n.js";
+import { currentLang, onLangChange } from "../lib/i18n.js";
+import { DETAIL_TEMPLATES } from "../lib/i18n-dict.js";
 import { api } from "../lib/api.js";

@@ -385,7 +385,8 @@ def restart_services(  # noqa: C901, PLR0912, PLR0915
     if blocked:
         rows = ", ".join(f"{e['label']} ({e['host']}:{e['port']})" for e in blocked)
         quic_note = f"⚠ 旧配对码缺少证书指纹，已跳过该链路的 QUIC 客户端，请重新配对: {rows}"  # noqa: RUF001
-        config.audit(state, "chain_quic_pin_blocked", quic_note, actor="system")
+        config.audit(state, "chain_quic_pin_blocked", quic_note, actor="system",
+                     detail_code="chain_quic_pin_blocked", detail_params={"rows": rows})
     else:
         try:
             quic_ok, quic_note = chain_quic.sync(state)

@@ -130,4 +130,5 @@ def confirm(state: dict, identity: str, now: float | None = None) -> None:
         msg = "待确认配置发生变化，不能确认旧版本"  # noqa: RUF001
         raise ValueError(msg)
     pending.update(state="confirmed", before={}, error="")
-    config.audit(state, "network_confirm", f"{identity}: 已保留临时配置")
+    config.audit(state, "network_confirm", f"{identity}: 已保留临时配置",
+                 detail_code="network_confirm", detail_params={"identity": identity})

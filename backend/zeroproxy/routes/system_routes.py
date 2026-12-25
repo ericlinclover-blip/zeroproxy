@@ -305,7 +305,8 @@ def update_account(payload: AccountIn, request: Request) -> Any:  # noqa: ANN401
             return _err("未登录", 401)
         admin = state["admin"]
         if not crypto.verify_password(payload.current_password, admin["password_hash"]):
-            config.audit(state, "account_update_failed", "当前密码不正确", actor=_client_ip(request))
+            config.audit(state, "account_update_failed", "当前密码不正确", actor=_client_ip(request),
+                         detail_code="account_wrong_password")
             save_state(state)
             return _err("当前密码不正确", 401)
 

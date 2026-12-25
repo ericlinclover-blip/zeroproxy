@@ -119,12 +119,33 @@ def _archive_audit(entries: list[dict]) -> None:
     except (OSError, TypeError, ValueError):
         pass
 
-def audit(state: dict, action: str, detail: str = "", actor: str = "") -> None:
-    """追加一条审计记录 (仅改内存态, 由调用方决定何时 save_state)。."""
+def audit(  # noqa: PLR0913
+    state: dict,
+    action: str,
+    detail: str = "",
+    actor: str = "",
+    *,
+    detail_code: str = "",
+    detail_params: dict | None = None,
+) -> None:
+    """追加一条审计记录 (仅改内存态, 由调用方决定何时 save_state)。.
+
+    `detail_code` / `detail_params` 是结构化详情: 前端按当前语言用模板渲染
+    (i18n-dict.js 的 DETAIL_TEMPLATES), `detail` 退为中文回退与搜索素材。
+    只在 detail_code 非空时写入这两个字段 —— 历史记录没有它们, 视图层按
+    缺失处理 (回退 detail 原文)。
+    .
+    """
     entries = state.setdefault("audit", [])
     now = int(time.time())
     detail = detail[:200]
     actor = actor[:64]
+    code = detail_code[:48]
+    params = (
+        {str(k): str(v)[:120] for k, v in detail_params.items()}
+        if code and detail_params
+        else {}
+    )
 
     last = entries[-1] if entries else None
     if (
@@ -132,6 +153,8 @@ def audit(state: dict, action: str, detail: str = "", actor: str = "") -> None:
         and last.get("action") == action
         and last.get("detail") == detail
         and last.get("actor") == actor
+        and (last.get("detail_code") or "") == code
+        and (last.get("detail_params") or {}) == params
         and now - int(last.get("ts") or 0) <= AUDIT_COALESCE_S
     ):
         # 同一件事在窗口内又发生了一次 (最典型的是被扫登录失败): 只加计数, 不再
@@ -143,16 +166,18 @@ def audit(state: dict, action: str, detail: str = "", actor: str = "") -> None:
     # 只在真正追加时推进 id —— 被合并掉的那次不占号, 面板上的 id 才是连续的
     seq = int(state.get("audit_seq") or 0) + 1
     state["audit_seq"] = seq
-    entries.append(
-        {
-            "id": seq,
-            "ts": now,
-            "action": action[:48],
-            "detail": detail,
-            "actor": actor,
-            "count": 1,
-        },
-    )
+    entry: dict = {
+        "id": seq,
+        "ts": now,
+        "action": action[:48],
+        "detail": detail,
+        "actor": actor,
+        "count": 1,
+    }
+    if code:
+        entry["detail_code"] = code
+        entry["detail_params"] = params
+    entries.append(entry)
     overflow = len(entries) - AUDIT_MAX
     if overflow > 0:
         state["audit_dropped"] = int(state.get("audit_dropped") or 0) + overflow
@@ -160,10 +185,15 @@ def audit(state: dict, action: str, detail: str = "", actor: str = "") -> None:
         del entries[:overflow]
 
 def audit_view(entry: dict) -> dict:
-    """把一条原始记录补成面板要的形态 (中文名 / 分类 / 成功与否 / 是否敏感)。."""
+    """把一条原始记录补成面板要的形态 (中文名 / 分类 / 成功与否 / 是否敏感)。.
+
+    结构化详情 (detail_code / detail_params) 仅在存在时透传: 历史记录没有
+    这两个字段, 前端按缺失回退 detail 原文。
+    .
+    """
     action = str(entry.get("action") or "")
     label, category = AUDIT_ACTIONS.get(action, (action or "未知操作", "other"))
-    return {
+    view = {
         "id": int(entry.get("id") or 0),
         "ts": int(entry.get("ts") or 0),
         "action": action,
@@ -175,6 +205,16 @@ def audit_view(entry: dict) -> dict:
         "ok": not (action.endswith("_failed") or action in AUDIT_FAILING),
         "risk": action in AUDIT_RISK,
     }
+    code = str(entry.get("detail_code") or "")
+    if code:
+        view["detail_code"] = code
+        raw_params = entry.get("detail_params")
+        view["detail_params"] = (
+            {str(k): str(v) for k, v in raw_params.items()}
+            if isinstance(raw_params, dict)
+            else {}
+        )
+    return view
 
 def audit_query(  # noqa: PLR0913
     state: dict,
@@ -211,12 +251,16 @@ def audit_query(  # noqa: PLR0913
         rows = [v for v in rows if not v["ok"]]
     if q:
         needle = q.lower()
-        rows = [
-            v
-            for v in rows
-            if needle
-            in f"{v['action']} {v['label']} {v['detail']} {v['actor']} {v['category']}".lower()
-        ]
+
+        def _haystack(v: dict) -> str:
+            parts = [v["action"], v["label"], v["detail"], v["actor"], v["category"]]
+            # 结构化条目可能 detail 为空 —— code 与参数值也要可被搜到
+            if v.get("detail_code"):
+                parts.append(v["detail_code"])
+                parts.extend(str(x) for x in (v.get("detail_params") or {}).values())
+            return " ".join(parts).lower()
+
+        rows = [v for v in rows if needle in _haystack(v)]
     if before:
         rows = [v for v in rows if v["id"] < int(before)]
 

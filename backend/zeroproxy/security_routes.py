@@ -153,7 +153,8 @@ def totp_setup(payload: PasswordOnlyIn, request: Request) -> Any:  # noqa: ANN40
         if not crypto.verify_password(payload.current_password, state["admin"]["password_hash"]):
             return r._err("当前密码不正确", 403)  # noqa: SLF001
         bundle = totp.start_setup(state)
-        config.audit(state, "totp_setup", "生成两步验证绑定二维码", actor=r._client_ip(request))  # noqa: SLF001
+        config.audit(state, "totp_setup", "生成两步验证绑定二维码", actor=r._client_ip(request),  # noqa: SLF001
+                     detail_code="totp_setup")
         config.save_state(state)
     return {
         "ok": True,
@@ -184,6 +185,8 @@ def totp_enable(payload: TotpVerifyIn, request: Request) -> Any:  # noqa: ANN401
             "totp_enable",
             f"已启用两步验证 (生成 {len(recovery_codes)} 组恢复码)",
             actor=r._client_ip(request),  # noqa: SLF001
+            detail_code="totp_enable",
+            detail_params={"count": len(recovery_codes)},
         )
         config.save_state(state)
         body = r._dashboard_body(state, request)  # noqa: SLF001
@@ -213,6 +216,8 @@ def totp_disable(payload: TotpVerifyIn, request: Request) -> Any:  # noqa: ANN40
             "totp_disable",
             f"已关闭两步验证 (via={method})",
             actor=r._client_ip(request),  # noqa: SLF001
+            detail_code="totp_disable",
+            detail_params={"method": method},
         )
         config.save_state(state)
         body = r._dashboard_body(state, request)  # noqa: SLF001
@@ -239,6 +244,8 @@ def totp_recovery_regenerate(payload: TotpVerifyIn, request: Request) -> Any:  #
             "totp_recovery_regen",
             f"已重新生成 {len(codes)} 组恢复码 (旧恢复码作废)",
             actor=r._client_ip(request),  # noqa: SLF001
+            detail_code="totp_recovery_regen",
+            detail_params={"count": len(codes)},
         )
         config.save_state(state)
         body = r._dashboard_body(state, request)  # noqa: SLF001
@@ -321,6 +328,8 @@ def rotate_subscription_token(payload: PasswordOnlyIn, request: Request) -> Any:
             "subscription_rotate",
             f"轮换主订阅令牌 (旧前缀 {old_prefix}… 已作废; 路由器设备凭据不受影响)",
             actor=r._client_ip(request),  # noqa: SLF001
+            detail_code="subscription_rotate",
+            detail_params={"old_prefix": old_prefix},
         )
         config.save_state(state)
         body = r._dashboard_body(state, request)  # noqa: SLF001

@@ -174,11 +174,18 @@ def setup(payload: SetupIn, request: Request) -> Any:  # noqa: ANN401, C901, D40
 
         _clean_sessions(state)
         failed_all = apply.failures(steps)
+        # 失败形态才结构化: "domain=x" 本身无中文, 成功形态保持原文即可
+        setup_kw: dict = {}
+        if failed_all:
+            setup_kw = {"detail_code": "setup_failed",
+                        "detail_params": {"domain": domain, "count": len(failed_all),
+                                          "step": failed_all[0]["name"]}}
         config.audit(
             state,
             "setup",
             f"domain={domain}" + (f" · {len(failed_all)} 步失败: {failed_all[0]['name']}" if failed_all else ""),
             actor=username,
+            **setup_kw,
         )
         state["steps"] = steps
         apply.record_runtime(state, steps)
@@ -279,12 +286,14 @@ def login(payload: LoginIn, request: Request) -> Any:  # noqa: ANN401, C901
         response = JSONResponse({"ok": True})
         _issue_session(state, request, response)
         detail = ""
+        login_kw: dict = {}
         if totp_method == "recovery":
             left = totp.public_view(state)["recovery_remaining"]
             detail = f"2fa=recovery (剩余恢复码 {left} 组)"
+            login_kw = {"detail_code": "login_2fa_recovery", "detail_params": {"left": left}}
         elif totp_method == "totp":
             detail = "2fa=totp"
-        config.audit(state, "login", detail, actor=f"{payload.username}@{ip}")
+        config.audit(state, "login", detail, actor=f"{payload.username}@{ip}", **login_kw)
         save_state(state)
     return response
 

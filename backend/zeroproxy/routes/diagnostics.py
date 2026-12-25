@@ -461,7 +461,9 @@ def reality_auto_dest(payload: RealityAutoDestIn, request: Request) -> Any:  # n
         state["reality"]["server_name"] = server_name
         state["reality"]["dest"] = dest
         save_state(state)
-        config.audit(state, "settings", f"优选伪装: {server_name} ({dest})", actor=_client_ip(request))
+        config.audit(state, "settings", f"优选伪装: {server_name} ({dest})", actor=_client_ip(request),
+                     detail_code="masking_prefer",
+                     detail_params={"server_name": server_name, "dest": dest})
 
     from .. import apply  # noqa: PLC0415, TID252
     steps = apply.reapply(state)

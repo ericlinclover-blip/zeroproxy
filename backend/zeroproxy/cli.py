@@ -207,7 +207,8 @@ def reset_totp() -> int:
         if not was_on:
             _out("  当前未开启两步验证，无需重置")  # noqa: RUF001
             return 0
-        config.audit(state, "totp_reset_cli", "终端紧急关闭两步验证", actor="terminal")
+        config.audit(state, "totp_reset_cli", "终端紧急关闭两步验证", actor="terminal",
+                     detail_code="totp_reset_cli")
         config.save_state(state)
     _out("✓ 已关闭管理员两步验证 (原密钥与恢复码已清除)")
     _out("  现在可以直接使用用户名和密码登录面板，登录后可重新绑定认证器。")  # noqa: RUF001

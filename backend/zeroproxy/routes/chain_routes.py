@@ -288,6 +288,8 @@ def chain_entry_add(payload: ChainEntryIn, request: Request) -> Any:  # noqa: AN
             f"{label} ({'内层 QUIC' if transport == 'hysteria2' else '内层 Reality'}) "
             f"→ {entry['host']}:{entry['port']}",
             actor=_client_ip(request),
+            detail_code="chain_add_quic" if transport == "hysteria2" else "chain_add_reality",
+            detail_params={"label": label, "host": entry["host"], "port": entry["port"]},
         )
 
         def after_landing() -> list[dict]:
@@ -487,7 +489,9 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
             "ms": probe.get("ms"), "tcp_ms": probe.get("tcp_ms"),
             "exit_ip": probe.get("exit_ip") or "", "detail": probe.get("detail") or "",
         }
-        config.audit(state, "chain_repair", f"更新配对参数 · {entry.get('label') or entry['host']}", actor=_client_ip(request))
+        config.audit(state, "chain_repair", f"更新配对参数 · {entry.get('label') or entry['host']}",
+                     actor=_client_ip(request), detail_code="chain_repair",
+                     detail_params={"target": entry.get("label") or entry["host"]})
         submitted = chain.probe_fingerprint(entry)
 
         def compensate(steps: list[dict], error: str) -> list[dict]:
@@ -507,7 +511,8 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
                         current[key] = copy.deepcopy(original_pair[key])
                     else:
                         current.pop(key, None)
-                config.audit(fresh, "chain_repair_failed", "配对应用失败，恢复原凭据", actor="system")  # noqa: RUF001
+                config.audit(fresh, "chain_repair_failed", "配对应用失败，恢复原凭据", actor="system",  # noqa: RUF001
+                             detail_code="chain_repair_failed")
                 save_state(fresh)
             try:
                 recovered = apply.reapply(fresh)

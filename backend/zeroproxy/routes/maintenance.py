@@ -113,6 +113,8 @@ def backup(request: Request, payload: BackupIn | None = None, encrypt: int = 0) 
             "backup",
             f"domain={state['domain']} · {'加密' if want_encrypt else '明文'}",
             actor=_client_ip(request),
+            detail_code="backup_encrypted" if want_encrypt else "backup_plain",
+            detail_params={"domain": state["domain"]},
         )
         save_state(state)
         payload_body = _backup_payload(state)

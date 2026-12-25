@@ -4681,6 +4681,58 @@ def test_audit_view_flags_risk_and_failure(home: Any) -> Any:  # noqa: ANN401, A
     assert unknown["category"] == "other" and unknown["label"] == "brand_new_thing"  # noqa: PT018, S101
 
 
+def test_audit_structured_detail_contract(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """W4 结构化详情契约: code 非空才写 detail_code/detail_params;.
+
+    历史记录没有这两个字段, 视图层按缺失回退 detail 原文 (前端再按
+    DETAIL_TEMPLATES 渲染新条目); 合并判定必须把 code+params 算进去,
+    否则「同一动作、不同结构化语义」的相邻事件会被错误吞并。
+    .
+    """
+    state = config.load_state()
+    config.audit(state, "device_toggle", "r1 → 开启", actor="1.2.3.4",
+                 detail_code="device_toggle_on", detail_params={"name": "r1"})
+    entry = state["audit"][-1]
+    assert entry["detail_code"] == "device_toggle_on"  # noqa: S101
+    assert entry["detail_params"] == {"name": "r1"}  # noqa: S101
+
+    view = config.audit_view(entry)
+    assert view["detail_code"] == "device_toggle_on"  # noqa: S101
+    assert view["detail_params"] == {"name": "r1"}  # noqa: S101
+
+    # 历史条目 (无 code): 视图不发明字段
+    legacy = config.audit_view({"id": 2, "ts": 0, "action": "login", "detail": "user=admin", "count": 1})
+    assert "detail_code" not in legacy  # noqa: S101
+    assert "detail_params" not in legacy  # noqa: S101
+
+    # 同动作同 detail 但 code 不同 → 不合并 (与最后一条比较)
+    config.audit(state, "device_toggle", "r1 → 开启", actor="1.2.3.4",
+                 detail_code="device_toggle_off", detail_params={"name": "r1"})
+    assert len(state["audit"]) == 2  # noqa: PLR2004, S101
+
+    # 同 code 同 params 且相邻 → 合并计数
+    config.audit(state, "device_toggle", "r1 → 开启", actor="1.2.3.4",
+                 detail_code="device_toggle_on", detail_params={"name": "r1"})
+    config.audit(state, "device_toggle", "r1 → 开启", actor="1.2.3.4",
+                 detail_code="device_toggle_on", detail_params={"name": "r1"})
+    assert len(state["audit"]) == 3  # noqa: PLR2004, S101
+    assert state["audit"][-1]["count"] == 2  # noqa: PLR2004, S101
+
+    # 有 code 与无 code 也不互相吞并
+    config.audit(state, "device_toggle", "r1 → 开启", actor="1.2.3.4")
+    assert len(state["audit"]) == 4  # noqa: PLR2004, S101
+
+    # detail 为空但 code 非空: q 搜索要能命中 code 与参数值
+    config.audit(state, "login", "", actor="1.2.3.4",
+                 detail_code="login_2fa_recovery", detail_params={"left": 3})
+    by_code = config.audit_query(state, q="2fa_recovery")
+    assert any(e["action"] == "login" for e in by_code["entries"])  # noqa: S101
+    by_param = config.audit_query(state, q="3")
+    assert any(e["action"] == "login" for e in by_param["entries"])  # noqa: S101
+    login_view = next(e for e in by_code["entries"] if e["action"] == "login")
+    assert login_view["detail_params"] == {"left": "3"}  # noqa: S101
+
+
 def test_audit_api_requires_auth(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
     """test_audit_api_requires_auth。."""
     client.post("/api/logout")
