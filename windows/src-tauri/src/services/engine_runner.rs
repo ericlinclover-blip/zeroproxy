@@ -61,7 +61,8 @@ impl EngineRunner {
     }
 
     pub fn set_exit_callback(&self, cb: ExitCallback) {
-        *self.exit_cb.lock().unwrap() = Some(cb);
+        // 审查 NIT: 与全文件其余锁一致 (into_inner), 回调持有者 panic 不级联。
+        *self.exit_cb.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
     }
 
     pub fn work_dir(&self) -> PathBuf {

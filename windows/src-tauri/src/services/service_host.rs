@@ -129,7 +129,7 @@ mod windows {
     use crate::services::rpc::{self, HmacSha256Alias};
     use core::ffi::c_void;
     use serde_json::{json, Value};
-    use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     // ── 常量 ────────────────────────────────────────────────────────
@@ -139,8 +139,14 @@ mod windows {
     const SERVICE_STOP: u32 = 0x0020;
     const SERVICE_STOPPED: u32 = 0x00000001;
     const SERVICE_START_PENDING: u32 = 0x00000002;
+    const SERVICE_STOP_PENDING: u32 = 0x00000003;
     const SERVICE_RUNNING: u32 = 0x00000004;
     const SERVICE_CONTROL_STOP: u32 = 0x00000001;
+    const SERVICE_CONTROL_SHUTDOWN: u32 = 0x00000004;
+    const SERVICE_CONTROL_POWEREVENT: u32 = 0x0000000E;
+    const SERVICE_ACCEPT_STOP: u32 = 0x00000001;
+    const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x00000010;
+    const SERVICE_ACCEPT_POWEREVENT: u32 = 0x00000200;
     const SERVICE_WIN32_OWN_PROCESS: u32 = 0x00000010;
     const SERVICE_AUTO_START: u32 = 0x00000002;
     const SERVICE_CONFIG_FAILURE_ACTIONS: u32 = 0x00000002;
@@ -629,16 +635,15 @@ mod windows {
             c_actions: 1,
             lpsa_actions: &action,
         };
-        // 审查 NIT-1: 失败动作 (崩溃 5s 重启) 设置失败时不再静默 —— 如实告警,
-        // 安装继续 (服务本身可用, 只缺重启策略)。
-        if unsafe {
+        // 审查 NIT-1 残留: 成功消息按失败动作设置结果措辞, 不与告警矛盾。
+        let failure_actions_ok = unsafe {
             ChangeServiceConfig2W(
                 svc,
                 SERVICE_CONFIG_FAILURE_ACTIONS,
                 &failures as *const ServiceFailureActions as *mut ServiceFailureActions,
             )
-        } == 0
-        {
+        } != 0;
+        if !failure_actions_ok {
             println!(
                 "警告: 失败自动重启动作设置失败 (err {}) —— 服务崩溃后不会自动重启。",
                 unsafe { GetLastError() }
@@ -654,7 +659,11 @@ mod windows {
         }
         unsafe { CloseHandle(svc) };
         unsafe { CloseHandle(scm) };
-        println!("ZeroProxy 常驻服务已安装并启动 (SYSTEM / 自动启动 / 失败自动重启)。");
+        if failure_actions_ok {
+            println!("ZeroProxy 常驻服务已安装并启动 (SYSTEM / 自动启动 / 失败自动重启)。");
+        } else {
+            println!("ZeroProxy 常驻服务已安装并启动 (SYSTEM / 自动启动; 失败自动重启未设置, 见上方警告)。");
+        }
         Ok(())
     }
 
@@ -775,6 +784,10 @@ mod windows {
     static STATUS_HANDLE: AtomicIsize = AtomicIsize::new(0);
     static STOP_EVENT: AtomicIsize = AtomicIsize::new(0);
     static CONN_SEQ: AtomicU64 = AtomicU64::new(0);
+    /// 停止请求标志 —— CreateEventW 失败时的兜底 (service_entry 轮询它)。
+    static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
+    /// CreateNamedPipeW 连续失败计数 (节流日志用)。
+    static PIPE_FAIL_SEQ: AtomicU64 = AtomicU64::new(0);
 
     fn report_status(state: u32, check_point: u32, wait_hint_ms: u32) {
         let h = STATUS_HANDLE.load(Ordering::SeqCst);
@@ -784,7 +797,7 @@ mod windows {
         let status = ServiceStatus {
             dw_service_type: SERVICE_WIN32_OWN_PROCESS,
             dw_current_state: state,
-            dw_controls_accepted: SERVICE_CONTROL_STOP,
+            dw_controls_accepted: SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT,
             dw_win32_exit_code: 0,
             dw_service_specific_exit_code: 0,
             dw_check_point: check_point,
@@ -799,9 +812,17 @@ mod windows {
         _event_data: *mut c_void,
         _context: *mut c_void,
     ) -> u32 {
-        if control == SERVICE_CONTROL_STOP {
+        // 审查 OBS-1: SHUTDOWN/POWER 与 STOP 同路径处理 —— 系统关机/休眠时
+        // 引擎优雅停止 (而非随进程被硬终结)。审查建议: 先报 STOP_PENDING
+        // (SCM 契约), 再唤醒主线程做清理; 事件句柄无效时置标志供轮询兜底。
+        if control == SERVICE_CONTROL_STOP
+            || control == SERVICE_CONTROL_SHUTDOWN
+            || control == SERVICE_CONTROL_POWEREVENT
+        {
+            STOP_REQUESTED.store(true, Ordering::SeqCst);
+            report_status(SERVICE_STOP_PENDING, 0, 5_000);
             let ev = STOP_EVENT.load(Ordering::SeqCst);
-            if ev != 0 {
+            if ev != 0 && ev != INVALID_HANDLE {
                 SetEvent(ev);
             }
         }
@@ -834,7 +855,12 @@ mod windows {
 
     unsafe extern "system" fn service_entry(_argc: u32, _argv: *mut *mut u16) {
         let stop_name = wide("Global\\ZeroProxyServiceStop");
-        let stop_event = CreateEventW(core::ptr::null(), 1 /* manual reset */, 0, stop_name.as_ptr());
+        let stop_event = unsafe { CreateEventW(core::ptr::null(), 1 /* manual reset */, 0, stop_name.as_ptr()) };
+        // 审查 NIT: 事件创建失败时不能静默 —— STOP 会全被吞且等待立即返回。
+        // 兜底: ctrl_handler 置 STOP_REQUESTED, 下方轮询。
+        if stop_event == 0 || stop_event == INVALID_HANDLE {
+            log::error!("CreateEventW 失败 (err {}) —— 停止信号退化为轮询", unsafe { GetLastError() });
+        }
         STOP_EVENT.store(stop_event, Ordering::SeqCst);
 
         let name_w = wide(SERVICE_NAME);
@@ -889,8 +915,18 @@ mod windows {
 
         report_status(SERVICE_RUNNING, 0, 0);
 
-        // 等 SCM 停止信号
-        unsafe { WaitForSingleObject(stop_event, u32::MAX) };
+        // 等 SCM 停止信号 (事件句柄无效时轮询停止请求标志兜底)
+        if stop_event != 0 && stop_event != INVALID_HANDLE {
+            let w = unsafe { WaitForSingleObject(stop_event, u32::MAX) };
+            // WAIT_OBJECT_0=0 正常; WAIT_FAILED 亦继续清理 (退出路径不依赖它)
+            if w != 0 {
+                log::warn!("WaitForSingleObject 返回 {w} —— 继续清理退出");
+            }
+        } else {
+            while !STOP_REQUESTED.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
 
         // 清理: 停内核 (尽力而为)
         runner.stop();
@@ -904,7 +940,7 @@ mod windows {
         machine_guid: String,
         runner: Arc<EngineRunner>,
         /// Arc 化: CLIENTS 注册表与 ServiceState 共享同一客户端表。
-        clients: Arc<Mutex<Vec<ClientSlot>>>,
+        clients: Arc<Mutex<Vec<Arc<ClientSlot>>>>,
         /// 当前引擎会话 id (start_engine 写入) —— engine_exited 事件携带,
         /// 客户端据此过滤「上一会话的退出事件」(服务跨客户端重启存活, 世代号不通用)。
         session: Mutex<Option<String>>,
@@ -914,11 +950,15 @@ mod windows {
         conn_id: u64,
         handle: isize,
         write_lock: Arc<Mutex<()>>,
+        /// 审查 MIN-6: 写失败/客户端断开时置位。广播路径只标记不关句柄 ——
+        /// 关闭的唯一所有者是 client_thread 清理路径, 杜绝「句柄值被新
+        /// CreateNamedPipeW 复用后误关新对象」的双关闭竞态。
+        dead: AtomicBool,
     }
 
-    static CLIENTS: Mutex<Option<Arc<Mutex<Vec<ClientSlot>>>>> = Mutex::new(None);
+    static CLIENTS: Mutex<Option<Arc<Mutex<Vec<Arc<ClientSlot>>>>>> = Mutex::new(None);
 
-    fn register_clients_registry(clients: Arc<Mutex<Vec<ClientSlot>>>) {
+    fn register_clients_registry(clients: Arc<Mutex<Vec<Arc<ClientSlot>>>>) {
         *CLIENTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(clients);
     }
 
@@ -926,30 +966,39 @@ mod windows {
         let Some(clients) = CLIENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(Arc::clone) else {
             return;
         };
-        let mut dead: Vec<usize> = Vec::new();
-        {
-            let mut guard = clients.lock().unwrap_or_else(|e| e.into_inner());
-            for (idx, slot) in guard.iter().enumerate() {
-                let _write = slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-                let mut written = 0u32;
-                let ok = unsafe {
-                    WriteFile(
-                        slot.handle,
-                        frame.as_ptr(),
-                        frame.len() as u32,
-                        &mut written,
-                        core::ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || written as usize != frame.len() {
-                    dead.push(idx);
-                }
+        // 审查 MIN-5: 锁内只 snapshot (clone Arc), WriteFile 在锁外 ——
+        // 否则一个冻结客户端填满 256KB 管道缓冲后, 广播线程持着 clients.lock
+        // 阻塞在 WriteFile, 所有 dispatch 应答写 (也要 clients.lock 找槽) 全卡死,
+        // 整个 RPC 服务被一个坏客户端拖冻。
+        let snapshot: Vec<Arc<ClientSlot>> = {
+            let guard = clients.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .filter(|s| !s.dead.load(Ordering::SeqCst))
+                .map(Arc::clone)
+                .collect()
+        };
+        for slot in snapshot {
+            // 快照后槽可能已被 client_thread 清理 (dead 置位) —— 写前再确认一次。
+            if slot.dead.load(Ordering::SeqCst) {
+                continue;
             }
-            dead.sort_unstable();
-            for idx in dead.iter().rev() {
-                let slot = guard.remove(*idx);
-                unsafe { DisconnectNamedPipe(slot.handle) };
-                unsafe { CloseHandle(slot.handle) };
+            let _write = slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut written = 0u32;
+            let ok = unsafe {
+                WriteFile(
+                    slot.handle,
+                    frame.as_ptr(),
+                    frame.len() as u32,
+                    &mut written,
+                    core::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || written as usize != frame.len() {
+                // 审查 MIN-6: 只标记死, 不关句柄 (关闭归 client_thread)。
+                if !slot.dead.swap(true, Ordering::SeqCst) {
+                    log::warn!("conn#{} 管道写失败 —— 标记 dead, 待 client_thread 清理", slot.conn_id);
+                }
             }
         }
     }
@@ -992,7 +1041,15 @@ mod windows {
                 )
             };
             if pipe == INVALID_HANDLE || pipe == 0 {
-                // INVALID_HANDLE_VALUE == -1; 0 理论上不出现, 防御
+                // INVALID_HANDLE_VALUE == -1; 0 理论上不出现, 防御。
+                // 审查 NIT: 失败不再静默自旋 —— 节流日志 (每 10 次 ≈ 5s 一条)。
+                let n = PIPE_FAIL_SEQ.fetch_add(1, Ordering::SeqCst);
+                if n % 10 == 0 {
+                    log::warn!(
+                        "CreateNamedPipeW 失败 (err {}) —— 500ms 后重试",
+                        unsafe { GetLastError() }
+                    );
+                }
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 continue;
             }
@@ -1027,7 +1084,8 @@ mod windows {
                     None
                 } else {
                     let sid = token_user_sid_string(token);
-                    LocalFree(token as *mut c_void);
+                    // 审查 NIT-3 残留: 线程令牌句柄同样用 CloseHandle
+                    CloseHandle(token);
                     RevertToSelf();
                     sid
                 }
@@ -1040,12 +1098,17 @@ mod windows {
         };
         let token = rpc::derive_token(&state.machine_guid, &sid);
 
-        let slot = ClientSlot {
+        let my_slot = Arc::new(ClientSlot {
             conn_id,
             handle: pipe,
             write_lock: Arc::new(Mutex::new(())),
-        };
-        state.clients.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+            dead: AtomicBool::new(false),
+        });
+        state
+            .clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Arc::clone(&my_slot));
 
         let mut reader = rpc::FrameReader::new();
         let mut buf = vec![0u8; 65536];
@@ -1062,30 +1125,25 @@ mod windows {
                 let resp = dispatch_frame(&state, &token, frame);
                 let Some(resp) = resp else { continue };
                 let bytes = rpc::encode_frame(&resp);
-                let write_lock = {
-                    let guard = state.clients.lock().unwrap_or_else(|e| e.into_inner());
-                    guard
-                        .iter()
-                        .find(|s| s.conn_id == conn_id)
-                        .map(|s| Arc::clone(&s.write_lock))
+                // 审查 MIN-5: 直接用本连接持有的槽 Arc, 不再查注册表
+                // (原路径查槽虽不持锁跨 WriteFile, 但少一次锁竞争更干净)。
+                let _guard = my_slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut written = 0u32;
+                unsafe {
+                    WriteFile(
+                        pipe,
+                        bytes.as_ptr(),
+                        bytes.len() as u32,
+                        &mut written,
+                        core::ptr::null_mut(),
+                    )
                 };
-                if let Some(write_lock) = write_lock {
-                    let _guard = write_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut written = 0u32;
-                    unsafe {
-                        WriteFile(
-                            pipe,
-                            bytes.as_ptr(),
-                            bytes.len() as u32,
-                            &mut written,
-                            core::ptr::null_mut(),
-                        )
-                    };
-                }
             }
         }
 
-        // 清理
+        // 清理 (审查 MIN-6: 句柄关闭的唯一所有者是本线程)。
+        // 先标记 dead 让广播停写, 再摘注册表, 最后关句柄。
+        my_slot.dead.store(true, Ordering::SeqCst);
         state
             .clients
             .lock()
