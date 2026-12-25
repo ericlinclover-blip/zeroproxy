@@ -640,7 +640,12 @@
         <input id="audit-q" type="search" placeholder="搜索动作 / 详情 / 来源" spellcheck="false" autocomplete="off">
         <label class="chk"><input type="checkbox" id="audit-failed"> 只看失败</label>
         <button class="btn ghost small" id="btn-audit-refresh">刷新</button>
-        <button class="btn ghost small danger" id="btn-audit-clear">清空记录</button>
+        <details class="danger-zone">
+          <summary>危险操作</summary>
+          <div class="dz-body">
+            <button class="btn ghost small danger" id="btn-audit-clear">清空记录</button>
+          </div>
+        </details>
       </div>
       <div class="audit-list" id="audit-list"></div>
       <div class="row mt-3">

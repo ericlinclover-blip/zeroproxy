@@ -1361,6 +1361,7 @@ async function main() {
 
     console.log("\n[3i-2] 记录管理 (清空) 与回到顶部");
     const beforeClear = await page.locator("#audit-list .audit-row").count();
+    await page.locator("#btn-audit-clear").locator("xpath=ancestor::details/summary").click();  // 危险区默认收起, 先展开
     await page.click("#btn-audit-clear");
     await page.waitForSelector("#confirm-mask:not(.hidden)");
     const clearBody = (await page.locator("#confirm-body").innerText()).replace(/\s+/g, " ");

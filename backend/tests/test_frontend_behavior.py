@@ -353,14 +353,36 @@ assert.equal(maskSubToken('vless://uuid@host:443?security=tls'), 'vless://uuid@h
 assert.equal(maskSubToken(''), '');
 assert.equal(maskSubToken('https://p.example/sub/short'), 'https://p.example/sub/•••••');
 assert.ok(!maskSubToken(`https://p.example/sub/${token}`).includes(token));
+// v5.4.5: 子路径形态泛化 —— 线上域名部署面板挂在 /panel 下, 旧正则只匹配
+// 无子路径形态, 打码因此未生效。前缀泛化 + 惰性匹配取最早 /sub/ 段。
+assert.equal(maskSubToken(`https://us.i3.pub/panel/sub/${token}`),
+  'https://us.i3.pub/panel/sub/AbCd••••••••2345');
+assert.equal(maskSubToken(`https://p.example:8899/sub/${token}`),
+  'https://p.example:8899/sub/AbCd••••••••2345');
+assert.equal(maskSubToken(`https://p.example/c/sub/${token}?format=clash`),
+  'https://p.example/c/sub/AbCd••••••••2345?format=clash');
+assert.equal(maskSubToken(`https://p.example/sub/${token}?next=https://x/sub/inner`),
+  'https://p.example/sub/AbCd••••••••2345?next=https://x/sub/inner');
+// v5.4.5 审查修复: 令牌锚定为最后一段路径。路径含多个 /sub/ 时不锚定会错打
+// 第一段 (b 被当令牌、真令牌明文漏出) —— 锚定后整体不打码, 宁可不打码不打错段。
+assert.equal(maskSubToken(`https://p.example/a/sub/b/${token}`),
+  `https://p.example/a/sub/b/${token}`);
+// /sub/sub/<token> 形态: 惰性前缀回溯后正确打码最后一段。
+assert.equal(maskSubToken(`https://p.example/sub/sub/${token}`),
+  'https://p.example/sub/sub/AbCd••••••••2345');
 """)
     result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
     assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101
-    # 2) openQr 默认打码 + 点击展开; 复制按钮仍复制完整链接 (qrState.link 不打码)。
+    # 2) openQr 默认打码 + 点击切换显示/隐藏; 复制按钮仍复制完整链接 (qrState.link 不打码)。
     assert "maskSubToken(full)" in source  # noqa: S101
     assert 'classList.toggle("masked"' in source  # noqa: S101
     assert '$("#qr-link").onclick' in source  # noqa: S101
     assert "copyText(qrState.link)" in source  # noqa: S101
+    # v5.4.5: 切换状态记在 dataset 上 (maskable 决定是否可点, revealed 记录展开态)。
+    assert "dataset.maskable" in source  # noqa: S101
+    assert "dataset.revealed" in source  # noqa: S101
+    # v5.4.5 审查修复: 令牌锚定为最后一段路径 (后面只允许查询串), 防多 /sub/ 段错打。
+    assert "([A-Za-z0-9_-]+)(\\?[^\\s]*)?$" in source  # noqa: S101
     # 3) 轮换订阅令牌: 与会话列表拉开距离 (sub-rotate-zone), 且确认弹窗不得回归掉。
     css = (Path(__file__).parents[1] / "static/app/style/components.css").read_text()
     assert ".qr-link.masked" in css  # noqa: S101
@@ -369,3 +391,63 @@ assert.ok(!maskSubToken(`https://p.example/sub/${token}`).includes(token));
     assert "sub-rotate-zone" in panel  # noqa: S101
     assert "openConfirm({" in panel  # noqa: S101
     assert "轮换主订阅令牌?" in panel  # noqa: S101
+
+
+def test_masked_link_toggles_both_ways_and_danger_zone_collapsed(tmp_path: Any) -> Any:  # noqa: ANN401
+    """v5.4.5: 打码链接点击双向切换显示/隐藏; 维护区危险区默认折叠、确认弹窗保留。."""
+    from pathlib import Path  # noqa: PLC0415
+    source = (Path(__file__).parents[1] / "static/app/lib/dialog.js").read_text()
+    # 抽 打码正则 + 切换 handler, node shim 下跑真实 handler (不复制逻辑)。
+    snippet = source[source.index("const SUB_TOKEN_RE"):source.index('$("#qr-copy")')]
+    script = tmp_path / "toggle.mjs"
+    script.write_text("""
+import assert from 'node:assert/strict';
+let qrState = { link: 'https://us.i3.pub/panel/sub/AbCdEfGhIjKlMnOpQrStUvWxYz012345' };
+const el = {
+  textContent: '', title: '', dataset: { maskable: '1', revealed: '0' },
+  classList: { contains: () => true, toggle: () => {} },
+};
+const $ = () => el;
+""" + snippet + """
+// 模拟 openQr 后的打码态 (子路径形态)
+el.textContent = maskSubToken(qrState.link);
+assert.ok(el.textContent.startsWith('https://us.i3.pub/panel/sub/AbCd'));
+assert.ok(el.textContent.includes('••••••••'));
+// 第一次点击: 展开完整链接
+$('#qr-link').onclick();
+assert.equal(el.textContent, qrState.link);
+assert.equal(el.dataset.revealed, '1');
+// 第二次点击: 收回打码 (双向切换, 不是单向展开)
+$('#qr-link').onclick();
+assert.ok(el.textContent.includes('••••••••'));
+assert.ok(!el.textContent.includes(qrState.link));
+assert.equal(el.dataset.revealed, '0');
+// 不可打码的链接 (无 /sub/<token> 形态): 点击无效果
+el.dataset.maskable = '0';
+const before = el.textContent;
+$('#qr-link').onclick();
+assert.equal(el.textContent, before);
+assert.equal(el.dataset.revealed, '0');
+console.log('toggle OK');
+""")
+    result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
+    assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101
+    assert "toggle OK" in result.stdout  # noqa: S101
+
+    # 危险区接线: 维护区四处危险按钮全部入 <details> (默认收起, 不预展开)。
+    panel = (Path(__file__).parents[1] / "static/app/views/panel.js").read_text()
+    index = (Path(__file__).parents[1] / "static/index.html").read_text()
+    css = (Path(__file__).parents[1] / "static/app/style/components.css").read_text()
+    # totp-disable / 会话踢出 / 轮换订阅 三处。
+    assert panel.count('<details class="danger-zone') == 3  # noqa: S101, PLR2004
+    assert index.count('<details class="danger-zone">') == 1  # noqa: S101
+    assert 'danger-zone" open' not in panel + index  # noqa: S101
+    assert 'sub-rotate-zone" open' not in panel  # noqa: S101
+    assert ".danger-zone > summary" in css  # noqa: S101
+    assert ".danger-zone > .dz-body" in css  # noqa: S101
+    # 确认弹窗保留: 踢出/轮换/关闭两步验证仍各走 openConfirm。
+    assert panel.count("openConfirm({") >= 3  # noqa: S101, PLR2004
+    # 新文案入词典 (title 属性与 summary 文本由运行时 i18n 翻译)。
+    dic = (Path(__file__).parents[1] / "static/app/lib/i18n-dict.js").read_text()
+    assert '"危险操作"' in dic  # noqa: S101
+    assert '"订阅链接已显示 — 点击打码"' in dic  # noqa: S101

@@ -362,7 +362,12 @@ function totpCard(d) {
       </div>
       <div class="row mt-2">
         <button type="button" class="btn ghost small" id="btn-totp-regen">重发恢复码</button>
-        <button type="button" class="btn ghost small danger" id="btn-totp-disable">关闭两步验证</button>
+        <details class="danger-zone">
+          <summary>危险操作</summary>
+          <div class="dz-body">
+            <button type="button" class="btn ghost small danger" id="btn-totp-disable">关闭两步验证</button>
+          </div>
+        </details>
       </div>`;
   }
 
@@ -495,7 +500,12 @@ function sessionsAndSubCard(d) {
           <div><b>${esc(item.ua || "浏览器会话")}</b>${item.current ? ' <span class="pill ok">本机</span>' : ""}</div>
           <div class="muted fs-xs">IP ${esc(item.ip || "unknown")} · 登录于 ${item.created ? esc(fmtTime(item.created)) : "—"} · ID ${esc(item.sid)}</div>
         </div>
-        <button type="button" class="btn ghost small danger" data-revoke-sid="${escAttr(item.sid)}" data-revoke-self="${item.current ? "1" : ""}">${item.current ? "退出本机" : "踢出"}</button>
+        <details class="danger-zone">
+          <summary>危险操作</summary>
+          <div class="dz-body">
+            <button type="button" class="btn ghost small danger" data-revoke-sid="${escAttr(item.sid)}" data-revoke-self="${item.current ? "1" : ""}">${item.current ? "退出本机" : "踢出"}</button>
+          </div>
+        </details>
       </div>`).join("")
     : `<div class="muted fs-sm">暂无可展示的活跃会话</div>`;
 
@@ -505,14 +515,19 @@ function sessionsAndSubCard(d) {
       <span class="muted fs-sm">在线会话 ${sessions.length} 个</span>
     </div>
     <div class="session-list mt-3">${rows}</div>
-    <div class="field sub-rotate-zone">
-      <label for="sub-rotate-pass">轮换主订阅地址（防订阅链接泄露）</label>
-      <div class="row">
-        <input type="password" id="sub-rotate-pass" autocomplete="current-password" placeholder="输入当前密码后轮换">
-        <button type="button" class="btn ghost small danger" id="btn-sub-rotate">轮换订阅令牌</button>
+    <details class="danger-zone sub-rotate-zone">
+      <summary>危险操作</summary>
+      <div class="dz-body">
+        <div class="field">
+          <label for="sub-rotate-pass">轮换主订阅地址（防订阅链接泄露）</label>
+          <div class="row">
+            <input type="password" id="sub-rotate-pass" autocomplete="current-password" placeholder="输入当前密码后轮换">
+            <button type="button" class="btn ghost small danger" id="btn-sub-rotate">轮换订阅令牌</button>
+          </div>
+        </div>
+        <div class="note">轮换后旧 <code>/sub/…</code> 链接立即失效，手机/电脑客户端需重新导入新订阅；已接入的路由器使用独立设备凭据，不受影响。</div>
       </div>
-    </div>
-    <div class="note">轮换后旧 <code>/sub/…</code> 链接立即失效，手机/电脑客户端需重新导入新订阅；已接入的路由器使用独立设备凭据，不受影响。</div>
+    </details>
   </div>`;
 }
 

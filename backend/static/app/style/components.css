@@ -533,6 +533,26 @@ dialog.modal-mask::backdrop { background: transparent; }
 }
 .qr-link.masked { cursor: pointer; }
 .qr-link.masked:hover { color: var(--text); }
+/* 维护区危险区: 危险按钮默认折叠, 展开才见 (防误触); 确认弹窗照旧。
+ * summary 用虚线药丸承载指针 affordance; 开合走原生 details (键盘可达)。 */
+.danger-zone { display: inline-flex; flex-direction: column; align-items: flex-start; }
+.danger-zone > summary {
+  display: inline-flex; align-items: center; gap: 0.3rem;
+  cursor: pointer; user-select: none; list-style: none;
+  padding: 0.3rem 0.7rem; border-radius: 999px;
+  font-size: var(--fs-xs); color: var(--err);
+  border: 1px dashed color-mix(in srgb, var(--err) 40%, transparent);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.danger-zone > summary::-webkit-details-marker { display: none; }
+.danger-zone > summary::after { content: "▾"; font-size: 0.55rem; }
+.danger-zone > summary:hover { background: color-mix(in srgb, var(--err) 10%, transparent); }
+.danger-zone[open] > summary { background: color-mix(in srgb, var(--err) 8%, transparent); border-color: var(--err); }
+.danger-zone > .dz-body {
+  margin-top: 0.55rem; display: flex; flex-direction: column;
+  gap: 0.55rem; align-items: stretch;
+}
+.danger-zone > .dz-body > .row { width: 100%; }
 .qr-tip { color: var(--sub); font-size: 11.5px; margin-top: 9px; }
 .owrt-steps {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
@@ -968,12 +988,19 @@ dialog.modal-mask::backdrop { background: transparent; }
   flex-wrap: wrap;
 }
 .session-meta { min-width: 0; overflow-wrap: anywhere; }
-/* 轮换订阅令牌是破坏性操作 (旧链接立即失效): 与会话列表拉开距离, 视觉上独立成区。 */
+/* 轮换订阅令牌是破坏性操作 (旧链接立即失效): 与会话列表拉开距离, 视觉上独立成区。
+ * .danger-zone 是 inline-flex (收缩到 summary 药丸宽度), 分隔线会跟着缩成一截 ——
+ * 这里覆盖回块级 flex + 全宽, 让分隔线照旧横贯整张卡片; align-items:stretch 让
+ * 展开后的输入行与说明照旧满宽 (原版 .field 是满宽块级), summary 药丸仍贴内容宽。 */
 .sub-rotate-zone {
   margin-top: 22px;
   border-top: 1px solid var(--border-soft);
   padding-top: 16px;
+  display: flex;
+  width: 100%;
+  align-items: stretch;
 }
+.sub-rotate-zone > summary { align-self: flex-start; }
 @media (max-width: 560px) {
   .totp-setup { grid-template-columns: 1fr; }
 }
