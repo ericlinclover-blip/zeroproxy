@@ -40,6 +40,9 @@ MIN_DICT_ENTRIES = 2000
 MIN_PATTERN_ENTRIES = 400
 MIN_FRAGMENT_ENTRIES = 160
 MIN_CURATED_STRINGS = 420
+MIN_DETAIL_TEMPLATES = 27
+# audit() 对 detail_code 静默截断的宽度 —— 超长键会无声退化为中文回退。
+CODE_MAX_LEN = 48
 
 # 严格口径豁免 (逐条说明): 控制字形而非可译文案。
 ALLOWLIST: dict[tuple[str, str], str] = {
@@ -539,6 +542,24 @@ def _load_dict_parts() -> tuple[
     return dct, pats, frags, compiled
 
 
+@cache
+def _load_detail_templates() -> list[tuple[str, str, str]]:
+    """解析 DETAIL_TEMPLATES 条目表: (key, zh, en)。条目一行一个; 格式变化即红。."""
+    src = (APP / "lib" / "i18n-dict.js").read_text(encoding="utf-8")
+    blob = src.split("export const DETAIL_TEMPLATES = Object.freeze({", 1)[1].split("\n});", 1)[0]
+    entry = re.compile(r'^\s{2}(\w+): \{ zh: "(.*?)", en: "(.*?)" \},?$')
+    out: list[tuple[str, str, str]] = []
+    for line in blob.splitlines():
+        if not line.strip() or line.lstrip().startswith("//"):
+            continue
+        m = entry.match(line)
+        if m is None:
+            msg = f"DETAIL_TEMPLATES 条目格式变化 (多行?): {line[:60]!r}"
+            raise ValueError(msg)
+        out.append((m.group(1), m.group(2), m.group(3)))
+    return out
+
+
 def _expand(tmpl: str, m: re.Match[str], depth: int) -> str:
     """把 PATTERNS 模板里的 $n 换成捕获组内容; 捕获组递归 lookup (MAX_DEPTH 封顶)。."""
 
@@ -754,7 +775,7 @@ def _scan_frontend() -> list[tuple[str, int, str, str | None, str | None]]:
     for f in sorted(APP.rglob("*.js")):
         if f.name == "i18n-dict.js":
             continue
-        rel = str(f.relative_to(STATIC))
+        rel = f.relative_to(STATIC).as_posix()
         for kind, text, line in _extract_literals(f.read_text(encoding="utf-8")):
             for u in _units_of(kind, text):
                 r = _lookup(u)
@@ -787,6 +808,19 @@ def test_dict_patterns_invariants() -> None:  # noqa: D103
         assert p["en"].strip()  # noqa: S101
     # lookup 的 DICT `in` 语义依赖非空值; 空值键会让两侧口径分歧。
     assert all(v for v in dct.values())  # noqa: S101
+    tpls = _load_detail_templates()
+    keys = [t[0] for t in tpls]
+    assert len(tpls) >= MIN_DETAIL_TEMPLATES  # noqa: S101
+    # JS 对象字面量重复键会静默吞掉先写的 —— 条目必须唯一。
+    assert len(keys) == len(set(keys))  # noqa: S101
+    for key, zh, en in tpls:
+        assert len(key) <= CODE_MAX_LEN  # noqa: S101
+        assert zh.strip()  # noqa: S101
+        assert en.strip()  # noqa: S101
+        # 双语占位符集合不一致 = 一侧必然渲染出字面量 {x}。
+        zh_ph = set(re.findall(r"\{(\w+)\}", zh))
+        en_ph = set(re.findall(r"\{(\w+)\}", en))
+        assert zh_ph == en_ph  # noqa: S101
 
 
 def test_frontend_units_strict_english() -> None:  # noqa: D103

@@ -141,11 +141,16 @@ def audit(  # noqa: PLR0913
     detail = detail[:200]
     actor = actor[:64]
     code = detail_code[:48]
-    params = (
-        {str(k): str(v)[:120] for k, v in detail_params.items()}
-        if code and detail_params
-        else {}
-    )
+    params: dict[str, str] = {}
+    if code:
+        if isinstance(detail_params, dict):
+            params = {str(k): str(v)[:120] for k, v in detail_params.items()}
+        else:
+            # **kwargs 展开路径 (panel.py 的 setup_kw/login_kw) 不受 mypy 约束:
+            # params 非 dict 时结构化信息不可信 —— 整体降级为 detail 中文回退。
+            # 审计是"尽量留痕", 不该让一次主流程因为它报 500 (非 dict 的
+            # .items() 会直接 AttributeError)。
+            code = ""
 
     last = entries[-1] if entries else None
     if (
