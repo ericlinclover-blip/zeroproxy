@@ -54,6 +54,10 @@ struct Conn {
     handle: isize,
     conn_id: u64,
     write_lock: Arc<Mutex<()>>,
+    /// 审查 MIN-C: 克隆间共享。disconnect 关句柄前置位 —— 在途 call() 最迟
+    /// 500ms 内感知连接被换, 不再对着「句柄值已被新连接复用」的旧管道空等
+    /// 到 20s 超时 (应答投递进了新连接的 pending map)。
+    closed: Arc<AtomicBool>,
     /// id → 应答投递通道。读线程按 id 投递, call() 阻塞等待。
     pending: Arc<Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>>>,
 }
@@ -102,13 +106,13 @@ impl ServiceBridge {
     /// 探测: 连接 + ping。成功 → online=true 并缓存 work_dir; 失败 → false。
     /// 阻塞但快 (本地管道; 服务不在时 CreateFile 立即失败)。
     pub fn probe(&self) -> bool {
-        let ok = self
+        let outcome = self
             .inner
             .token
             .is_some()
-            .then(|| self.call_once(rpc::M_PING, json!({}), 3))
-            .and_then(|r| r.ok())
-            .map(|v| {
+            .then(|| self.call_once(rpc::M_PING, json!({}), 3));
+        let ok = match outcome {
+            Some(Ok(v)) => {
                 let good =
                     v.get("protocol").and_then(Value::as_u64) == Some(rpc::PROTOCOL_VERSION as u64);
                 if good {
@@ -118,8 +122,15 @@ impl ServiceBridge {
                     }
                 }
                 good
-            })
-            .unwrap_or(false);
+            }
+            Some(Err(e)) if e.contains("服务应答超时") => {
+                // 审查 OBS-a: 服务忙 (sing-box check 阻塞服务侧分发线程) 会让
+                // 同连接 ping 超时 —— 连接没死 (读线程 EOF 检测才是死亡判据),
+                // 保持上一轮在线态, 避免 TUN 档位抖动; 下一 tick 再探。
+                self.inner.online.load(Ordering::SeqCst)
+            }
+            _ => false,
+        };
         self.inner.online.store(ok, Ordering::SeqCst);
         ok
     }
@@ -183,6 +194,15 @@ impl ServiceBridge {
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, tx);
 
+        // 审查 MIN-C: 写前检查连接是否已被换 (disconnect→关句柄→CreateFileW
+        // 可能复用句柄值)。陈旧则立即退出 —— call() 的重试会落到新连接。
+        if conn.closed.load(Ordering::SeqCst)
+            || self.inner.current_conn.load(Ordering::SeqCst) != conn.conn_id
+        {
+            self.forget_pending(&conn, id);
+            return Err("连接已被替换 (陈旧帧丢弃)".to_string());
+        }
+
         // 写帧 (持写锁; 与事件广播互斥)
         {
             let write_guard = conn
@@ -196,6 +216,15 @@ impl ServiceBridge {
                 self.forget_pending(&conn, id);
                 return Err(format!("管道写入失败 (err {})", unsafe { win::last_error() }));
             }
+            // 审查 MIN-C: 写后复查 —— 写成功的瞬间连接被换, 应答会投递进
+            // 新连接的 pending map, 本侧空等。
+            if conn.closed.load(Ordering::SeqCst)
+                || self.inner.current_conn.load(Ordering::SeqCst) != conn.conn_id
+            {
+                drop(write_guard);
+                self.forget_pending(&conn, id);
+                return Err("连接在写入期间被替换 (陈旧帧丢弃)".to_string());
+            }
         }
 
         // 等应答 (阻塞; 调用方已包 spawn_blocking)
@@ -205,7 +234,9 @@ impl ServiceBridge {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
                 self.forget_pending(&conn, id);
-                self.inner.disconnected.store(true, Ordering::SeqCst);
+                // 审查 OBS-a: 超时 ≠ 连接死 —— 服务忙 (如 sing-box check 阻塞
+                // 服务侧分发线程) 也会让 ping 超时。不置 disconnected,
+                // 读线程的 EOF 检测才是死亡判据。
                 return Err(format!("服务应答超时 ({timeout_secs}s)"));
             }
             match rx.recv_timeout(remaining.min(std::time::Duration::from_millis(500))) {
@@ -220,6 +251,14 @@ impl ServiceBridge {
                     if self.inner.disconnected.load(Ordering::SeqCst) {
                         self.forget_pending(&conn, id);
                         return Err("服务连接已断开".to_string());
+                    }
+                    // 审查 MIN-C: 等待期间连接被换 (句柄值被复用) —— 500ms 内
+                    // 退出, 不再对着旧 pending map 空等到超时。
+                    if conn.closed.load(Ordering::SeqCst)
+                        || self.inner.current_conn.load(Ordering::SeqCst) != conn.conn_id
+                    {
+                        self.forget_pending(&conn, id);
+                        return Err("连接已被替换 (陈旧等待丢弃)".to_string());
                     }
                 }
             }
@@ -277,6 +316,7 @@ impl ServiceBridge {
                 handle,
                 conn_id,
                 write_lock: Arc::new(Mutex::new(())),
+                closed: Arc::new(AtomicBool::new(false)),
                 pending: Arc::new(Mutex::new(std::collections::HashMap::new())),
             };
             // 读线程: 应答按 id 投递, 事件分发 (exit_cb 经 inner 共享)
@@ -297,6 +337,8 @@ impl ServiceBridge {
     fn disconnect(&self) {
         let old = self.inner.conn.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(conn) = old {
+            // 审查 MIN-C: 先置 closed 再关句柄 —— 在途 call() 据此感知连接被换。
+            conn.closed.store(true, Ordering::SeqCst);
             unsafe {
                 win::disconnect_named_pipe(conn.handle);
                 win::close_handle(conn.handle);
@@ -317,6 +359,7 @@ fn clone_conn(conn: &Conn) -> Conn {
         handle: conn.handle,
         conn_id: conn.conn_id,
         write_lock: Arc::clone(&conn.write_lock),
+        closed: Arc::clone(&conn.closed),
         pending: Arc::clone(&conn.pending),
     }
 }
@@ -364,7 +407,14 @@ fn read_loop(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                if let Some(cb) = inner.exit_cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                // 审查 OBS-c: clone 回调后置位释放锁再调用 —— 回调内部还要取
+                // 引擎锁, 持 exit_cb 锁跨回调会与其他锁序成环。
+                let cb = inner
+                    .exit_cb
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(cb) = cb {
                     cb(code, session);
                 }
             }

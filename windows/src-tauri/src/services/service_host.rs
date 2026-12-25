@@ -144,6 +144,12 @@ mod windows {
     const SERVICE_CONTROL_STOP: u32 = 0x00000001;
     const SERVICE_CONTROL_SHUTDOWN: u32 = 0x00000004;
     const SERVICE_CONTROL_POWEREVENT: u32 = 0x0000000E;
+    // 电源广播通知 (winnt.h pbt.h): 挂起类 4/5, 恢复类 6/7/8
+    const PBT_APMSUSPEND: u32 = 4;
+    const PBT_APMSTANDBY: u32 = 5;
+    const PBT_APMRESUMECRITICAL: u32 = 6;
+    const PBT_APMRESUMESUSPEND: u32 = 7;
+    const PBT_APMRESUMESTANDBY: u32 = 8;
     const SERVICE_ACCEPT_STOP: u32 = 0x00000001;
     const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x00000010;
     const SERVICE_ACCEPT_POWEREVENT: u32 = 0x00000200;
@@ -788,6 +794,12 @@ mod windows {
     static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
     /// CreateNamedPipeW 连续失败计数 (节流日志用)。
     static PIPE_FAIL_SEQ: AtomicU64 = AtomicU64::new(0);
+    /// 引擎运行器 —— ctrl_handler 的 POWEREVENT 分支要起停引擎
+    /// (审查 MIN-A: 挂起停引擎释放 TUN, 唤醒从持久化配置重启)。
+    static RUNNER_REG: Mutex<Option<Arc<EngineRunner>>> = Mutex::new(None);
+    /// 挂起前引擎是否在跑 —— 唤醒时只在跑过的情况下重启,
+    /// 防止用户已主动断开后唤醒误启引擎。
+    static WAS_RUNNING_BEFORE_SUSPEND: AtomicBool = AtomicBool::new(false);
 
     fn report_status(state: u32, check_point: u32, wait_hint_ms: u32) {
         let h = STATUS_HANDLE.load(Ordering::SeqCst);
@@ -808,17 +820,44 @@ mod windows {
 
     unsafe extern "system" fn ctrl_handler(
         control: u32,
-        _event_type: u32,
+        event_type: u32,
         _event_data: *mut c_void,
         _context: *mut c_void,
     ) -> u32 {
-        // 审查 OBS-1: SHUTDOWN/POWER 与 STOP 同路径处理 —— 系统关机/休眠时
-        // 引擎优雅停止 (而非随进程被硬终结)。审查建议: 先报 STOP_PENDING
-        // (SCM 契约), 再唤醒主线程做清理; 事件句柄无效时置标志供轮询兜底。
-        if control == SERVICE_CONTROL_STOP
-            || control == SERVICE_CONTROL_SHUTDOWN
-            || control == SERVICE_CONTROL_POWEREVENT
-        {
+        // 审查 MIN-A: POWEREVENT 不走主线程退出路径 —— 否则合盖/Modern Standby
+        // 时服务优雅退出 (exit 0 非 failure, 失败动作不触发), 唤醒后进程已不在:
+        // 睡眠即死、唤醒不复生, TUN 失去免 UAC 收益。正确语义: 挂起停引擎
+        // (释放 TUN 设备), 唤醒从持久化配置重启, 服务进程全程存活。
+        if control == SERVICE_CONTROL_POWEREVENT {
+            let runner = RUNNER_REG
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            match event_type {
+                PBT_APMSUSPEND | PBT_APMSTANDBY => {
+                    if let Some(runner) = runner {
+                        WAS_RUNNING_BEFORE_SUSPEND.store(runner.is_running(), Ordering::SeqCst);
+                        // handler 内有界停止 (~1.3s) —— 阻塞 SCM 分发线程可接受;
+                        // runner.stop 置 intentional_stop, 不会向客户端误推 engine_exited。
+                        runner.stop();
+                    }
+                }
+                PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND | PBT_APMRESUMESTANDBY => {
+                    report_status(SERVICE_RUNNING, 0, 0);
+                    if WAS_RUNNING_BEFORE_SUSPEND.load(Ordering::SeqCst) {
+                        if let Some(runner) = runner {
+                            resume_engine(&runner);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return 0;
+        }
+        // 审查 OBS-1: SHUTDOWN 走退出路径 (关机/重启, 进程退出合理)。
+        // 先报 STOP_PENDING (SCM 契约), 再唤醒主线程做清理;
+        // 事件句柄无效时置标志供轮询兜底。
+        if control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN {
             STOP_REQUESTED.store(true, Ordering::SeqCst);
             report_status(SERVICE_STOP_PENDING, 0, 5_000);
             let ev = STOP_EVENT.load(Ordering::SeqCst);
@@ -827,6 +866,28 @@ mod windows {
             }
         }
         0 // NO_ERROR
+    }
+
+    /// 唤醒重启 (审查 MIN-A): 配置已持久化在 work_dir (runtime-config.json),
+    /// 存在才重启 —— 引擎从未启动过 (无配置) 属正常态, 静默跳过。
+    fn resume_engine(runner: &Arc<EngineRunner>) {
+        let exe_dir = current_exe_path()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let Some(binary) = locate_service_binary(&exe_dir) else {
+            log::warn!("唤醒重启: 未找到 sing-box.exe —— 跳过");
+            return;
+        };
+        let Ok(config) = std::fs::read(runner.config_path()) else {
+            return;
+        };
+        match runner.start(&binary, &config) {
+            Ok(_) => log::info!("唤醒重启: 引擎已恢复"),
+            Err(e) => {
+                log::warn!("唤醒重启失败: {e} —— 客户端自愈链路会接管");
+            }
+        }
     }
 
     pub fn run_service_main() -> Result<(), String> {
@@ -879,6 +940,8 @@ mod windows {
         });
         let work_dir = service_work_dir();
         let runner = Arc::new(EngineRunner::new(work_dir.clone()));
+        // 审查 MIN-A: 注册给 ctrl_handler 的 POWEREVENT 分支 (挂起停/唤醒重启)。
+        *RUNNER_REG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&runner));
 
         let state = Arc::new(ServiceState {
             machine_guid,

@@ -69,6 +69,7 @@ impl EngineRunner {
         self.lock().config_path.parent().unwrap_or(Path::new(".")).to_path_buf()
     }
 
+    /// 持久化配置文件路径 —— 电源事件唤醒后据此重启引擎 (审查 MIN-A)。
     pub fn config_path(&self) -> PathBuf {
         self.lock().config_path.clone()
     }
@@ -227,7 +228,8 @@ impl EngineRunner {
                     }
                 };
                 if let Some(code) = exited {
-                    if let Some(cb) = cb.lock().unwrap().as_ref() {
+                    // 审查 OBS-e: 与全文件其余锁一致 (into_inner)。
+                    if let Some(cb) = cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                         cb(code);
                     }
                     return;
@@ -272,11 +274,18 @@ mod winjob {
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x00002000;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
 
+    /// SDK IO_COUNTERS: 6 × ULONGLONG (48B)。审查 MIN-B: 原只写 3 个字段,
+    /// ExtendedLimitInformation 整体尺寸短 24B (120 vs SDK 144), IoCounters
+    /// 之后的字段偏移整体前移 —— 内核严格校验长度时 create() 静默失败,
+    /// 孤儿保护整体失效。
     #[repr(C)]
     struct IoCounters {
-        exit_time: i64,
-        kernel_time: i64,
-        user_time: i64,
+        read_operation_count: i64,
+        write_operation_count: i64,
+        other_operation_count: i64,
+        read_transfer_count: i64,
+        write_transfer_count: i64,
+        other_transfer_count: i64,
     }
 
     #[repr(C)]
@@ -337,9 +346,12 @@ mod winjob {
                     scheduling_class: 0,
                 },
                 io_counters: IoCounters {
-                    exit_time: 0,
-                    kernel_time: 0,
-                    user_time: 0,
+                    read_operation_count: 0,
+                    write_operation_count: 0,
+                    other_operation_count: 0,
+                    read_transfer_count: 0,
+                    write_transfer_count: 0,
+                    other_transfer_count: 0,
                 },
                 process_memory_limit: 0,
                 job_memory_limit: 0,
@@ -353,6 +365,11 @@ mod winjob {
                 std::mem::size_of::<ExtendedLimitInformation>() as u32,
             ) == 0
             {
+                // 审查 MIN-B: 失败不再静默 —— 否则孤儿保护整体失效而无从查起。
+                log::warn!(
+                    "SetInformationJobObject 失败 (err {}) —— 降级无 Job, 服务崩溃时孤儿内核不随删",
+                    GetLastError()
+                );
                 CloseHandle(job);
                 return 0;
             }
