@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.request
 
+from . import __version__
 from .config import paths
 
 #: 路由器端脚本版本 (会显示在面板的设备卡上; 改了脚本就 +1)
@@ -2378,22 +2379,35 @@ def agent_dir() -> str:
 
 
 def agent_file(arch: str) -> str:
-    """agent_file。."""
-    return os.path.join(agent_dir(), f"zpcore-{arch}-{AGENT_VERSION}.gz")  # noqa: PTH118
+    """某一档的**供给路径**: dist/ 优先 (本地构建/开发机, 零网络), data/ 缓存次之, 都没有时兜底返回 dist 规范路径。.
+
+    兜底返回的路径可能不存在 —— 调用方 (agent_ready / cached_agents / 路由) 都先过体积
+    闸门, 所以这里表达的是"它应该在哪", 不是"它一定在"。惰性拉取见 _zpcore_fetch。
+    """
+    dist = os.path.join(agent_dir(), f"zpcore-{arch}-{AGENT_VERSION}.gz")  # noqa: PTH118
+    if _agent_size(dist) >= AGENT_MIN_BYTES:
+        return dist
+    cached = zpcore_cached_file(arch)
+    if _agent_size(cached) >= AGENT_MIN_BYTES:
+        return cached
+    return dist
 
 
 def agent_ready(arch: str) -> bool:
-    """agent_ready。."""
+    """某一档就绪没有: dist/ 或缓存里有 → True; 都没有 → 触发一次惰性拉取。.
+
+    惰性拉取是唯一的网络出口 (候选地址见 zpcore_candidate_urls); 失败就回 False ——
+    路由降级成人话 404, 路由器走原来的界面路径, 装机不会因此失败。
+    """
     if arch not in ARCHES:
         return False
-    try:
-        return os.path.getsize(agent_file(arch)) >= AGENT_MIN_BYTES  # noqa: PTH202
-    except OSError:
-        return False
+    if _agent_size(agent_file(arch)) >= AGENT_MIN_BYTES:
+        return True
+    return _zpcore_fetch(arch)
 
 
 def cached_agents() -> list[dict]:
-    """面板上有哪几档 zpcore 制品 (面板卡片展示用)。."""
+    """面板卡片展示用: 纯路径解析, **不触发拉取** —— 展示列表不该为了一次渲染去访问网络。."""
     out = []
     for arch in ARCHES:
         try:
@@ -2404,3 +2418,115 @@ def cached_agents() -> list[dict]:
             continue
         out.append({"arch": arch, "label": ARCH_LABEL.get(arch, arch), "size": size})
     return out
+
+
+# ---------------------------------------------------------------- zpcore 惰性拉取
+# zpcore 制品已出 git (2026-12-25 拍板的方案 A): 仓库只留 dist/SHA256SUMS (信任锚),
+# 六份 .gz 由 scripts/release.py 传成 GitHub Release 资产。面板侧照 mac dmg 的现成
+# 先例 (routes/clients.py _resolve_mac_app_archive) 惰性拉取 + 缓存 —— 缓存位置与
+# client/cores、client/geo、client/btf 同构 (data/client/ 下)。
+
+
+_ZPCORE_LOCK = threading.Lock()
+
+
+def _agent_size(path: str) -> int:
+    """文件大小; 不存在/读不了一律 0 (体积闸门是 AGENT_MIN_BYTES)。."""
+    try:
+        return os.path.getsize(path)  # noqa: PTH202
+    except OSError:
+        return 0
+
+
+def zpcore_cache_dir() -> str:
+    """缓存目录 data/client/zpcore (与 client/cores、client/geo、client/btf 同构)。."""
+    return os.path.join(paths()["data_dir"], "client", "zpcore")  # noqa: PTH118
+
+
+def zpcore_cached_file(arch: str) -> str:
+    """某一档缓存的规范路径 (与制品同名: zpcore-<arch>-<ver>.gz, 版本对不上即不认)。."""
+    return os.path.join(zpcore_cache_dir(), f"zpcore-{arch}-{AGENT_VERSION}.gz")  # noqa: PTH118
+
+
+def zpcore_candidate_urls(arch: str) -> list[str]:
+    """候选地址: ZP_ZPCORE_URL 覆盖 > github.com 版本 tag / latest > github.i3.pub 同两档。.
+
+    与 mac dmg 先例 (_mac_app_candidate_urls) 同构 —— 两族地址、版本 tag 在前、
+    latest 兜底; 制品文件名自带 agent 版本, 与面板版本解耦。
+    """
+    explicit = os.environ.get("ZP_ZPCORE_URL", "").strip()
+    if explicit:
+        return [explicit]
+    repo = os.environ.get("ZP_REPO", "").strip() or "ericlinclover-blip/zeroproxy"
+    name = f"zpcore-{arch}-{AGENT_VERSION}.gz"
+    base_release = f"https://github.com/{repo}/releases"
+    return [
+        f"{base_release}/download/v{__version__}/{name}",
+        f"{base_release}/latest/download/{name}",
+        f"https://github.i3.pub/{base_release}/download/v{__version__}/{name}",
+        f"https://github.i3.pub/{base_release}/latest/download/{name}",
+    ]
+
+
+def _zpcore_download(url: str, dest: str) -> bool:
+    """把一个候选地址下载到 dest; gzip 魔数 + 体积闸门都过了才算成功。."""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})  # noqa: S310
+        with urllib.request.urlopen(req, timeout=90) as resp, open(dest, "wb") as fh:  # noqa: PTH123, S310
+            while chunk := resp.read(262144):
+                fh.write(chunk)
+    except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError):
+        return False
+    try:
+        with open(dest, "rb") as fh:  # noqa: PTH123
+            if fh.read(2) != b"\x1f\x8b":
+                return False
+        return os.path.getsize(dest) >= AGENT_MIN_BYTES  # noqa: PTH202
+    except OSError:
+        return False
+
+
+def _zpcore_fetch(arch: str) -> bool:  # noqa: PLR0911
+    """从 Release 资产惰性拉取 zpcore-<arch>-<AGENT_VERSION>.gz 落 data/ 缓存。.
+
+    锁内双检 (并发请求只拉一次) + 原子落缓存。落盘前对 dist/SHA256SUMS (留在 git 的
+    信任锚) 验 sha256; 摘要未知则如实记档后放行 —— 与 BTF btf_verify 同语义。
+    """
+    name = f"zpcore-{arch}-{AGENT_VERSION}.gz"
+    cache = zpcore_cached_file(arch)
+    if _agent_size(cache) >= AGENT_MIN_BYTES:
+        return True
+    with _ZPCORE_LOCK:
+        if _agent_size(cache) >= AGENT_MIN_BYTES:
+            return True
+        try:
+            os.makedirs(zpcore_cache_dir(), exist_ok=True)  # noqa: PTH103
+        except OSError:
+            return False
+        tmp = f"{cache}.{os.getpid()}.tmp"
+        try:
+            for url in zpcore_candidate_urls(arch):
+                if _zpcore_download(url, tmp):
+                    break
+            else:
+                supply_log(f"zpcore {name}: 候选地址全部不通, 这台面板走原来的界面路径")
+                return False
+            want = agent_sha256(arch).strip().lower()
+            actual = core_sha256(tmp)
+            if want and actual != want:
+                supply_log(f"zpcore {name} 摘要不一致: 期望 {want} 实际 {actual} —— 拒收, 不落缓存")
+                return False
+            if not want:
+                supply_log(f"zpcore {name}: dist/SHA256SUMS 没有它的摘要, 只过了 gzip 魔数与体积闸门 (与 BTF 同构)")
+            try:
+                os.replace(tmp, cache)  # noqa: PTH105
+            except OSError as exc:
+                # data/ 只读或满盘: 缓存落不下去就如实记档当次拉取失败 ——
+                # 路由降级人话 404, 不许把 OSError 穿透到路由变 500。
+                supply_log(f"zpcore {name}: 落缓存失败 ({exc}) —— 本次拉取算失败")
+                return False
+            supply_log(f"zpcore {name} 拉取成功 → {cache}")
+            return True
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)  # noqa: PTH108

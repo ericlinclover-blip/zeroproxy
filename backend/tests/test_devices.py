@@ -5,7 +5,7 @@
 .
 """
 from __future__ import annotations  # noqa: I001
-from typing import Any
+from typing import Any, Self
 
 import hashlib
 import json
@@ -1686,6 +1686,8 @@ def test_local_control_plane_is_distributed_like_the_core(tmp_path: Any, monkeyp
     empty = tmp_path / "dist"
     empty.mkdir()
     monkeypatch.setattr(router_client, "agent_dir", lambda: str(empty))
+    # 惰性拉取关掉: 本用例只验「两都没有 → 404 / 有 → 原样发」, 不打真网络
+    monkeypatch.setattr(router_client, "_zpcore_fetch", lambda arch: False)  # noqa: ARG005
 
     # 没有制品: 404 + 一句能照着做的说明 (而不是一个空响应)  # noqa: ERA001
     res = client.get("/c/agent/bin/arm64")
@@ -1705,6 +1707,203 @@ def test_local_control_plane_is_distributed_like_the_core(tmp_path: Any, monkeyp
     listed = client.get("/api/devices").json()["client"]
     assert listed["agent_version"] == router_client.AGENT_VERSION  # noqa: S101
     assert [a["arch"] for a in listed["agents"]] == ["arm64"]  # noqa: S101
+
+
+def test_zpcore_cache_hit_serves_without_network(tmp_path: Any, monkeypatch: Any, client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+    """data/ 缓存里有有效制品 → 直接供给, 零网络 (候选地址一个都不该被访问)。."""
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    empty = tmp_path / "dist"
+    empty.mkdir()
+    monkeypatch.setattr(router_client, "agent_dir", lambda: str(empty))
+
+    blob = b"\x1f\x8b" + b"zpcore-cached" * 30000
+    cache_dir = tmp_path / "data" / "client" / "zpcore"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / f"zpcore-arm64-{router_client.AGENT_VERSION}.gz").write_bytes(blob)
+
+    calls: list[str] = []
+
+    def fake_download(url: str, dest: str) -> bool:  # noqa: ARG001
+        calls.append(url)
+        return False
+
+    monkeypatch.setattr(router_client, "_zpcore_download", fake_download)
+
+    assert router_client.agent_ready("arm64") is True  # noqa: S101
+    assert calls == []  # noqa: S101
+    res = client.get("/c/agent/bin/arm64")
+    assert res.status_code == 200  # noqa: PLR2004, S101
+    assert res.content == blob  # noqa: S101
+
+
+def test_zpcore_fetch_verifies_against_sums_and_caches(tmp_path: Any, monkeypatch: Any, client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+    """拉取成功且与 dist/SHA256SUMS 一致 → 原子落缓存, 路由供给缓存文件。.
+
+    摘要由测试现场算 (hashlib) —— 与 router_client.agent_sha256 读的清单互为独立印证。
+    """
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    blob = b"\x1f\x8b" + b"zpcore-fetched" * 30000
+    digest = hashlib.sha256(blob).hexdigest()
+    sums = f"{digest}  zpcore-arm64-{router_client.AGENT_VERSION}.gz\n"
+    (dist / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    monkeypatch.setattr(router_client, "agent_dir", lambda: str(dist))
+
+    def fake_download(url: str, dest: str) -> bool:  # noqa: ARG001
+        with open(dest, "wb") as fh:  # noqa: PTH123
+            fh.write(blob)
+        return True
+
+    monkeypatch.setattr(router_client, "_zpcore_download", fake_download)
+
+    assert router_client.agent_ready("arm64") is True  # noqa: S101
+    cached = tmp_path / "data" / "client" / "zpcore" / f"zpcore-arm64-{router_client.AGENT_VERSION}.gz"
+    assert cached.is_file()  # noqa: S101
+    assert cached.read_bytes() == blob  # noqa: S101
+    res = client.get("/c/agent/bin/arm64")
+    assert res.status_code == 200  # noqa: PLR2004, S101
+    assert res.content == blob  # noqa: S101
+
+
+def test_zpcore_fetch_rejects_digest_mismatch(tmp_path: Any, monkeypatch: Any, client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+    """拉回来的东西与 dist/SHA256SUMS 对不上 → 拒收不落缓存, 路由 404 降级。."""
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    wrong = "0" * 64
+    sums = f"{wrong}  zpcore-arm64-{router_client.AGENT_VERSION}.gz\n"
+    (dist / "SHA256SUMS").write_text(sums, encoding="utf-8")
+    monkeypatch.setattr(router_client, "agent_dir", lambda: str(dist))
+
+    blob = b"\x1f\x8b" + b"zpcore-tampered" * 30000
+
+    def fake_download(url: str, dest: str) -> bool:  # noqa: ARG001
+        with open(dest, "wb") as fh:  # noqa: PTH123
+            fh.write(blob)
+        return True
+
+    monkeypatch.setattr(router_client, "_zpcore_download", fake_download)
+
+    assert router_client.agent_ready("arm64") is False  # noqa: S101
+    cached = tmp_path / "data" / "client" / "zpcore" / f"zpcore-arm64-{router_client.AGENT_VERSION}.gz"
+    assert not cached.exists()  # noqa: S101
+    res = client.get("/c/agent/bin/arm64")
+    assert res.status_code == 404  # noqa: PLR2004, S101
+    assert "可选件" in res.json()["error"]  # noqa: S101
+
+
+def test_zpcore_fetch_all_urls_fail_degrades_to_404(tmp_path: Any, monkeypatch: Any, client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+    """候选地址全部不通 → agent_ready False, 路由 404 人话 (装机不因此失败)。.
+
+    四个候选地址 (github.com 版本 tag / latest + github.i3.pub 同两档) 必须都试过 ——
+    只试一个就放弃等于把镜像兜底白写了。
+    """
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    empty = tmp_path / "dist"
+    empty.mkdir()
+    monkeypatch.setattr(router_client, "agent_dir", lambda: str(empty))
+
+    calls: list[str] = []
+
+    def fake_download(url: str, dest: str) -> bool:  # noqa: ARG001
+        calls.append(url)
+        return False
+
+    monkeypatch.setattr(router_client, "_zpcore_download", fake_download)
+
+    assert router_client.agent_ready("arm64") is False  # noqa: S101
+    assert len(calls) == 4  # noqa: PLR2004, S101
+    res = client.get("/c/agent/bin/arm64")
+    assert res.status_code == 404  # noqa: PLR2004, S101
+    err = res.json()["error"]
+    assert "可选件" in err and "build-agent" in err  # noqa: PT018, S101
+
+
+class _FakeResponse:
+    """假 HTTP 响应: 按块吐出预设字节, 实现 urlopen 返回值的上下文管理器协议。."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def read(self, size: int = -1) -> bytes:
+        chunk, self._data = self._data[:size], self._data[size:]
+        return chunk
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+def test_zpcore_download_rejects_html_error_page(tmp_path: Any, monkeypatch: Any) -> None:  # noqa: ANN401
+    """服务器 200 回了 HTML (错误页/镜像重定向到网页) → 魔数不过, 拒收。.
+
+    这是「面板拉到一坨网页却当成制品」的真实失败形态: 没有 gzip 魔数闸门,
+    这坨字节会直接落缓存, 路由器解压时才发现是 HTML。
+    """
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    body = b"<html><body>404: Page not found</body></html>\n" * 30000
+
+    def fake_urlopen(req: Any, timeout: int = 0) -> _FakeResponse:  # noqa: ANN401, ARG001
+        return _FakeResponse(body)
+
+    monkeypatch.setattr(router_client.urllib.request, "urlopen", fake_urlopen)
+    dest = str(tmp_path / "out.gz")
+    assert router_client._zpcore_download("https://example.invalid/x", dest) is False  # noqa: S101, SLF001
+
+
+def test_zpcore_download_rejects_tiny_gzip_and_accepts_real_one(tmp_path: Any, monkeypatch: Any) -> None:  # noqa: ANN401
+    """体积闸门: 半成品/截断的 gzip (< AGENT_MIN_BYTES) 拒收; 够大的收。."""
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    tiny = b"\x1f\x8b" + b"truncated"  # 魔数对, 体积远不到闸门
+    blob = b"\x1f\x8b" + b"x" * router_client.AGENT_MIN_BYTES
+
+    # 第一次回 tiny, 第二次回 blob —— 按调用次序切换
+    responses = iter([_FakeResponse(tiny), _FakeResponse(blob)])
+
+    def fake_urlopen_switch(req: Any, timeout: int = 0) -> _FakeResponse:  # noqa: ANN401, ARG001
+        return next(responses)
+
+    monkeypatch.setattr(router_client.urllib.request, "urlopen", fake_urlopen_switch)
+    assert router_client._zpcore_download("https://example.invalid/tiny.gz", str(tmp_path / "a.gz")) is False  # noqa: S101, SLF001
+    assert router_client._zpcore_download("https://example.invalid/real.gz", str(tmp_path / "b.gz")) is True  # noqa: S101, SLF001
+
+
+def test_zpcore_fetch_survives_unwritable_cache_dir(tmp_path: Any, monkeypatch: Any, client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
+    """data/ 只读或满盘 → os.replace 抛 OSError 也不许穿透: 降级 404 而非路由 500。.
+
+    这是 reviewer 对 7bce40f 的 P2 意见: _zpcore_fetch 落缓存失败若裸抛,
+    agent_ready 的「失败就回 False」承诺就破了 —— 装机看到 500 而不是人话 404。
+    """
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    empty = tmp_path / "dist"
+    empty.mkdir()
+    monkeypatch.setattr(router_client, "agent_dir", lambda: str(empty))
+
+    def fake_download(url: str, dest: str) -> bool:  # noqa: ARG001
+        with open(dest, "wb") as fh:  # noqa: PTH123
+            fh.write(b"\x1f\x8b" + b"zpcore-ro" * 30000)
+        return True
+
+    monkeypatch.setattr(router_client, "_zpcore_download", fake_download)
+
+    def broken_replace(src: str, dst: str, **kw: Any) -> None:  # noqa: ANN401, ARG001
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(router_client.os, "replace", broken_replace)
+
+    assert router_client.agent_ready("arm64") is False  # noqa: S101
+    res = client.get("/c/agent/bin/arm64")
+    assert res.status_code == 404  # noqa: PLR2004, S101
 
 
 def test_install_script_only_repairs_credentials_on_a_real_refusal() -> Any:  # noqa: ANN401

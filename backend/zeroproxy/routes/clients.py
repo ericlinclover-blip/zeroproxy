@@ -858,9 +858,11 @@ def client_agent_binary(arch: str, request: Request) -> Any:  # noqa: ANN401, AR
     装机时路由器还没有任何凭据可用, 而这份东西里不含任何机密 (一个 HTTP 服务 + 一层
     令牌校验), 泄露它拿不到任何东西 —— 与 /c/bin 的内核完全是同一类东西。
 
-    它是**可选件**: 面板没准备某一档时回 404 + 一句人话, 路由器据此走原来的界面路径
+    它是**可选件**: 面板两都没有某一档时回 404 + 一句人话, 路由器据此走原来的界面路径
     (固件 Web 服务 / busybox httpd), 装机不会因此失败。产物由 scripts/build-agent.sh
-    生成到仓库的 client/agent/dist/ (不是 data/ 缓存 —— 它没有上游可下载)。.
+    生成到 client/agent/dist/; 制品出 git 之后, 面板服务器惰性从 GitHub Release 资产
+    拉取并缓存到 data/client/zpcore (与 mac dmg 同一套先例, 见 router_client 的
+    zpcore 惰性拉取段) —— 两条路任意一条备好了这一档, 装机就照常拿到它。.
     .
     """
     arch = (arch or "").strip().lower()
@@ -869,7 +871,8 @@ def client_agent_binary(arch: str, request: Request) -> Any:  # noqa: ANN401, AR
     if not router_client.agent_ready(arch):
         return _err(
             f"这台面板没有准备 {arch} 这一档本地控制面 (zpcore, 可选件)。"
-            "在面板上跑一次 scripts/build-agent.sh 并把 client/agent/dist/ 一起部署即可; "
+            "面板服务器需要能出网到 GitHub 才能从 Release 资产拉取; "
+            "也可以在面板上跑一次 scripts/build-agent.sh 并把 client/agent/dist/ 一起部署。"
             "没有它不影响代理 —— 路由器会用原来的界面路径。",
             404,
         )
