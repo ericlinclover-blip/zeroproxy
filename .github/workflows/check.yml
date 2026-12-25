@@ -1,12 +1,19 @@
 name: Checks
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
+
+# 门禁语义 (2026-12-26 起):
+# - push / pull_request —— 全量门禁, 正式发版仍须全绿 (发版制品取全绿 run)。
+# - workflow_dispatch —— Windows 迭代通道: 只跑 windows-test / windows-package,
+#   其余 job 跳过。内测出包不等全绿: 两个 windows job 无 needs 依赖并行跑,
+#   package 不被 test 红灯挡住, test 红灯如实显示不掩盖。
 
 permissions:
   contents: read
 
 jobs:
   python:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -34,6 +41,7 @@ jobs:
       - run: python -m pytest backend/tests -q -rs
 
   lint:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,6 +65,7 @@ jobs:
           diff -u backend/requirements-runtime.lock /tmp/requirements-runtime.lock
 
   router:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,6 +94,7 @@ jobs:
 
   # 6k+ 行 shell (install / upgrade / 路由器客户端运行脚本) 以前零静态检查。
   shell:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -101,6 +111,7 @@ jobs:
   # 那个真 bug 之后被容器时限掐断, [15] 性能模式一节未跑完) —— 先当"信号"不挡合并,
   # 待 Linux 全量绿后再升级为硬门禁。
   drill:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     continue-on-error: true
@@ -124,30 +135,61 @@ jobs:
   # ByteFormatter / TelemetrySnapshot / DeviceCredential 钥匙串键名等纯逻辑;
   # swift test 同时编译主程序, 「零错误编译」门禁一并守住。
   swift:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: swift test
         working-directory: macos
 
-  # Windows 客户端 (Tauri 2): W1 门禁 —— 钉版 sing-box + wintun.dll 下载校验 →
-  # cargo test (真 Windows 跑通 cfg(windows) 的 DPAPI/注册表/WinINET/服务路径) →
-  # 构建 zeroproxy-service.exe (常驻服务, 随 NSIS 打包; 安装钩子注册 SYSTEM 服务,
-  # TUN 免弹窗) → 构建未签名 NSIS → 制品按后端分发解析器同名上传。
+  # Windows 客户端 (Tauri 2), 2026-12-26 起拆两个并行 job (门禁语义见文件头):
+  # - windows-test: cargo test --no-fail-fast 一次暴露全部失败。
+  # - windows-package: 构建未签名 NSIS 出制品 —— 与 test 无 needs 依赖,
+  #   内测包不被 test 红灯挡住; 正式发版仍须全绿。
+  # 两 job 共同的关键顺序 (run 51813082352 教训): build.rs 会校验 tauri.conf.json
+  # resources 的文件存在性, 服务 exe 必须先构建并 stage 进 binaries/, 再编译 ——
+  # 否则 cargo test 在 build.rs 阶段即炸 (resource path doesn't exist)。
   # 未签名是 Eric 拍板 (W1 内测, SmartScreen 警告可接受); 签名位留着: tauri build
   # 读 WINDOWS_CERTIFICATE / WINDOWS_CERTIFICATE_PASSWORD 等 env, 发版时填上即可。
-  windows:
+
+  windows-test:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # Rust 构建缓存 (cargo registry + target): 迭代轮次免全量重编译。
+      # 与 windows-package 同 workspaces → 同缓存键, 后跑者直接命中。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
       - name: Fetch sing-box (pinned 1.14.10 windows-amd64 + SHA256 verify)
         shell: bash
         run: bash windows/scripts/fetch-singbox.sh
-      - name: Cargo test (cross-platform core + Windows-only paths)
-        run: cargo test
+      - name: Build zeroproxy-service (resident service, bundled as resource)
+        run: cargo build --release --bin zeroproxy-service
         working-directory: windows/src-tauri
+      - name: Stage service binary into binaries/ (tauri resources — build.rs 校验存在性, 必须在编译前)
+        shell: bash
+        run: |
+          cp windows/src-tauri/target/release/zeroproxy-service.exe windows/src-tauri/binaries/
+          ls -la windows/src-tauri/binaries/
+      - name: Cargo test (--no-fail-fast 一次暴露全部失败)
+        run: cargo test --no-fail-fast
+        working-directory: windows/src-tauri
+
+  windows-package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+      - name: Fetch sing-box (pinned 1.14.10 windows-amd64 + SHA256 verify)
+        shell: bash
+        run: bash windows/scripts/fetch-singbox.sh
       - name: Build zeroproxy-service (resident service, bundled as resource)
         run: cargo build --release --bin zeroproxy-service
         working-directory: windows/src-tauri
