@@ -20,6 +20,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
+# 审查 NIT-4: 无 logger 时所有 log::warn!/error! 静默丢弃 (M2 的还原失败
+# 日志尤其需要落地)。文件 sink 写 %LOCALAPPDATA%\com.zeroproxy.windows\Logs。
+tauri-plugin-log = "2"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

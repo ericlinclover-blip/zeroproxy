@@ -588,19 +588,20 @@ impl ConnectionController {
     pub async fn set_takeover_mode(&self, app: &AppHandle, mode: TakeoverMode) {
         let _guard = self.op_lock.lock().await;
         let state = app.state::<AppState>();
+        // 审查 MIN-1: busy 守卫前移 (对齐 Mac L351-353: 先查 busy 再写模式)。
+        // 旧顺序 busy 期间也会把新模式写进状态 —— 与在途操作交叉。
         {
-            let mut cur = state.takeover_mode.lock().unwrap();
-            if *cur == mode {
+            let cur = state.takeover_mode.lock().unwrap();
+            if *cur == mode || state.current_phase().is_busy() {
                 return;
             }
+        }
+        {
+            let mut cur = state.takeover_mode.lock().unwrap();
             *cur = mode;
         }
         state.emit(app);
-        let phase = state.current_phase();
-        if phase.is_busy() {
-            return;
-        }
-        if phase == ConnectionPhase::Connected {
+        if state.current_phase() == ConnectionPhase::Connected {
             self.disconnect_internal(app, true).await;
             // 持锁中: 用持锁变体 (connect() 会二次取锁 → 死锁)。
             self.connect_internal(app).await;
@@ -826,6 +827,9 @@ impl ConnectionController {
         {
             let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
             t.active_node = node;
+            // 审查 MIN-4: 探测失败 (latency=None) 保留旧值 —— 与 Mac 同款
+            // (ConnectionController.swift:604 `if let ms`)。内核短暂 API 抖动时
+            // 显示最后一次成功值优于 null; 真掉落由上方存活检查自愈兜底。
             if let Some(ms) = latency {
                 t.latency_ms = Some(ms);
             }

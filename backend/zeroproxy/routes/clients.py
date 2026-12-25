@@ -475,7 +475,11 @@ def windows_app_download(request: Request) -> Any:  # noqa: ANN401
         return _err("未登录", 401)
     archive = _resolve_windows_app_archive()
     if archive is None:
-        return _err("Windows 客户端安装包暂未发布到服务器，请先在本机执行 scripts/build-windows-app.ps1 或发布对应 Release。", 404)  # noqa: RUF001
+        return _err(
+            "Windows 客户端安装包暂未发布到服务器：请先运行 windows CI job 生成 "  # noqa: RUF001
+            "windows/dist/ZeroProxy-windows-x64.exe，或发布对应 GitHub Release (服务端会自动拉取)。",  # noqa: RUF001
+            404,
+        )
     return FileResponse(
         str(archive),
         media_type="application/vnd.microsoft.portable-executable",

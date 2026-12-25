@@ -660,10 +660,17 @@ function renderDrawer(s) {
     const b = document.createElement("button");
     b.className = "seg-btn" + (state.takeover_mode === item.wire ? " selected" : "");
     const title = document.createElement("span");
-    title.textContent = s.takeoverTitle[item.cmd] || item.cmd;
+    // 审查 MIN-3: i18n takeoverTitle/takeoverHint 键已统一为 wire 值。
+    title.textContent = s.takeoverTitle[item.wire] || item.wire;
     const hint = document.createElement("span");
     hint.className = "seg-hint";
-    hint.textContent = s.takeoverHint[item.cmd] || "";
+    // 审查 MIN-2: W1 无提权/驱动路径, TUN 点了必失败 —— 按钮禁用 + 明示 W2 支持。
+    if (item.wire === "tun") {
+      b.disabled = true;
+      hint.textContent = s.tunWip;
+    } else {
+      hint.textContent = s.takeoverHint[item.wire] || "";
+    }
     b.appendChild(title);
     b.appendChild(hint);
     b.addEventListener("click", () => invokeCmd("set_takeover_mode", { mode: item.cmd }));

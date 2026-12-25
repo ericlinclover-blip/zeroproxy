@@ -3,5 +3,10 @@
   "identifier": "default",
   "description": "ZeroProxy Windows 默认权限",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:default"]
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "core:window:allow-hide",
+    "core:window:allow-show"
+  ]
 }

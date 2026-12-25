@@ -256,6 +256,18 @@ pub fn run() {
             tray::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        // 审查 NIT-4: 文件日志 sink —— 没有它所有 log::warn!/error! 静默丢弃,
+        // 真机排障 (尤其 M2 代理还原失败) 无据可查。
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .target(tauri_plugin_log::Target::new(
+                    tauri_plugin_log::TargetKind::LogDir {
+                        file_name: Some("zeroproxy.log".to_string()),
+                    },
+                ))
+                .level(log::LevelFilter::Info)
+                .build(),
+        )
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             get_state,

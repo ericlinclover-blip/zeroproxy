@@ -24,10 +24,15 @@ pub struct DeviceCredential {
 
 impl DeviceCredential {
     /// 订阅地址 (与 Mac PanelClient.fetchSingBoxConfig 同构)。
+    /// 审查 NIT-6: deviceId 拼进路径段做百分号转义 —— 当前后端生成 "dv"+hex8
+    /// 全安全字符 (行为不变, 测试钉住), 但未来字符集若引入 `&`/`=`/`?`/`#`
+    /// 也不会破坏查询串。
     pub fn subscription_url(&self, rules: &str) -> String {
         format!(
             "{}/c/sub/{}?format=singbox-next&rules={}",
-            self.panel_url, self.device_id, rules
+            self.panel_url,
+            pct_encode_path_segment(&self.device_id),
+            rules
         )
     }
 
@@ -36,6 +41,22 @@ impl DeviceCredential {
     pub fn panel_host(&self) -> String {
         host_of_url(&self.panel_url).unwrap_or_else(|| self.domain.clone())
     }
+}
+
+/// 百分号转义 URL 路径段 (RFC 3986 unreserved 之外全转)。
+/// 审查 NIT-6: 无 url crate 依赖的最小实现 —— 只放行 ALPHA/DIGIT/-._~ ,
+/// 其余逐字节 %XX (大写十六进制)。
+pub fn pct_encode_path_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// 从 URL 提取主机名 (无 url crate 依赖的手写解析, 覆盖本项目的 URL 形态):
@@ -109,7 +130,7 @@ mod tests {
 
     #[test]
     fn device_id_is_url_safe_for_sub_path() {
-        // 后端生成 "dv"+hex8 —— 拼进 /c/sub/<id> 路径不需要转义
+        // 后端生成 "dv"+hex8 —— 全 unreserved 字符, 转义后不变 (测试钉住现形态)
         let cred = DeviceCredential {
             device_id: "dv0a1b2c3d".into(),
             secret: "x".into(),
@@ -124,6 +145,16 @@ mod tests {
             url,
             "https://p.example.com/c/sub/dv0a1b2c3d?format=singbox-next&rules=smart"
         );
+    }
+
+    /// 审查 NIT-6: 未来字符集引入查询串危险字符时, 路径段转义兜底。
+    #[test]
+    fn pct_encode_protects_path_segment() {
+        assert_eq!(pct_encode_path_segment("dv0a1b2c3d"), "dv0a1b2c3d");
+        assert_eq!(pct_encode_path_segment("a b&c=d?e#f"), "a%20b%26c%3Dd%3Fe%23f");
+        assert_eq!(pct_encode_path_segment("-._~"), "-._~"); // unreserved 直通
+        assert_eq!(pct_encode_path_segment(""), "");
+        assert_eq!(pct_encode_path_segment("é"), "%C3%A9"); // UTF-8 逐字节
     }
 
     #[test]

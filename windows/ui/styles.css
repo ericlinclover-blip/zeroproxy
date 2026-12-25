@@ -703,6 +703,16 @@ input {
   color: color-mix(in srgb, var(--accent) 80%, var(--sub));
 }
 
+/* 审查 MIN-2: W1 禁用的档位 (TUN) 视觉可辨 */
+.seg-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.seg-btn:disabled:hover {
+  background: var(--track-fill);
+}
+
 .utility-row {
   display: flex;
   align-items: center;

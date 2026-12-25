@@ -146,6 +146,10 @@ impl SingBoxEngine {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(dir) = resource_dir {
             candidates.push(dir.join(&name));
+            // 审查 MAJ-3: tauri.conf.json resources 写的是 "binaries/sing-box.exe"。
+            // Tauri v2 解包后若保留 binaries/ 子路径 (而非拍平到资源目录根),
+            // 只查 dir.join(name) 会永远 BinaryMissing。两个候选都查, 落位通吃。
+            candidates.push(dir.join("binaries").join(&name));
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
@@ -289,6 +293,14 @@ impl SingBoxEngine {
     }
 
     /// 停止内核。返回「是否确认已经停干净」—— 调用方必须据此如实上报状态。
+    /// 同步停止并确认内核退出。
+    ///
+    /// 审查 MIN-6 (已知边界, 刻意不改): 内部 std Mutex + 最长 ~1.3s 等待会阻塞
+    /// 调用线程。保持同步的理由: ① cleanup_before_termination (托盘退出) 必须
+    /// 同步形态; ② 等待有界 (1.2s + 100ms 强杀, 对齐 Mac); ③ async 调用点在
+    /// rt-multi-thread 上, 单 worker 短暂停顿由其余 worker 吸收; ④ 调用方多数
+    /// 已持 op_lock, 串行化本就是目的。真机若观察到 UI 卡顿再改 Arc +
+    /// spawn_blocking。
     pub fn stop(&self) -> bool {
         let mut guard = self.lock();
         guard.intentional_stop = true;
@@ -396,7 +408,8 @@ impl SingBoxEngine {
         let mut current = now_of("🚀 节点选择")
             .or_else(|| now_of("♻️ 自动选择"))
             .unwrap_or_else(|| "自动优选".to_string());
-        // 嵌套 selector 下钻
+        // 嵌套 selector 下钻 (审查 MIN-5: 只下钻一跳 —— 与 Mac 同款
+        // SingBoxEngine.swift:186-188, 保持对齐; 面板配置当前只有一层嵌套)。
         if let Some(nested) = now_of(&current) {
             if !nested.is_empty() {
                 current = nested;

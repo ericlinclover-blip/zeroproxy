@@ -64,10 +64,14 @@ if [[ -z "$FOUND_EXE" ]]; then
 fi
 cp "$FOUND_EXE" "$BIN_DIR/sing-box.exe"
 
-# sing-box.exe 依赖同目录 libcronet.dll (HTTP/3 后端), 一并拷出
+# sing-box.exe 依赖同目录 libcronet.dll (HTTP/3 后端), 一并拷出。
+# 审查 MIN-9: 硬要求 —— tauri.conf.json resources 无条件打包 binaries/libcronet.dll,
+# 缺失时容忍到这里只会在 tauri 构建阶段才炸 (或产出起不来的坏包), 不如当场报错。
 FOUND_CRONET="$(find "$EXTRACT_DIR" -type f -name 'libcronet.dll' | head -n 1 || true)"
-if [[ -n "$FOUND_CRONET" ]]; then
-  cp "$FOUND_CRONET" "$BIN_DIR/libcronet.dll"
+if [[ -z "$FOUND_CRONET" ]]; then
+  echo "ERROR: zip 内未找到 libcronet.dll (sing-box.exe 的运行依赖, resources 打包必需)" >&2
+  exit 1
 fi
+cp "$FOUND_CRONET" "$BIN_DIR/libcronet.dll"
 
 echo "    sing-box ${SINGBOX_VERSION} (${SINGBOX_TARGET}) 就绪: $BIN_DIR/"
