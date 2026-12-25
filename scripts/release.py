@@ -1,14 +1,14 @@
 #!/usr/bin/env python3  # noqa: EXE001, RUF100
-"""发布收口: 推 main → 打 tag → 等 CI 绿 → 确认线上可见.
+"""发布收口: 推 main → 打 tag → 上传 zpcore 制品 → 等 CI 绿 → 确认线上可见.
 
 为什么要有它: 版本号抬了、清单重建了、提交也做了, 但"没推上去 / 推上去 CI 红了 /
 线上还看不到新版本"—— 这三件事以前全靠人记得看。本脚本把"什么叫发布完成"写成
-一条命令的四步, 任意一步不成即非零退出, 不打"已发布"的旗。
+一条命令的五步, 任意一步不成即非零退出, 不打"已发布"的旗。
 
 用法:
-    python3 scripts/release.py              # 完整四步 (当前版本 = __version__)
+    python3 scripts/release.py              # 完整五步 (当前版本 = __version__)
     python3 scripts/release.py --dry-run    # 只做本地体检与打印计划
-    python3 scripts/release.py --no-wait    # 推 + 打 tag, 不等 CI / 线上可见
+    python3 scripts/release.py --no-wait    # 推 + 打 tag + 传制品, 不等 CI / 线上可见
     python3 scripts/release.py --timeout 1200
 .
 """
@@ -23,12 +23,19 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 INIT = ROOT / "backend" / "zeroproxy" / "__init__.py"
 CHANGELOG = ROOT / "docs" / "CHANGELOG.md"
 MANIFEST = ROOT / "SHA256SUMS"
 REPO = "ericlinclover-blip/zeroproxy"
+AGENT_DIST = ROOT / "backend" / "zeroproxy" / "client" / "agent" / "dist"
+ROUTER_CLIENT = ROOT / "backend" / "zeroproxy" / "router_client.py"
+VERSION_JSON = ROOT / "version.json"
 
 
 def run(args: list[str], *, cwd: Path = ROOT, timeout: int = 120) -> subprocess.CompletedProcess[str]:
@@ -90,7 +97,7 @@ def check_local(version: str) -> list[str]:
 
 def step_push() -> bool:
     """① 推 main."""
-    print("[1/4] git push origin main")  # noqa: T201
+    print("[1/5] git push origin main")  # noqa: T201
     res = run(["git", "push", "origin", "main"], timeout=180)
     if res.returncode != 0:
         print(f"  失败: {res.stderr.strip()[:300]}", file=sys.stderr)  # noqa: T201
@@ -102,7 +109,7 @@ def step_push() -> bool:
 def step_tag(version: str) -> bool:
     """② 打并推 annotated tag vX.Y.Z (已存在则补推)."""
     tag = f"v{version}"
-    print(f"[2/4] tag {tag}")  # noqa: T201
+    print(f"[2/5] tag {tag}")  # noqa: T201
     exists = run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"]).returncode == 0
     if not exists:
         created = run(["git", "tag", "-a", tag, "-m", f"{tag}: release"])
@@ -117,9 +124,66 @@ def step_tag(version: str) -> bool:
     return True
 
 
+def read_agent_version() -> str:
+    """从 router_client.py 读 AGENT_VERSION 默认值 (zpcore 版本的单一来源)."""
+    text = ROUTER_CLIENT.read_text(encoding="utf-8")
+    m = re.search(r'ZP_AGENT_VERSION", "(\d+\.\d+\.\d+)"', text)
+    if not m:
+        msg = f"{ROUTER_CLIENT} 里找不到 AGENT_VERSION 默认值"
+        raise SystemExit(msg)
+    return m.group(1)
+
+
+def find_agent_assets(agent_version: str, dist: Path | None = None) -> list[Path]:
+    """dist/ 下的 zpcore-<arch>-<agent_version>.gz (排序; 其它版本的制品不上传)."""
+    base = dist if dist is not None else AGENT_DIST
+    return sorted(base.glob(f"zpcore-*-{agent_version}.gz"))
+
+
+def step_assets(
+    version: str, runner: Callable[..., subprocess.CompletedProcess[str]] = run,
+) -> bool:
+    """③ 上传 zpcore 制品到 Release v<ver> 资产 (幂等: 缺则建 + upload --clobber).
+
+    制品出 git 之后 (2026-12-25 拍板的方案 A), 这是面板惰性拉取
+    (router_client._zpcore_fetch) 的唯一上游 —— 候选地址表里的版本 tag 下载
+    地址全指向这里。实测注意: **draft release 的资产对匿名下载 URL 是 404**
+    —— 所以新建 release 时不加 --draft, 否则面板拉不到; v<ver> 已存在
+    (含 draft) 则直接传上去, draft 上的资产暂存到发布为止。
+    无制品 (build-agent.sh 还没跑) → 告警不阻塞: 发布本身仍然成立,
+    面板只会降级走原来的界面路径。
+    """
+    agent_version = read_agent_version()
+    assets = find_agent_assets(agent_version)
+    tag = f"v{version}"
+    print(f"[3/5] 上传 zpcore 制品 (agent {agent_version}) → {tag}")  # noqa: T201
+    if not assets:
+        print(  # noqa: T201
+            f"  ⚠ dist/ 下没有 zpcore-*-{agent_version}.gz —— "
+            "先跑 scripts/build-agent.sh 再重跑本步; 不阻塞发布。",
+        )
+        return True
+    view = runner(["gh", "release", "view", tag])
+    if view.returncode != 0:
+        created = runner([
+            "gh", "release", "create", tag,
+            "--notes", f"{tag}: ZeroProxy 发布 (zpcore 制品由 release.py 自动上传)",
+        ])
+        if created.returncode != 0:
+            print(f"  建 release 失败: {created.stderr.strip()[:200]}", file=sys.stderr)  # noqa: T201
+            return False
+        print(f"  已创建并发布 {tag}")  # noqa: T201
+    up = runner(["gh", "release", "upload", tag, *[str(a) for a in assets], "--clobber"], timeout=300)
+    if up.returncode != 0:
+        print(f"  上传失败: {up.stderr.strip()[:300]}", file=sys.stderr)  # noqa: T201
+        return False
+    print(f"  已上传 {len(assets)} 份制品")  # noqa: T201
+    return True
+
+
 def step_ci(head_sha: str, timeout: int) -> bool:
-    """③ 等 main 上对应 HEAD 的那次 CI run 跑完并必须 success."""
-    print(f"[3/4] 等 CI (head={head_sha[:8]}) ...")  # noqa: T201
+    """④ 等 main 上对应 HEAD 的那次 CI run 跑完并必须 success."""
+    print(f"[4/5] 等 CI (head={head_sha[:8]}) ...")  # noqa: T201
     deadline = time.time() + timeout
     seen: str | None = None
     while time.time() < deadline:
@@ -146,8 +210,8 @@ def step_ci(head_sha: str, timeout: int) -> bool:
 
 
 def step_visible(version: str, timeout: int) -> bool:
-    """④ 面板自己的版本检查必须看到新版本 (update.remote_version)."""
-    print(f"[4/4] 等线上可见 v{version} ...")  # noqa: T201
+    """⑤ 面板自己的版本检查必须看到新版本 (update.remote_version)."""
+    print(f"[5/5] 等线上可见 v{version} ...")  # noqa: T201
     deadline = time.time() + timeout
     while time.time() < deadline:
         probe = (
@@ -189,8 +253,10 @@ def main() -> int:  # noqa: PLR0911
         return 1
     if not step_tag(version):
         return 1
+    if not step_assets(version):
+        return 1
     if args.no_wait:
-        print("已推 main 与 tag; 未等待 CI 与线上可见 (--no-wait)。")  # noqa: T201
+        print("已推 main 与 tag 并上传制品; 未等待 CI 与线上可见 (--no-wait)。")  # noqa: T201
         return 0
     head_sha = run(["git", "rev-parse", "HEAD"]).stdout.strip()
     if not step_ci(head_sha, args.timeout):
