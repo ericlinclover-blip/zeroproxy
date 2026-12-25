@@ -1984,15 +1984,16 @@ export const PATTERNS = Object.freeze([
   { "src": "^(.*?) · 上次检测 (.*?)；请在启用后重新验证。$", "en": "$1 · Last checked $2; re-verify after enabling." },
   { "src": "^(.*?)；请在启用后重新验证。$", "en": "$1; re-verify after enabling." },
   { "src": "^(.*?) 条链缺少有效的证书指纹$", "en": "$1 chain(s) missing a valid certificate fingerprint" },
-  // chain.js:100 entry-hop meta「N 个 Xray 主力节点 · <chainHealth>」(复合在前、单在后)
-  { "src": "^(.*?) 个 Xray 主力节点 · (.*?)$", "en": "$1 Xray core node(s) · $2" },
+  // chain.js:100 entry-hop meta「N 个 Xray 主力节点 · <chainHealth>」(复合在前、单在后);
+  // repair 态尾部悬挂「 ·」(<b>证书固定待修复</b> 之前), 尾组捕获并在 en 保留分隔符。
+  { "src": "^(.*?) 个 Xray 主力节点 · (.*?)( ·)?$", "en": "$1 Xray core node(s) · $2$3 " },
   { "src": "^(.*?) 个 Xray 主力节点$", "en": "$1 Xray core node(s)" },
-  { "src": "^(上次出口 IP|验证出口 IP) 未探测 · 内层 (QUIC|Reality)$", "en": "$1: not probed · inner $2" },
+  { "src": "^(上次出口 IP|验证出口 IP) 未探测 · 内层 (QUIC|Reality)( ·)?$", "en": "$1: not probed · inner $2$3 " },
   { "src": "^(上次出口 IP|验证出口 IP) 未探测$", "en": "$1: not probed" },
-  { "src": "^(上次出口 IP|验证出口 IP) (.*?) · 链路 (\\d+)ms · 内层 (QUIC|Reality) · 已设为默认出口$", "en": "$1 $2 · link $3ms · inner $4 · set as default exit" },
-  { "src": "^(上次出口 IP|验证出口 IP) (.*?) · 链路 (\\d+)ms · 内层 (QUIC|Reality)$", "en": "$1 $2 · link $3ms · inner $4" },
-  { "src": "^(上次出口 IP|验证出口 IP) (.*?) · 内层 (QUIC|Reality) · 已设为默认出口$", "en": "$1 $2 · inner $3 · set as default exit" },
-  { "src": "^(上次出口 IP|验证出口 IP) (.*?) · 内层 (QUIC|Reality)$", "en": "$1 $2 · inner $3" },
+  { "src": "^(上次出口 IP|验证出口 IP) (.*?) · 链路 (\\d+)ms · 内层 (QUIC|Reality) · 已设为默认出口( ·)?$", "en": "$1 $2 · link $3ms · inner $4 · set as default exit$5 " },
+  { "src": "^(上次出口 IP|验证出口 IP) (.*?) · 链路 (\\d+)ms · 内层 (QUIC|Reality)( ·)?$", "en": "$1 $2 · link $3ms · inner $4$5 " },
+  { "src": "^(上次出口 IP|验证出口 IP) (.*?) · 内层 (QUIC|Reality) · 已设为默认出口( ·)?$", "en": "$1 $2 · inner $3 · set as default exit$4 " },
+  { "src": "^(上次出口 IP|验证出口 IP) (.*?) · 内层 (QUIC|Reality)( ·)?$", "en": "$1 $2 · inner $3$4 " },
   { "src": "^继续使用当前内层 (QUIC|Reality)。\\s*(.*)$", "en": "Stays on the current inner layer: $1. $2" },
   { "src": "^本机可当别人的出口, 端口 (.*?)$", "en": "This machine can serve as an exit for others, port $1" },
   // clients.js
@@ -2063,6 +2064,9 @@ export const PATTERNS = Object.freeze([
   { "src": "^以下端口未监听: (.*?)$", "en": "Ports not listening: $1" },
   // audit.js:32 auditDay 日期桥接 — 渲染侧已改 currentLang() locale, 此规则兜底切换瞬间的旧节点
   { "src": "^(\\d{4})年(\\d{1,2})月(\\d{1,2})日$", "en": "$1-$2-$3" },
+  // clients.js:45 心跳汇总行 (Wave B1 P1 既有规则位置修正): 原在通用两分割器之后,
+  // $2 递归经 FRAG[在线] 非恒等使分割器抢先获胜, 本规则成死规则 → 前移至分割器之前。
+  { "src": "^(.*?)\\ 台在线\\ ·\\ 共\\ (.*?)\\ 台已登记（在线 = 最近有心跳回报）$", "en": "$1 online · $2 registered (online = reported a heartbeat recently)" },
   // format.js fmtTime 相对时间 (无空格形态; 供捕获组递归翻译, 如「到期 20分钟」)
   { "src": "^(\\d+)天 (\\d+)小时$", "en": "$1d $2h" },
   { "src": "^(\\d+)小时 (\\d+)分$", "en": "$1h $2m" },
@@ -2183,7 +2187,7 @@ export const PATTERNS = Object.freeze([
   { "src": "^换域名失败: (.+)$", "en": "Domain change failed: $1" },
   { "src": "^本次变更回滚失败：(.+)$", "en": "Rollback of this change failed: $1" },
   // ---- Wave B1 P1: 在线状态白话解释 (导航徽章 title / 离线 pill title 的插值变体) ----
-  { "src": "^(.*?)\\ 台在线\\ ·\\ 共\\ (.*?)\\ 台已登记（在线 = 最近有心跳回报）$", "en": "$1 online · $2 registered (online = reported a heartbeat recently)" },
+  // 台在线汇总行已前移至 W3 第 3 轮块 (原位置被通用两分割器经 FRAG[在线] 非恒等抢先遮蔽)。
   { "src": "^控制通道已失联（最后心跳\\ (.*?)），代理的当前运行状态待确认——设备可能关机、断网或掉了 Wi-Fi$", "en": "Control channel lost (last heartbeat $1); the proxy's current running state is pending confirmation — the device may be off, offline, or off Wi-Fi." },
   // 兜底: 失联与「，代理的…」之间的任意插入 (含扫描器的「3」形态); 裸串先走 DICT 精确键。
   { "src": "^控制通道已失联(.*?)，代理的当前运行状态待确认——设备可能关机、断网或掉了 Wi-Fi$", "en": "Control channel lost $1; the proxy's current running state is pending confirmation — the device may be off, offline, or off Wi-Fi." },
