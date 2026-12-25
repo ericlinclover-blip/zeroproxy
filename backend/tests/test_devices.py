@@ -2772,7 +2772,7 @@ def test_install_ui_stamps_page_and_stamp_ok_detects_stale_copies(tmp_path: Any)
     assert done.stdout.count("zp-ui v9.9.9") == 1, "无戳补一个, 已戳不重复盖"  # noqa: S101
     assert done.stdout.startswith("<!-- zp-ui v9.9.9 -->\n<title>"), "戳注入在第一行"  # noqa: S101
 
-    # 4) ui_stamp_ok 原样跑: 新戳 → 0; 旧戳 / 无戳 → 1 (陈旧副本被如实暴露)。
+    # 4) ui_stamp_ok 原样跑: 新戳 → 0; 旧戳 / 无戳 / 前缀误命中 → 1 (陈旧副本被如实暴露)。
     fn = re.search(r"ui_stamp_ok\(\) \{.*?\n\}", text, re.S)  # noqa: FURB167
     assert fn, "安装脚本里应当有 ui_stamp_ok"  # noqa: S101
 
@@ -2798,25 +2798,34 @@ def test_install_ui_stamps_page_and_stamp_ok_detects_stale_copies(tmp_path: Any)
         return srv, f"http://127.0.0.1:{srv.server_address[1]}/cgi-bin/zeroproxy"
 
     (tmp_path / "ui.token").write_text("token-for-test\n", encoding="utf-8")
-    probe = (
-        'HTTP=curl; TLS_OPTS="";\n'
-        'http_get() { curl -fsS -m 5 "$1"; }\n'
-        f'ZP_DIR="{tmp_path}";\n'
-        'ZP_CLIENT_VERSION="9.9.9";\n'
-        + fn.group(0) +
-        '\nui_stamp_ok "$1"\n'
-    )
+
+    def probe_for(ver: str) -> str:
+        """probe。."""
+        return (
+            'HTTP=curl; TLS_OPTS="";\n'
+            'http_get() { curl -fsS -m 5 "$1"; }\n'
+            f'ZP_DIR="{tmp_path}";\n'
+            f'ZP_CLIENT_VERSION="{ver}";\n'
+            + fn.group(0) +
+            '\nui_stamp_ok "$1"\n'
+        )
+
     cases = (
-        ("<!-- zp-ui v9.9.9 -->\n<title>ZeroProxy · x</title>\n", True),
-        ("<!-- zp-ui v1.0.0 -->\n<title>ZeroProxy · x</title>\n", False),
-        ("<title>ZeroProxy · x</title>\n", False),
+        ("9.9.9", "<!-- zp-ui v9.9.9 -->\n<title>ZeroProxy · x</title>\n", True),
+        ("9.9.9", "<!-- zp-ui v1.0.0 -->\n<title>ZeroProxy · x</title>\n", False),
+        ("9.9.9", "<title>ZeroProxy · x</title>\n", False),
+        # 前缀场景: 当前版本 1.4.7 是页面戳 1.4.71 的前缀 —— glob 收紧到 ` -->` 后
+        # 不得误命中 (钉住修复 2: glob 若退回只验前缀, 这一格会红)。
+        ("1.4.7", "<!-- zp-ui v1.4.71 -->\n<title>ZeroProxy · x</title>\n", False),
+        # 对照: 同版本对自己的戳仍须命中。
+        ("1.4.7", "<!-- zp-ui v1.4.7 -->\n<title>ZeroProxy · x</title>\n", True),
     )
-    for payload, want in cases:
+    for ver, payload, want in cases:
         srv, url = serve(payload)
         try:
-            got = subprocess.run(["sh", "-c", probe, "sh", url],  # noqa: S603, S607
+            got = subprocess.run(["sh", "-c", probe_for(ver), "sh", url],  # noqa: S603, S607
                                  capture_output=True, text=True, check=False)
-            assert (got.returncode == 0) is want, f"戳形态 {payload.splitlines()[0][:24]!r} 应返回 {want}"  # noqa: S101
+            assert (got.returncode == 0) is want, f"版本 {ver} 戳形态 {payload.splitlines()[0][:24]!r} 应返回 {want}"  # noqa: S101
         finally:
             srv.shutdown()
 
