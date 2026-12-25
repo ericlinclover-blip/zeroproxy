@@ -1,0 +1,15 @@
+# Rust 构建产物
+target/
+
+# sing-box 下载缓存与提取产物 (scripts/fetch-singbox.sh 生成, 钉版+SHA256 校验见脚本)
+.cache/
+src-tauri/binaries/
+
+# Tauri 构建期生成的 schema / 中间产物
+src-tauri/gen/
+
+# Node (仅图标生成脚本用到, 无运行时依赖)
+node_modules/
+
+# 本地临时
+*.tmp
