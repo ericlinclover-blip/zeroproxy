@@ -5,6 +5,11 @@ authors = ["ZeroProxy"]
 version = "1.0.0"
 edition = "2021"
 rust-version = "1.77"
+# tauri-cli 主二进制解析: 本 crate 有两个 bin (src/main.rs 隐式 bin +
+# zeroproxy-service 显式 bin), 无 default-run 时 `cargo tauri build` 报
+# "failed to find main binary" (run 51815629324 windows-package 首跑)。
+# 隐式 bin 名 = 包名。
+default-run = "zeroproxy-windows"
 
 # lib + bin 双产物: lib 供 `cargo test` 在 macOS/Linux 上直接测跨平台核心逻辑
 # (配对解析 / 配置加工 / 状态机 / 代理快照 —— 派单纪律: 核心逻辑必须可在本机测试),
