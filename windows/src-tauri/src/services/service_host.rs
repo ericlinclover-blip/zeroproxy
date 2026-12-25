@@ -142,17 +142,22 @@ mod windows {
     const SERVICE_STOP_PENDING: u32 = 0x00000003;
     const SERVICE_RUNNING: u32 = 0x00000004;
     const SERVICE_CONTROL_STOP: u32 = 0x00000001;
-    const SERVICE_CONTROL_SHUTDOWN: u32 = 0x00000004;
-    const SERVICE_CONTROL_POWEREVENT: u32 = 0x0000000E;
-    // 电源广播通知 (winnt.h pbt.h): 挂起类 4/5, 恢复类 6/7/8
+    // 终审 MAJ: 四常量曾抄错 (SHUTDOWN 误 4=INTERROGATE, POWEREVENT 误 14=
+    // SESSIONCHANGE, ACCEPT_SHUTDOWN 误 0x10=NETBINDCHANGE, ACCEPT_POWEREVENT
+    // 误 0x200)。权威值取自 windows-sys (Win32 元数据生成): 5 / 13 / 4 / 64。
+    // 锁值测试见 sdk_control_constants_match_windows_sys。
+    const SERVICE_CONTROL_SHUTDOWN: u32 = 0x00000005;
+    const SERVICE_CONTROL_POWEREVENT: u32 = 0x0000000D;
+    const SERVICE_ACCEPT_STOP: u32 = 0x00000001;
+    const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x00000004;
+    const SERVICE_ACCEPT_POWEREVENT: u32 = 0x00000040;
+    // 电源广播通知 (winnt.h pbt.h, ReactOS sdk/include/psdk/pbt.h 核对):
+    // 挂起类 4/5, 恢复类 6/7/8
     const PBT_APMSUSPEND: u32 = 4;
     const PBT_APMSTANDBY: u32 = 5;
     const PBT_APMRESUMECRITICAL: u32 = 6;
     const PBT_APMRESUMESUSPEND: u32 = 7;
     const PBT_APMRESUMESTANDBY: u32 = 8;
-    const SERVICE_ACCEPT_STOP: u32 = 0x00000001;
-    const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x00000010;
-    const SERVICE_ACCEPT_POWEREVENT: u32 = 0x00000200;
     const SERVICE_WIN32_OWN_PROCESS: u32 = 0x00000010;
     const SERVICE_AUTO_START: u32 = 0x00000002;
     const SERVICE_CONFIG_FAILURE_ACTIONS: u32 = 0x00000002;
@@ -170,6 +175,26 @@ mod windows {
     const TOKEN_USER: u32 = 1;
     const RRF_RT_REG_SZ: u32 = 0x00000002;
     const INVALID_HANDLE: isize = -1;
+
+    /// 终审 MAJ 回归: 控制码/接受位锁死 windows-sys (Win32 元数据生成) 值,
+    /// 防再抄错。本测试仅在 Windows 上编译运行 (cfg(windows) 模块) —— CI
+    /// windows-latest 的 cargo test 覆盖。
+    #[cfg(test)]
+    #[test]
+    fn sdk_control_constants_match_windows_sys() {
+        assert_eq!(SERVICE_CONTROL_STOP, 1);
+        assert_eq!(SERVICE_CONTROL_SHUTDOWN, 5); // 不是 4 (INTERROGATE)
+        assert_eq!(SERVICE_CONTROL_POWEREVENT, 13); // 不是 14 (SESSIONCHANGE)
+        assert_eq!(SERVICE_ACCEPT_STOP, 1);
+        assert_eq!(SERVICE_ACCEPT_SHUTDOWN, 4); // 不是 0x10 (NETBINDCHANGE)
+        assert_eq!(SERVICE_ACCEPT_POWEREVENT, 64); // 不是 0x200
+        // 电源广播通知 (pbt.h, ReactOS 核对)
+        assert_eq!(PBT_APMSUSPEND, 4);
+        assert_eq!(PBT_APMSTANDBY, 5);
+        assert_eq!(PBT_APMRESUMECRITICAL, 6);
+        assert_eq!(PBT_APMRESUMESUSPEND, 7);
+        assert_eq!(PBT_APMRESUMESTANDBY, 8);
+    }
     /// SDDL: SYSTEM 全控 + Administrators 全控 + Authenticated Users 读写。
     /// GRGW = GENERIC_READ|GENERIC_WRITE (含 SYNCHRONIZE/READ_CONTROL 的展开位)。
     const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
