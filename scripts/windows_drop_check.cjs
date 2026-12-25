@@ -4,7 +4,8 @@
  *   2. 拖拽全环 —— drag-enter/over/leave/drop 经 Tauri stub 模拟;
  *   3. 看门狗 —— drag-leave 缺席时 (WebView2 已知行为) 800ms 静默收幕;
  *   4. blur 收幕;
- *   5. toast 4.2s 后真正消失 (同根因修复)。
+ *   5. Esc 即时收幕 (不等看门狗);
+ *   6. toast 4.2s 后真正消失 (同根因修复)。
  * 用真实 ui/index.html + ui/styles.css + ui/app.js (file://), 非复刻片段。
  */
 const path = require("path");
@@ -119,6 +120,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   v = await vis("drop-overlay");
   check("窗口 blur → 遮罩收起 (拖拽中失焦兜底)", v.hiddenAttr === true && v.h === 0, JSON.stringify(v));
+
+  // Esc 即时收幕 (2026-12-26 春丽真机反馈: 不等 800ms 看门狗)
+  await fire("tauri://drag-enter");
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  v = await vis("drop-overlay");
+  check("Esc → 遮罩即时收起 (不等看门狗)", v.hiddenAttr === true && v.h === 0, JSON.stringify(v));
 
   // ── 4. toast 生命周期 (同根因: hidden 修复后 4.2s 真消失) ──
   await page.evaluate(() => showToast("修复验证 toast"));

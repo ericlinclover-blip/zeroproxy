@@ -916,6 +916,11 @@ function bindInteractions() {
       }
     }, 300);
     window.addEventListener("blur", hideDropOverlay);
+    // Esc 取消拖拽 → 即时收幕 (不等 800ms 看门狗): WebView2 拖拽态下
+    // drag-leave/drop 都不保证送达, Esc 是用户最直接的退路 (2026-12-26 春丽真机反馈)。
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") hideDropOverlay();
+    });
   }
 }
 
