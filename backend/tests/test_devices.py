@@ -5,7 +5,9 @@
 .
 """
 from __future__ import annotations  # noqa: I001
-from typing import Any, Self
+from typing import Any
+
+from typing_extensions import Self  # typing.Self 是 3.11+; CI 矩阵含 3.10, 回退靠 typing_extensions
 
 import hashlib
 import json
