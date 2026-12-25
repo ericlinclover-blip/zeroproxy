@@ -32,7 +32,7 @@ const I18N = {
     // 待机胶囊 (state.takeover_mode) 与抽屉 (item.wire) 共用同一张表。
     takeoverTitle: { "system-proxy": "无感智能代理", tun: "全局透明接管" },
     takeoverHint: { "system-proxy": "零密码秒连", tun: "含终端 / UDP" },
-    tunWip: "W2 支持 (需管理员授权)",
+    tunNeedsService: "服务未运行 — TUN 需 ZeroProxy 常驻服务，重装客户端可修复",
     zeroParamTitle: "无需填写任何服务器参数",
     zeroParamHint:
       "在面板「设备 → 电脑」点击一键连接，或直接拖入 .zpconnect 文件",
@@ -84,7 +84,7 @@ const I18N = {
     // 审查 MIN-3: 键 = wire 值, 与 zh 块 / 后端 StateView 同源。
     takeoverTitle: { "system-proxy": "Smart Proxy", tun: "System TUN" },
     takeoverHint: { "system-proxy": "Zero-password · Instant", tun: "All TCP / UDP / CLI" },
-    tunWip: "Coming in W2 (needs admin approval)",
+    tunNeedsService: "Service offline — TUN needs the ZeroProxy service; reinstall the client to fix",
     zeroParamTitle: "No server parameters required",
     zeroParamHint:
       'Click Connect in your ZeroProxy panel (Devices → Desktop), or drop a .zpconnect file here.',

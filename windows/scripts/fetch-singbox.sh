@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# 下载并校验内嵌 sing-box (windows-amd64)。
+# 下载并校验内嵌 sing-box (windows-amd64) + wintun.dll (TUN 驱动)。
 #
 # 与 scripts/build-macos-app.sh 的区别: 这里**钉版本 + 验 SHA256**。
 # Mac 构建脚本只按版本名下载不验摘要 (已知缺口), Windows 版补上:
 # 摘要与版本一起钉死在下方常量, 下载后逐一比对, 不符即失败退出。
 # CI windows job 与本地构建都先跑本脚本, 再 tauri build。
+# wintun.dll 单独从 wintun.net 拉 (sing-box 官方 zip 不含), 落在
+# binaries/ 与 sing-box.exe 同目录 —— rust-tun 运行时 LoadLibrary 要求。
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,6 +18,14 @@ SINGBOX_VERSION="${ZP_SINGBOX_VERSION:-1.14.10}"
 SINGBOX_TARGET="windows-amd64"
 # sing-box-1.14.10-windows-amd64.zip 的 SHA256 (2026-12-25 从 GitHub Release 实测)
 EXPECTED_SHA256="d7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77"
+
+# wintun.dll —— TUN 适配器驱动 (sing-box 的 TUN 入站在运行时 LoadLibrary 加载,
+# 必须与 sing-box.exe 同目录)。sing-box 官方 zip 不含它, 单独从 wintun.net 拉。
+WINTUN_VERSION="${ZP_WINTUN_VERSION:-0.14.1}"
+WINTUN_TARBALL="wintun-${WINTUN_VERSION}.zip"
+WINTUN_URL="https://www.wintun.net/builds/${WINTUN_TARBALL}"
+# wintun-0.14.1.zip 的 SHA256 (2026-12-25 与 wintun.net 页面公示值比对一致)
+WINTUN_EXPECTED_SHA256="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
 # ────────────────────────────────────────────────────────────────────────
 
 TARBALL="sing-box-${SINGBOX_VERSION}-${SINGBOX_TARGET}.zip"
@@ -74,4 +84,44 @@ if [[ -z "$FOUND_CRONET" ]]; then
 fi
 cp "$FOUND_CRONET" "$BIN_DIR/libcronet.dll"
 
-echo "    sing-box ${SINGBOX_VERSION} (${SINGBOX_TARGET}) 就绪: $BIN_DIR/"
+# ── wintun.dll (TUN 驱动, 与 sing-box.exe 同目录) ──────────────────────
+if [[ "${ZP_SINGBOX_FORCE:-}" != "1" && -s "$CACHE_DIR/$WINTUN_TARBALL" ]]; then
+  echo "    wintun zip 已缓存: $CACHE_DIR/$WINTUN_TARBALL"
+else
+  echo "==> 下载 $WINTUN_URL"
+  curl -fL --retry 3 --connect-timeout 20 -o "$CACHE_DIR/$WINTUN_TARBALL.part" "$WINTUN_URL"
+  mv "$CACHE_DIR/$WINTUN_TARBALL.part" "$CACHE_DIR/$WINTUN_TARBALL"
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  WINTUN_ACTUAL="$(sha256sum "$CACHE_DIR/$WINTUN_TARBALL" | awk '{print $1}')"
+else
+  WINTUN_ACTUAL="$(shasum -a 256 "$CACHE_DIR/$WINTUN_TARBALL" | awk '{print $1}')"
+fi
+if [[ "$WINTUN_ACTUAL" != "$WINTUN_EXPECTED_SHA256" ]]; then
+  echo "ERROR: wintun SHA256 不符!" >&2
+  echo "  期望: $WINTUN_EXPECTED_SHA256" >&2
+  echo "  实际: $WINTUN_ACTUAL" >&2
+  echo "  文件: $CACHE_DIR/$WINTUN_TARBALL (删除后重跑, 或核对 wintun.net 公示值)" >&2
+  exit 1
+fi
+echo "    wintun SHA256 校验通过: $WINTUN_ACTUAL"
+
+WINTUN_EXTRACT="$CACHE_DIR/extract-wintun-${WINTUN_VERSION}"
+rm -rf "$WINTUN_EXTRACT"
+mkdir -p "$WINTUN_EXTRACT"
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q -o "$CACHE_DIR/$WINTUN_TARBALL" -d "$WINTUN_EXTRACT"
+else
+  powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$CACHE_DIR/$WINTUN_TARBALL' -DestinationPath '$WINTUN_EXTRACT'"
+fi
+
+# zip 内布局: wintun/bin/{amd64,arm,arm64,x86}/wintun.dll —— 只取 amd64。
+FOUND_WINTUN="$(find "$WINTUN_EXTRACT" -type f -path '*amd64*wintun.dll' | head -n 1)"
+if [[ -z "$FOUND_WINTUN" ]]; then
+  echo "ERROR: wintun zip 内未找到 amd64/wintun.dll (TUN 入站运行依赖, resources 打包必需)" >&2
+  exit 1
+fi
+cp "$FOUND_WINTUN" "$BIN_DIR/wintun.dll"
+
+echo "    sing-box ${SINGBOX_VERSION} (${SINGBOX_TARGET}) + wintun ${WINTUN_VERSION} 就绪: $BIN_DIR/"

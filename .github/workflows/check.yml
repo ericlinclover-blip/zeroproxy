@@ -130,9 +130,10 @@ jobs:
       - run: swift test
         working-directory: macos
 
-  # Windows 客户端 (Tauri 2): W1 门禁 —— 钉版 sing-box 下载+SHA256 校验 → cargo test
-  # (在真 Windows 上跑通 cfg(windows) 的 DPAPI/注册表/WinINET 路径与引擎集成测试) →
-  # 构建未签名 NSIS → 制品按后端分发解析器同名 (ZeroProxy-windows-x64.exe) 上传。
+  # Windows 客户端 (Tauri 2): W1 门禁 —— 钉版 sing-box + wintun.dll 下载校验 →
+  # cargo test (真 Windows 跑通 cfg(windows) 的 DPAPI/注册表/WinINET/服务路径) →
+  # 构建 zeroproxy-service.exe (常驻服务, 随 NSIS 打包; 安装钩子注册 SYSTEM 服务,
+  # TUN 免弹窗) → 构建未签名 NSIS → 制品按后端分发解析器同名上传。
   # 未签名是 Eric 拍板 (W1 内测, SmartScreen 警告可接受); 签名位留着: tauri build
   # 读 WINDOWS_CERTIFICATE / WINDOWS_CERTIFICATE_PASSWORD 等 env, 发版时填上即可。
   windows:
@@ -147,6 +148,14 @@ jobs:
       - name: Cargo test (cross-platform core + Windows-only paths)
         run: cargo test
         working-directory: windows/src-tauri
+      - name: Build zeroproxy-service (resident service, bundled as resource)
+        run: cargo build --release --bin zeroproxy-service
+        working-directory: windows/src-tauri
+      - name: Stage service binary into binaries/ (tauri resources)
+        shell: bash
+        run: |
+          cp windows/src-tauri/target/release/zeroproxy-service.exe windows/src-tauri/binaries/
+          ls -la windows/src-tauri/binaries/
       - name: Install tauri-cli
         run: cargo install tauri-cli --version "^2" --locked
       - name: Build unsigned NSIS installer (per-user)

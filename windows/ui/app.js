@@ -664,10 +664,13 @@ function renderDrawer(s) {
     title.textContent = s.takeoverTitle[item.wire] || item.wire;
     const hint = document.createElement("span");
     hint.className = "seg-hint";
-    // 审查 MIN-2: W1 无提权/驱动路径, TUN 点了必失败 —— 按钮禁用 + 明示 W2 支持。
+    // 服务化: TUN 档位依赖常驻服务 (state.service_online) —— 在线即点即切
+    // (SYSTEM 服务起内核, TUN 免弹窗); 离线禁用并明示原因与修复路径。
     if (item.wire === "tun") {
-      b.disabled = true;
-      hint.textContent = s.tunWip;
+      b.disabled = !state.service_online;
+      hint.textContent = state.service_online
+        ? s.takeoverHint[item.wire] || ""
+        : s.tunNeedsService;
     } else {
       hint.textContent = s.takeoverHint[item.wire] || "";
     }

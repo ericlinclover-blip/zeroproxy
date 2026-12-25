@@ -41,6 +41,8 @@ pub struct AppState {
     pub notice: Mutex<Option<String>>,
     /// 应用内自更新状态 (W1-6: 心跳发现新版 → available; 下载/安装 W2)
     pub update_state: Mutex<UpdateState>,
+    /// 常驻服务在线状态 (8s 探测循环更新; TUN 档位据此启用/禁用)
+    pub service_online: Mutex<bool>,
 }
 
 impl Default for AppState {
@@ -54,6 +56,7 @@ impl Default for AppState {
             lang: Mutex::new("zh".to_string()),
             notice: Mutex::new(None),
             update_state: Mutex::new(UpdateState::Idle),
+            service_online: Mutex::new(false),
         }
     }
 }
@@ -76,6 +79,8 @@ pub struct StateView {
     pub lang: String,
     pub notice: Option<String>,
     pub update_state: UpdateState,
+    /// 常驻服务在线 (TUN 档位可用性的前端依据)。
+    pub service_online: bool,
     pub app_version: String,
 }
 
@@ -117,6 +122,7 @@ impl AppState {
             lang: self.lang.lock().unwrap().clone(),
             notice: self.notice.lock().unwrap().clone(),
             update_state: self.update_state.lock().unwrap().clone(),
+            service_online: *self.service_online.lock().unwrap(),
             app_version: crate::APP_VERSION.to_string(),
         }
     }
@@ -157,6 +163,21 @@ impl AppState {
 
     pub fn current_update_state(&self) -> UpdateState {
         self.update_state.lock().unwrap().clone()
+    }
+
+    /// 更新服务在线状态并推快照 (仅变化时 emit —— 8s 探测循环不刷屏)。
+    pub fn set_service_online(&self, app: &AppHandle, online: bool) {
+        let mut cur = self.service_online.lock().unwrap();
+        if *cur == online {
+            return;
+        }
+        *cur = online;
+        drop(cur);
+        self.emit(app);
+    }
+
+    pub fn current_service_online(&self) -> bool {
+        *self.service_online.lock().unwrap()
     }
 
     pub fn set_credential(&self, credential: Option<DeviceCredential>) {

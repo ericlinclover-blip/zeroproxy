@@ -34,6 +34,7 @@ use crate::core::updater::is_newer_semver;
 use crate::platform::network_watch::{self, NetworkWatch};
 use crate::platform::{credential_store, sysinfo, system_proxy};
 use crate::services::panel_client::{PanelClient, PanelError};
+use crate::services::service_bridge::ServiceBridge;
 use crate::services::singbox_engine::{SingBoxEngine, MIXED_PORT};
 use crate::state::{AppState, UpdateState};
 use serde::Serialize;
@@ -127,6 +128,8 @@ impl TelemetryState {
 
 pub struct ConnectionController {
     engine: SingBoxEngine,
+    /// 常驻服务桥 (服务化 TUN 的通信入口; 离线时引擎自动降级子进程模式)。
+    bridge: Arc<ServiceBridge>,
     resource_dir: Option<std::path::PathBuf>,
     telemetry: Arc<Mutex<TelemetryState>>,
     is_syncing: AtomicBool,
@@ -146,11 +149,14 @@ impl ConnectionController {
     /// 构建控制器并接线引擎回调。work_dir = %LOCALAPPDATA%\ZeroProxy。
     pub fn new(app: &AppHandle) -> Self {
         let engine = SingBoxEngine::new(credential_store::app_dir());
+        let bridge = Arc::new(ServiceBridge::new());
+        engine.set_service_bridge(Arc::clone(&bridge));
         let resource_dir = app.path().resource_dir().ok();
         let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let ctl = Self {
             engine,
+            bridge: Arc::clone(&bridge),
             resource_dir,
             telemetry: Arc::clone(&telemetry),
             is_syncing: AtomicBool::new(false),
@@ -201,6 +207,19 @@ impl ConnectionController {
         // manage() 在 setup 里同步完成, 远早于首个 tick。
         ctl.start_background_timers(app);
 
+        // 服务首探: UI 不必等 8s 才有第一帧 (service_online 决定 TUN 档位可用性)。
+        {
+            let bridge0 = Arc::clone(&bridge);
+            let app_bg = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let online =
+                    tokio::task::spawn_blocking(move || bridge0.probe()).await.unwrap_or(false);
+                if let Some(s) = app_bg.try_state::<AppState>() {
+                    s.set_service_online(&app_bg, online);
+                }
+            });
+        }
+
         ctl
     }
 
@@ -235,6 +254,8 @@ impl ConnectionController {
                 let Some(ctl) = app_poll.try_state::<ConnectionController>() else {
                     break;
                 };
+                // 服务探测与 phase 无关 —— 任何阶段都刷新 service_online。
+                ctl.service_probe_tick(&app_poll).await;
                 ctl.refresh_proxy_telemetry(&app_poll).await;
             }
         });
@@ -540,6 +561,9 @@ impl ConnectionController {
                 }
             }
             TakeoverMode::EnhancedTun => {
+                // TUN 本体由常驻服务里的 sing-box 接管 (SYSTEM 身份, 配置带
+                // auto_route/strict_route, 起停零弹窗); 客户端这里只还原系统
+                // 代理, 避免代理与 TUN 双重接管。服务化前后语义一致。
                 if let Err(e) = system_proxy::disable() {
                     log::warn!("系统代理还原失败: {e}");
                 }
@@ -812,6 +836,19 @@ impl ConnectionController {
     }
 
     /// 对齐 Mac refreshProxyTelemetry (8s 轮询): 内核存活检查 + 当前节点查询。
+    /// 服务探测 (8s tick + 启动首帧): 刷新 service_online —— 前端 TUN 档位
+    /// 启用/禁用的依据。probe 是本地管道调用 (服务不在时 CreateFile 立即失败,
+    /// 不拖 tick); spawn_blocking 包裹避免阻塞异步运行时。
+    async fn service_probe_tick(&self, app: &AppHandle) {
+        let bridge = Arc::clone(&self.bridge);
+        let online = tokio::task::spawn_blocking(move || bridge.probe())
+            .await
+            .unwrap_or(false);
+        if let Some(s) = app.try_state::<AppState>() {
+            s.set_service_online(app, online);
+        }
+    }
+
     pub async fn refresh_proxy_telemetry(&self, app: &AppHandle) {
         let state = app.state::<AppState>();
         if state.current_phase() != ConnectionPhase::Connected {

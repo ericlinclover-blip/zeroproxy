@@ -37,12 +37,18 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": ["binaries/sing-box.exe", "binaries/libcronet.dll"],
+    "resources": [
+      "binaries/sing-box.exe",
+      "binaries/libcronet.dll",
+      "binaries/zeroproxy-service.exe",
+      "binaries/wintun.dll"
+    ],
     "windows": {
       "nsis": {
         "installMode": "currentUser",
         "languages": ["SimpChinese", "English"],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "./installer-hooks.nsh"
       }
     },
     "shortDescription": "ZeroProxy 客户端",

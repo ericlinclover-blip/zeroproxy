@@ -13,6 +13,13 @@ rust-version = "1.77"
 name = "zeroproxy_windows_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# 常驻服务 (SYSTEM) —— 与 Tauri 主程序同 crate 共享 rpc/引擎代码。
+# 安装时由 NSIS hook 调 `zeroproxy-service.exe install` 自举注册;
+# 之后客户端经命名管道与之通信, TUN 以 SYSTEM 身份起停内核, 运行期零 UAC。
+[[bin]]
+name = "zeroproxy-service"
+path = "src/bin/zeroproxy-service.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -42,6 +49,8 @@ tokio-tungstenite = { version = "0.26", default-features = false, features = ["c
 futures-util = "0.3"
 
 sha2 = "0.10"
+# 服务化: 管道 RPC 逐帧签名 (HMAC-SHA256, key = MachineGuid+用户SID 派生的每用户令牌)。
+hmac = "0.12"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"

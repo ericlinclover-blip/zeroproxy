@@ -14,11 +14,18 @@
 //!   嵌套 now 下钻; 延迟 = history 末条 delay > 0;
 //! - 延迟探测: /group/♻️ 自动选择/delay?url=…generate_204&timeout=4000。
 //!
+//! 服务化 (Windows): 桥接 Arc<ServiceBridge> 在线时, start/stop/is_running 走
+//! 常驻服务路径 —— 内核由 SYSTEM 服务起停 (TUN 免弹窗), 配置经管道送达,
+//! check 在服务侧做; 就绪等待/流量/延迟仍走 127.0.0.1 回环 (跨会话不变)。
+//! 服务离线 → 自动降级本地子进程模式, 功能不缺失。
+//!
 //! 进程管理用 std::process (跨平台), 二进制定位在 macOS 开发机上可回落
 //! /opt/homebrew/bin/sing-box 便于联调; Windows 上按 bundle.resources 布局找。
 
 use crate::core::config_patch::{self, ConfigPatchError, PatchOptions};
 use crate::core::routing::TakeoverMode;
+use crate::services::rpc;
+use crate::services::service_bridge::ServiceBridge;
 use futures_util::StreamExt;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -79,6 +86,11 @@ struct EngineInner {
     config_path: PathBuf,
     cache_db_path: PathBuf,
     log_path: PathBuf,
+    /// 服务桥 (Some = 服务化可用; 在线时 start/stop/is_running 走服务路径)。
+    bridge: Option<Arc<ServiceBridge>>,
+    /// 服务化模式当前会话 id —— engine_exited 事件的身份守卫
+    /// (服务跨客户端重启存活, 世代号不通用, 只认会话 id)。
+    service_session: String,
 }
 
 pub struct SingBoxEngine {
@@ -103,6 +115,8 @@ impl SingBoxEngine {
                 config_path,
                 cache_db_path,
                 log_path,
+                bridge: None,
+                service_session: String::new(),
             })),
             traffic_cb: Arc::new(Mutex::new(None)),
             exit_cb: Arc::new(Mutex::new(None)),
@@ -121,8 +135,39 @@ impl SingBoxEngine {
         *self.exit_cb.lock().unwrap() = Some(cb);
     }
 
-    /// 内核是否在跑 (对齐 Mac isRunning)。
+    /// 装服务桥 (控制器启动后调用)。退出回调在此注册: 服务的 engine_exited
+    /// 事件 → 会话守卫 + intentional_stop 守卫 → exit_cb (与本地退出监视同语义)。
+    pub fn set_service_bridge(&self, bridge: Arc<ServiceBridge>) {
+        let inner = Arc::clone(&self.inner);
+        let exit_cb = Arc::clone(&self.exit_cb);
+        bridge.set_exit_callback(Arc::new(move |code, session| {
+            let accepted = {
+                let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                !session.is_empty() && guard.service_session == session && !guard.intentional_stop
+            };
+            if !accepted {
+                return;
+            }
+            if let Some(cb) = exit_cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                cb(code);
+            }
+        }));
+        self.lock().bridge = Some(bridge);
+    }
+
+    /// 内核是否在跑 (对齐 Mac isRunning)。服务化在线 → 问服务; 否则查本地子进程。
     pub fn is_running(&self) -> bool {
+        let bridge = {
+            let guard = self.lock();
+            guard
+                .bridge
+                .as_ref()
+                .filter(|b| b.online())
+                .map(Arc::clone)
+        };
+        if let Some(bridge) = bridge {
+            return bridge.engine_running().unwrap_or(false);
+        }
         let mut guard = self.lock();
         match guard.process.as_mut() {
             Some(child) => match child.try_wait() {
@@ -180,8 +225,6 @@ impl SingBoxEngine {
         takeover: TakeoverMode,
         resource_dir: Option<&Path>,
     ) -> Result<(), EngineError> {
-        let binary = Self::locate_binary(resource_dir).ok_or(EngineError::BinaryMissing)?;
-
         // 旧内核必须确认停干净 (对齐 Mac: guard stop())
         if !self.stop() {
             return Err(EngineError::StartFailed(
@@ -191,6 +234,31 @@ impl SingBoxEngine {
 
         // 每会话新 secret (对齐 Mac UUID 去横线)
         let api_secret = uuid::Uuid::new_v4().simple().to_string();
+
+        // 服务化: 桥在线 → 内核由常驻服务起停 (TUN 免弹窗), 本地二进制不需要
+        let service_bridge = {
+            let guard = self.lock();
+            guard
+                .bridge
+                .as_ref()
+                .filter(|b| b.online())
+                .map(Arc::clone)
+        };
+        if let Some(bridge) = service_bridge {
+            let session = uuid::Uuid::new_v4().to_string();
+            return self
+                .start_service(
+                    &bridge,
+                    &session,
+                    raw_server_config,
+                    panel_host,
+                    takeover,
+                    &api_secret,
+                )
+                .await;
+        }
+
+        let binary = Self::locate_binary(resource_dir).ok_or(EngineError::BinaryMissing)?;
 
         let (config_path, cache_db_path, log_path) = {
             let mut guard = self.lock();
@@ -292,6 +360,76 @@ impl SingBoxEngine {
         Ok(())
     }
 
+    /// 服务化启动: 配置经管道送服务, 服务侧做 check + spawn;
+    /// 就绪/流量/延迟走回环 (跨会话不变, 与本地模式同款)。
+    async fn start_service(
+        &self,
+        bridge: &Arc<ServiceBridge>,
+        session: &str,
+        raw_server_config: &[u8],
+        panel_host: &str,
+        takeover: TakeoverMode,
+        api_secret: &str,
+    ) -> Result<(), EngineError> {
+        // cache_db 落服务侧工作目录 (%PROGRAMDATA%\ZeroProxy —— SYSTEM 可写;
+        // 客户端进程对服务目录只有读权限, 缓存必须放服务侧)
+        let cache_db = bridge
+            .service_work_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("zeroproxy-service"))
+            .join("singbox-cache.db");
+        let cache_db_str = cache_db.to_string_lossy().into_owned();
+        let patched = config_patch::patch_config(
+            raw_server_config,
+            &PatchOptions {
+                panel_host,
+                takeover,
+                api_secret,
+                cache_db_path: &cache_db_str,
+            },
+        )?;
+        let config_b64 = rpc::encode_config_b64(&patched);
+
+        {
+            let mut guard = self.lock();
+            guard.intentional_stop = false;
+            guard.api_secret = api_secret.to_string();
+            guard.generation += 1;
+            guard.service_session = session.to_string();
+        }
+
+        // 服务侧 check + spawn (阻塞管道调用 → spawn_blocking;
+        // start_engine Err = 校验未通过或启动失败, 服务侧已如实带回)
+        let b = Arc::clone(bridge);
+        let b64 = config_b64;
+        let s = session.to_string();
+        let started = tokio::task::spawn_blocking(move || b.start_engine(&b64, &s))
+            .await
+            .map_err(|e| EngineError::StartFailed(e.to_string()))?;
+        if started.is_err() {
+            let mut guard = self.lock();
+            guard.intentional_stop = true;
+            guard.service_session.clear();
+        }
+        started.map_err(EngineError::StartFailed)?;
+
+        // 等待就绪 (轮询 /version —— 回环跨会话可达, 与本地模式同款)
+        let ready = self.wait_until_ready(Duration::from_millis(4500)).await;
+        if !ready {
+            let tail = self.read_log_tail();
+            self.stop();
+            return Err(EngineError::StartFailed(if tail.is_empty() {
+                "本地内核未在预期时间内响应".to_string()
+            } else {
+                tail
+            }));
+        }
+
+        // 流量 WebSocket (回环, 与本地模式同款)
+        self.start_traffic_stream();
+
+        Ok(())
+    }
+
     /// 停止内核。返回「是否确认已经停干净」—— 调用方必须据此如实上报状态。
     /// 同步停止并确认内核退出。
     ///
@@ -302,13 +440,37 @@ impl SingBoxEngine {
     /// 已持 op_lock, 串行化本就是目的。真机若观察到 UI 卡顿再改 Arc +
     /// spawn_blocking。
     pub fn stop(&self) -> bool {
-        let mut guard = self.lock();
-        guard.intentional_stop = true;
-        guard.generation += 1;
-        if let Some(flag) = guard.traffic_stop.take() {
-            flag.store(true, Ordering::SeqCst);
+        // 簿记 (两模式共用) + 抽出服务桥
+        let service_bridge = {
+            let mut guard = self.lock();
+            guard.intentional_stop = true;
+            guard.generation += 1;
+            if let Some(flag) = guard.traffic_stop.take() {
+                flag.store(true, Ordering::SeqCst);
+            }
+            guard.bridge.as_ref().map(Arc::clone)
+        };
+
+        // 服务化: 内核在服务里。RPC 必须在锁外做 —— 服务停内核时会推
+        // engine_exited, 桥读线程要拿引擎锁分发事件; 持锁等应答会互等到超时。
+        let mut service_stopped: Option<bool> = None;
+        if let Some(bridge) = service_bridge {
+            if !bridge.online() {
+                // 服务离线: 内核命运不可控 (服务侧 Job Object 收孤儿),
+                // 视为已停放行; 端口真被占时下次 start 以就绪失败暴露。
+                self.lock().service_session.clear();
+                service_stopped = Some(true);
+            } else {
+                let stopped = bridge.stop_engine();
+                if stopped {
+                    self.lock().service_session.clear();
+                }
+                service_stopped = Some(stopped);
+            }
         }
-        let mut stopped = true;
+
+        let mut guard = self.lock();
+        let mut stopped = service_stopped.unwrap_or(true);
         if let Some(child) = guard.process.as_mut() {
             let exited = matches!(child.try_wait(), Ok(Some(_)));
             if !exited {
@@ -448,8 +610,18 @@ impl SingBoxEngine {
     }
 
     /// 日志尾 4 行 (启动失败时如实上报用, 对齐 Mac readLogTail)。
+    /// 服务化在线 → 读服务侧工作目录的日志 (%PROGRAMDATA% 用户可读)。
     fn read_log_tail(&self) -> String {
-        let path = self.lock().log_path.clone();
+        let path = {
+            let guard = self.lock();
+            match guard.bridge.as_ref().filter(|b| b.online()) {
+                Some(b) => match b.service_work_dir() {
+                    Some(dir) => dir.join("singbox.log"),
+                    None => guard.log_path.clone(),
+                },
+                None => guard.log_path.clone(),
+            }
+        };
         let Ok(text) = std::fs::read_to_string(&path) else {
             return String::new();
         };
