@@ -1883,6 +1883,23 @@ export const DICT = Object.freeze({
   "代理已完成基础自检，正在配置管理界面": "Proxy basic self-check passed; configuring the admin UI",
   "代理已完成基础自检，正在完善性能模式": "Proxy basic self-check passed; refining performance modes",
   "安装流程已完成，请验证实际出网": "Installation complete — verify actual internet access",
+  // ---- W3 词典补齐第 3 轮: 浏览器实测真实缺口 (属性/拼接节点/后端标签, 2026-12-26) ----
+  // status.js:156 节点开关 title
+  "点击停用": "Click to disable",
+  "点击启用": "Click to enable",
+  // router_client.py:225-230 arch 标签 (设备区 tag-chip 与 client-hint 复用)
+  "ARMv6 (arm1176 等老设备)": "ARMv6 (older devices such as arm1176)",
+  "MIPS (大端)": "MIPS (big-endian)",
+  "MIPSel (小端)": "MIPSel (little-endian)",
+  "MIPS64 (大端)": "MIPS64 (big-endian)",
+  // dashboard.js:289 设备徽章图例 title
+  "在线 = 最近有心跳回报的设备；已登记 = 已配对录入面板的设备（不一定在线）。与「设备」页、导航徽章同一口径。": "Online = devices that recently reported a heartbeat; registered = devices paired into the panel (not necessarily online). Same definition as the Devices page and the nav badge.",
+  // diag.js:121 诊断卡空态 note
+  "还没运行过诊断。点顶部「诊断」单独检查, 或点本卡「全部运行」一次跑完诊断、节点探测与目标端点检测。": "No diagnostics run yet. Use \"Diagnostics\" in the top bar for a single check, or \"Run all\" on this card to run diagnostics, node probes and target endpoint checks in one pass.",
+  // index.html:603 诊断卡说明 note
+  "用顶部「诊断」或本卡「全部运行」发起检查；结果与检查时间会保存，刷新页面后仍显示上次结果。": "Run checks with \"Diagnostics\" in the top bar or \"Run all\" on this card; results and check times are saved and remain visible after a page refresh.",
+  // index.html:421 分流预览筛选框 placeholder (aria-label「筛选预览结果」基线 :1250 已有)
+  "筛选结果：域名 / 策略组 / 规则": "Filter results: domain / policy group / rule",
 });
 
 export const PATTERNS = Object.freeze([
@@ -2028,6 +2045,24 @@ export const PATTERNS = Object.freeze([
   { "src": "^来源: (.*?)$", "en": "Source: $1" },
   { "src": "^内核 (.*?) · 服务、证书与安全配置状态良好$", "en": "Core $1 · service, certificate and security config look healthy" },
   { "src": "^(.*?)服务、证书与安全配置状态良好$", "en": "$1 service, certificate and security config look healthy" },
+  // ---- W3 词典补齐第 3 轮: 浏览器实测真实缺口 (拼接节点/属性/后端串, 2026-12-26) ----
+  // clients.js:200-202 「(ver)。 先让面板取回来…」— </b> 之后与模板换行拼成单一文本节点
+  { "src": "^\\((.*?)\\)。 先让面板取回来, 安装命令就不会卡在\"下载代理内核\"那一步 \\(取一次, 之后所有路由器复用\\):$", "en": "($1). Have the panel fetch it first; the install command then won't stall at the \"download proxy core\" step (fetch once, every router reuses it afterwards):" },
+  // chain.js:167-169 hysteria 二进制 note — <b>hysteria</b> 之后拼接节点整句
+  { "src": "^二进制 —— 勾了内层 QUIC 也起不来 \\(那半个 UDP 端口不会有任何东西在监听\\)。装上之后再回来「保存并应用」一次即可, 配对码不用换。$", "en": "The binary — with inner QUIC ticked it still won't start (nothing would listen on that half of the UDP port). Install it, then come back and hit \"Save & apply\" once; the pairing code stays unchanged." },
+  // clients.js:251-254 zpcore 已准备 hint — arch 列表 (捕获组经递归走分割器) + 尾句整节点
+  { "src": "^\\((.*?)\\) —— 这些架构的路由器 装机时会自动装上, 管理界面由它自己发, 不再依赖固件 Web 服务器。$", "en": "($1) — routers on these architectures get zpcore installed automatically at setup; it serves the admin UI itself, no longer depending on the firmware web server." },
+  // traffic.js:756 「N 天前更新」— DICT 的 $1 键是死键, 需要正则形态;
+  // 复合串「N 天前更新 · 服务器 Geo 规则已启用」经下方 服务器 Geo 规则 规则 $1 递归命中本规则。
+  { "src": "^(.*?) 天前更新$", "en": "Updated $1 d ago" },
+  // audit.js:37 合并计数 title (属性)
+  { "src": "^短时间内重复 (.*?) 次, 已合并计数$", "en": "Repeated $1 time(s) in a short window; counts merged" },
+  // services.py:1711 后端 detail f-string (UDP N 监听中/未监听); apply.py:654 端口清单
+  { "src": "^UDP (.*?) 监听中$", "en": "UDP $1 listening" },
+  { "src": "^UDP (.*?) 未监听$", "en": "UDP $1 not listening" },
+  { "src": "^以下端口未监听: (.*?)$", "en": "Ports not listening: $1" },
+  // audit.js:32 auditDay 日期桥接 — 渲染侧已改 currentLang() locale, 此规则兜底切换瞬间的旧节点
+  { "src": "^(\\d{4})年(\\d{1,2})月(\\d{1,2})日$", "en": "$1-$2-$3" },
   // format.js fmtTime 相对时间 (无空格形态; 供捕获组递归翻译, 如「到期 20分钟」)
   { "src": "^(\\d+)天 (\\d+)小时$", "en": "$1d $2h" },
   { "src": "^(\\d+)小时 (\\d+)分$", "en": "$1h $2m" },

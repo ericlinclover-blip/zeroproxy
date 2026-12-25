@@ -29,7 +29,7 @@ function auditDay(ts) {
     a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   if (same(d, now)) return "今天";
   if (same(d, new Date(now.getTime() - 86400000))) return "昨天";
-  return d.toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" });
+  return d.toLocaleDateString(currentLang() === "en" ? "en-US" : "zh-CN", { year: "numeric", month: "long", day: "numeric" });
 }
 
 function auditRow(e) {
@@ -210,4 +210,5 @@ export function renderAudit(entries, facets, stats, more) {
 import { $, esc, escAttr, toast } from "../lib/dom.js";
 import { openConfirm } from "../lib/dialog.js";
 import { fmtTime } from "../lib/format.js";
+import { currentLang } from "../lib/i18n.js";
 import { api } from "../lib/api.js";
