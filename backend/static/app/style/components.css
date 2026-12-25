@@ -533,6 +533,10 @@ dialog.modal-mask::backdrop { background: transparent; }
 }
 .qr-link.masked { cursor: pointer; }
 .qr-link.masked:hover { color: var(--text); }
+/* 订阅区三行 (#sub-*) 与 QR 弹窗同走 renderSubLink 打码: masked 类承载可点语义,
+ * 这里补指针/悬停 affordance —— 否则类在、样式不命中, 用户看不出这三行可点切换。 */
+.fmt-row .val.masked { cursor: pointer; }
+.fmt-row .val.masked:hover { color: var(--text); }
 /* 维护区危险区: 危险按钮默认折叠, 展开才见 (防误触); 确认弹窗照旧。
  * summary 用虚线药丸承载指针 affordance; 开合走原生 details (键盘可达)。 */
 .danger-zone { display: inline-flex; flex-direction: column; align-items: flex-start; }

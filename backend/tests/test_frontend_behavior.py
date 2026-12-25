@@ -7,6 +7,25 @@ import shutil
 import subprocess
 
 
+def _cut(text: str, start: str, end: str, what: str) -> str:
+    """从 text 截出 [start 锚点, end 锚点) 的源码切片; 锚点失效时报明确错误。.
+
+    截出来的是测试要「真跑」的源码片段 (不复制逻辑, 直接抽被测文件)。上游格式
+    微调 (引号/换行/函数顺序) 会让锚点找不到 —— 报错应告诉维护者哪个锚点失效了,
+    而不是裸 ValueError / 空切片导致的 node ReferenceError。
+    """
+    try:
+        i = text.index(start)
+        j = text.index(end, i)
+    except ValueError:
+        msg = (
+            f"测试切片锚点失效 ({what}): 源码里找不到 {start!r} 或其后的 {end!r} —— "
+            "若只是格式微调, 请同步更新本测试的切片锚点"
+        )
+        raise AssertionError(msg) from None
+    return text[i:j]
+
+
 def test_apply_strip_creates_its_initial_structure(tmp_path: Any) -> Any:  # noqa: ANN401
     """The first background-job render must work while #apply-strip is empty."""
     jobs_js = os.path.normpath(
@@ -339,7 +358,7 @@ def test_subscription_token_masked_by_default_and_reveal_on_click(tmp_path: Any)
     from pathlib import Path  # noqa: PLC0415
     source = (Path(__file__).parents[1] / "static/app/lib/dialog.js").read_text()
     # 1) maskSubToken 是纯函数: 只打码 /sub/<token> 的令牌段, 其它链接原样返回。
-    snippet = source[source.index("const SUB_TOKEN_RE"):source.index("export function openQr")]
+    snippet = _cut(source, "const SUB_TOKEN_RE", "export function openQr", "dialog 打码助手切片")
     script = tmp_path / "mask.mjs"
     script.write_text("""
 import assert from 'node:assert/strict';
@@ -398,7 +417,7 @@ def test_masked_link_toggles_both_ways_and_danger_zone_collapsed(tmp_path: Any) 
     from pathlib import Path  # noqa: PLC0415
     source = (Path(__file__).parents[1] / "static/app/lib/dialog.js").read_text()
     # 抽 打码正则 + renderSubLink, node shim 下跑真实助手 (不复制逻辑)。
-    snippet = source[source.index("const SUB_TOKEN_RE"):source.index("export function openQr")]
+    snippet = _cut(source, "const SUB_TOKEN_RE", "export function openQr", "dialog 打码助手切片")
     script = tmp_path / "toggle.mjs"
     script.write_text("""
 import assert from 'node:assert/strict';
@@ -469,10 +488,9 @@ def test_subscription_rows_render_masked_by_default(tmp_path: Any) -> Any:  # no
     dialog = (Path(__file__).parents[1] / "static/app/lib/dialog.js").read_text()
     dash = (Path(__file__).parents[1] / "static/app/views/dashboard.js").read_text()
     # 抽 dialog.js 的 maskSubToken + renderSubLink (公共助手)。
-    helper = dialog[dialog.index("const SUB_TOKEN_RE"):dialog.index("export function openQr")]
-    # 抽 dashboard.js 的订阅行渲染块 (首个 `});` 即块尾; 回调体内无 `});`)。
-    start = dash.index('["base64", "clash", "singbox"].forEach')
-    row_block = dash[start:dash.index("});", start) + 3]
+    helper = _cut(dialog, "const SUB_TOKEN_RE", "export function openQr", "dialog maskSubToken + renderSubLink 切片")
+    # 抽 dashboard.js 的订阅行渲染块 (含块尾 `});`; 回调体内无 `});`)。
+    row_block = _cut(dash, '["base64", "clash", "singbox"].forEach', "});", "dashboard 订阅行渲染块") + "});"
     script = tmp_path / "rows.mjs"
     script.write_text("""
 import assert from 'node:assert/strict';
@@ -504,6 +522,7 @@ for (const fmt of ["base64", "clash", "singbox"]) {
   assert.ok(el.textContent.startsWith("https://us.i3.pub/panel/sub/AbCd"));
   assert.equal(el.dataset.maskable, "1");
   assert.ok(el.classList.contains("masked"), fmt + " 缺 .masked");
+  assert.ok(!el.title.includes(TOKEN), fmt + " title 漏令牌");
 }
 // 点击 Base64 行展开完整链接; 再点收回打码 (双向切换)
 const b64 = $("#sub-base64");
@@ -520,3 +539,7 @@ console.log("rows OK");
     result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
     assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101
     assert "rows OK" in result.stdout  # noqa: S101
+    # affordance 钉: 三行的 masked 类必须有命中的 cursor 样式 —— 类在、样式不命中,
+    # 用户就看不出这三行可点切换 (审查 25fedfc 建议 #1 的回归钉)。
+    css = (Path(__file__).parents[1] / "static/app/style/components.css").read_text()
+    assert ".fmt-row .val.masked { cursor: pointer; }" in css  # noqa: S101
