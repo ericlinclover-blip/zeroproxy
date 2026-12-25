@@ -811,7 +811,16 @@ impl ConnectionController {
         }
         self.engine.trigger_delay_probe().await;
         self.refresh_proxy_telemetry(app).await;
-        state.set_phase(app, ConnectionPhase::Connected);
+        // 审查 OBS-新4: probe/refresh 窗口可达秒级 —— 其间用户点断开时
+        // disconnect 会停引擎并置 Disconnected (它接受 Reconnecting),
+        // 无复查直接置 Connected 会覆盖回「已连接」假象。锁内复查
+        // 仍为 Reconnecting 才置位; 已断开/已自愈接管则让位。
+        {
+            let _guard = self.op_lock.lock().await;
+            if state.current_phase() == ConnectionPhase::Reconnecting {
+                state.set_phase(app, ConnectionPhase::Connected);
+            }
+        }
         self.heartbeat_tick(app).await;
     }
 
