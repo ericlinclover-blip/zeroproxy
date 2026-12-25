@@ -47,10 +47,11 @@ def test_xray_fallback_relations() -> None:
     assert nets == sorted(nets, key=lambda n: (n.version, int(n.network_address)))  # noqa: S101
 
 
-def test_dae_fallback_is_preview_minus_v6_loopback() -> None:
-    """Dae 回退 = preview − ::1/128 (历史形态; 补齐与否待拍板, 见执行记录)。."""
+def test_dae_fallback_equals_preview_full_set() -> None:
+    """Dae 回退 = preview 全集 (2026-12-25 拍板补齐 ::1/128, 与 geoip:private 语义对齐)。."""
     preview = {str(n) for n in cidrs.PREVIEW_LOCAL_NETS}
-    assert set(cidrs.DAE_DIP_FALLBACK) == preview - {"::1/128"}  # noqa: S101
+    assert set(cidrs.DAE_DIP_FALLBACK) == preview  # noqa: S101
+    assert "::1/128" in cidrs.DAE_DIP_FALLBACK  # noqa: S101
 
 
 def test_geo_rules_fallback_matches_single_source(home: Any) -> Any:  # noqa: ANN401, ARG001
@@ -70,7 +71,7 @@ def test_dae_render_fallback_dip_line(home: Any) -> Any:  # noqa: ANN401, ARG001
     body, _ = dae_config.render(state, "https://panel.example", geo=False)
     assert (  # noqa: S101
         "dip(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, "
-        "169.254.0.0/16, 'fc00::/7', 'fe80::/10') -> direct"
+        "169.254.0.0/16, '::1/128', 'fc00::/7', 'fe80::/10') -> direct"
     ) in body
 
 

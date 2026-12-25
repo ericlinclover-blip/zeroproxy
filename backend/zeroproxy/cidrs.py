@@ -18,12 +18,12 @@ share_links 预览 (8 条)、devices 局域网判定 (8 条, 与预览同内容)
   回退: 在 preview 之上加本段/CGNAT/组播/保留 (v4) 与未指定/组播 (v6)。Xray 会把
   IPv4-mapped 地址归一成 IPv4 再解析 CIDR, 所以 v4 段也覆盖了 mapped 私网目标。
 
-* DAE_DIP_FALLBACK —— dae 在 geo=False 时的 dip 回退: preview 减 ::1/128。历史形态:
-  dae 自己的 geoip:private 含 ::1, 回退名单却一直没有它 —— 补不补齐待拍板 (见
-  Wave B2 执行记录第 3 项), 本波只收敛、不改行为。
+* DAE_DIP_FALLBACK —— dae 在 geo=False 时的 dip 回退: 与 preview 同全集 (2026-12-25
+  拍板补齐 ::1/128)。历史形态曾缺 v6 回环, 而 dae 自己的 geoip:private 含 ::1 ——
+  降级分支与正常分支语义不一致; 现已对齐。
 
 集合关系 (对账测试钉住):
-  dae == preview − {::1/128};
+  dae == preview;
   xray ⊇ preview, 且 xray − preview == {0.0.0.0/8, 100.64.0.0/10, 224.0.0.0/4,
   240.0.0.0/4, ::/128, ff00::/8}。
 """
@@ -40,8 +40,8 @@ PREVIEW_LOCAL_NETS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = 
     ipaddress.ip_network(s) for s in _CORE_V4 + _CORE_V6
 )
 
-#: dae dip 回退 = preview 去掉 ::1/128 (历史形态, 见模块 docstring 第三条)。
-DAE_DIP_FALLBACK: tuple[str, ...] = tuple(s for s in _CORE_V4 + _CORE_V6 if s != "::1/128")
+#: dae dip 回退 = preview 全集 (2026-12-25 拍板补齐 ::1/128, 见模块 docstring 第三条)。
+DAE_DIP_FALLBACK: tuple[str, ...] = tuple(_CORE_V4 + _CORE_V6)
 
 #: xray 在 preview 之上追加的段: 本段/CGNAT/组播/保留 (v4), 未指定/组播 (v6)。
 _XRAY_EXTRA = ("0.0.0.0/8", "100.64.0.0/10", "224.0.0.0/4", "240.0.0.0/4", "::/128", "ff00::/8")
