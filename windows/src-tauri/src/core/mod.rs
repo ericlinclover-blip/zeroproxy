@@ -8,3 +8,4 @@ pub mod pairing;
 pub mod phase;
 pub mod routing;
 pub mod strings;
+pub mod updater;

@@ -116,6 +116,18 @@ async fn unpair(app: AppHandle) -> state::StateView {
     state::snapshot_of(&app)
 }
 
+/// 手动检查更新 (对齐 Mac checkForUpdates(userInitiated: true))。
+#[tauri::command]
+async fn check_for_updates(app: AppHandle) -> state::StateView {
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.check_for_updates(&app_bg, true).await;
+        }
+    });
+    state::snapshot_of(&app)
+}
+
 /// 遥测快照 (节点/延迟/速率/时长/速率历史)。
 #[tauri::command]
 fn get_telemetry(app: AppHandle) -> services::connection_controller::TelemetryView {
@@ -198,6 +210,7 @@ pub fn run() {
             sync_now,
             reprobe_now,
             unpair,
+            check_for_updates,
             get_telemetry,
         ])
         .setup(|app| {

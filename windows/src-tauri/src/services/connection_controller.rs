@@ -17,19 +17,25 @@
 //! - handle_network_shift: 仅 connected; phase reconnecting; 重指代理;
 //!   内核掉了 → recover_after_drop; 否则探测+遥测+connected+心跳。
 //! - heartbeat_tick: actual = connected && 内核在跑; rev 不同 → 更新+保存+(connected)热重载;
+//!   windows_app 比本机新且不在忙 → updateState=available (更新提示, W2 才自更新);
 //!   Revoked → 静默断开+清凭据+unpaired; 瞬时错误静默 (下次心跳自动重试)。
+//! - start_background_timers: 心跳 25s + 遥测轮询 8s (Mac startBackgroundTimers) +
+//!   网络变化监视 (出口探测 1s 采样, 去抖 1.4s → handle_network_shift)。
+//! - check_for_updates: 对齐 checkForUpdates(userInitiated:) —— 手动检查+提示。
 //! - show_notice: 3.6s 自动清除 (世代号防止旧提示清掉新提示)。
 
 use crate::core::{credential::DeviceCredential, phase::ConnectionPhase, routing::{RoutingMode, TakeoverMode}, strings};
+use crate::core::updater::is_newer_semver;
+use crate::platform::network_watch::{self, NetworkWatch};
 use crate::platform::{credential_store, sysinfo, system_proxy};
 use crate::services::panel_client::{PanelClient, PanelError};
 use crate::services::singbox_engine::{SingBoxEngine, MIXED_PORT};
-use crate::state::AppState;
+use crate::state::{AppState, UpdateState};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// 速率历史样本数 (对齐 Mac rateHistory 28)。
@@ -114,6 +120,8 @@ pub struct ConnectionController {
     is_probing: AtomicBool,
     is_recovering: AtomicBool,
     notice_gen: AtomicU64,
+    /// 后台循环 (心跳/遥测轮询/网络监视) 的停机开关 —— cleanup 时置位。
+    shutdown: Arc<AtomicBool>,
 }
 
 impl ConnectionController {
@@ -122,6 +130,7 @@ impl ConnectionController {
         let engine = SingBoxEngine::new(credential_store::app_dir());
         let resource_dir = app.path().resource_dir().ok();
         let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
+        let shutdown = Arc::new(AtomicBool::new(false));
         let ctl = Self {
             engine,
             resource_dir,
@@ -130,6 +139,7 @@ impl ConnectionController {
             is_probing: AtomicBool::new(false),
             is_recovering: AtomicBool::new(false),
             notice_gen: AtomicU64::new(0),
+            shutdown: Arc::clone(&shutdown),
         };
 
         // 流量回调: sing-box traffic WS 帧 {up,down} → 遥测 + 推前端。
@@ -167,7 +177,68 @@ impl ConnectionController {
             }));
         }
 
+        // 后台定时器 (对齐 Mac startBackgroundTimers): 心跳 25s / 遥测轮询 8s /
+        // 网络变化监视 1s 轮询。循环每个 tick 用 try_state 取控制器 ——
+        // manage() 在 setup 里同步完成, 远早于首个 tick。
+        ctl.start_background_timers(app);
+
         ctl
+    }
+
+    /// 对齐 Mac startBackgroundTimers() (25s 心跳 + 8s 代理轮询),
+    /// 另加 Windows 侧网络变化监视 (NWPathMonitor 的近似, 见 platform::network_watch)。
+    fn start_background_timers(&self, app: &AppHandle) {
+        // ── 心跳循环: 25s 一次 (Mac heartbeatTimer)。
+        let shutdown = Arc::clone(&self.shutdown);
+        let app_hb = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(25)).await;
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Some(ctl) = app_hb.try_state::<ConnectionController>() else {
+                    break;
+                };
+                ctl.heartbeat_tick(&app_hb).await;
+            }
+        });
+
+        // ── 遥测轮询: 8s 一次 (Mac proxyPollTimer; 内含内核存活检查 + 自愈)。
+        let shutdown = Arc::clone(&self.shutdown);
+        let app_poll = app.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Some(ctl) = app_poll.try_state::<ConnectionController>() else {
+                    break;
+                };
+                ctl.refresh_proxy_telemetry(&app_poll).await;
+            }
+        });
+
+        // ── 网络变化监视: 1s 采样出口签名, 去抖 1.4s 后通知 (Mac NetworkWatcher)。
+        let shutdown = Arc::clone(&self.shutdown);
+        let app_net = app.clone();
+        let mut watch = NetworkWatch::new();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(network_watch::POLL_INTERVAL).await;
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                let sig = network_watch::current_signature();
+                if watch.observe(&sig, Instant::now()) {
+                    let Some(ctl) = app_net.try_state::<ConnectionController>() else {
+                        break;
+                    };
+                    ctl.handle_network_shift(&app_net).await;
+                }
+            }
+        });
     }
 
     pub fn engine(&self) -> &SingBoxEngine {
@@ -744,10 +815,83 @@ impl ConnectionController {
                 }
             }
         }
+
+        // 更新提示 (Mac sendHeartbeatTick 的 mac_app 分支): 面板下发了更新的
+        // windows_app 且不在忙 → updateState = available (W1 只提示; 下载/安装 W2)。
+        if let Some(windows_app) = reply.windows_app.as_ref() {
+            if !state.current_update_state().is_busy()
+                && is_newer_semver(&windows_app.version, crate::APP_VERSION)
+            {
+                let download_path = windows_app
+                    .download_path
+                    .clone()
+                    .unwrap_or_else(|| "/c/windows/app/download".to_string());
+                state.set_update_state(
+                    app,
+                    UpdateState::Available {
+                        version: windows_app.version.clone(),
+                        download_path,
+                    },
+                );
+            }
+        }
+    }
+
+    /// 对齐 Mac checkForUpdates(userInitiated:)。W1: 检查 + 提示;
+    /// performSelfUpdate (下载/安装) 是 W2。
+    pub async fn check_for_updates(&self, app: &AppHandle, user_initiated: bool) {
+        let state = app.state::<AppState>();
+        let Some(cred) = state.current_credential() else {
+            return;
+        };
+        if state.current_update_state().is_busy() {
+            return;
+        }
+        if user_initiated {
+            state.set_update_state(app, UpdateState::Checking);
+        }
+        let client = PanelClient::new(cred.insecure_tls);
+        match client.fetch_latest_app(&cred).await {
+            Ok(info) => {
+                if is_newer_semver(&info.version, crate::APP_VERSION) {
+                    let download_path = info
+                        .download_path
+                        .clone()
+                        .unwrap_or_else(|| "/c/windows/app/download".to_string());
+                    state.set_update_state(
+                        app,
+                        UpdateState::Available {
+                            version: info.version.clone(),
+                            download_path,
+                        },
+                    );
+                    if user_initiated {
+                        let lang = self.lang(app);
+                        self.show_notice(app, strings::update_available(&lang, &info.version));
+                    }
+                } else {
+                    state.set_update_state(app, UpdateState::Idle);
+                    if user_initiated {
+                        let lang = self.lang(app);
+                        self.show_notice(app, strings::up_to_date(&lang, crate::APP_VERSION));
+                    }
+                }
+            }
+            Err(e) => {
+                // 对齐 Mac: 失败回 idle; 只有用户主动检查才提示。
+                state.set_update_state(app, UpdateState::Idle);
+                if user_initiated {
+                    let lang = self.lang(app);
+                    self.show_notice(app, strings::update_check_failed(&lang, &e.to_string()));
+                }
+            }
+        }
     }
 
     /// 对齐 Mac cleanupBeforeTermination: 拆代理 + 停内核 (定时器 W1-6 接线后一并停)。
+    /// 对齐 Mac cleanupBeforeTermination: 停后台循环 + 拆代理 + 停内核。
     pub fn cleanup_before_termination(&self) {
+        self.shutdown.store(true, Ordering::Relaxed);
         let _ = system_proxy::disable();
         self.engine.stop();
     }

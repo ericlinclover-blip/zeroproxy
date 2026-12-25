@@ -107,6 +107,33 @@ pub fn reprobe_done(lang: &str) -> String {
     }
 }
 
+/// 发现新版本 (checkForUpdates 的 notice) —— ConnectionController.swift L427。
+pub fn update_available(lang: &str, version: &str) -> String {
+    if is_en(lang) {
+        format!("New version v{version} available")
+    } else {
+        format!("发现新版本 v{version}，可一键更新")
+    }
+}
+
+/// 已是最新 (checkForUpdates 的 notice) —— ConnectionController.swift L432。
+pub fn up_to_date(lang: &str, version: &str) -> String {
+    if is_en(lang) {
+        format!("ZeroProxy v{version} is up to date")
+    } else {
+        format!("当前 v{version} 已是最新版本")
+    }
+}
+
+/// 检查更新失败 (checkForUpdates 的 notice) —— ConnectionController.swift L438。
+pub fn update_check_failed(lang: &str, detail: &str) -> String {
+    if is_en(lang) {
+        format!("Update check failed: {detail}")
+    } else {
+        format!("检查更新失败：{detail}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +159,11 @@ mod tests {
         assert!(sync_failed("en", "timeout").contains("timeout"));
         assert!(core_crashed("zh", -1).contains("-1"));
         assert!(core_crashed("en", 42).contains("42"));
+        assert!(update_available("zh", "1.1.0").contains("1.1.0"));
+        assert!(update_available("en", "1.1.0").contains("1.1.0"));
+        assert!(up_to_date("zh", "1.0.0").contains("1.0.0"));
+        assert!(update_check_failed("zh", "x").contains("x"));
+        assert!(update_check_failed("en", "x").contains("x"));
     }
 
     #[test]

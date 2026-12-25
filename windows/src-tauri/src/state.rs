@@ -11,6 +11,23 @@ use tauri::{AppHandle, Emitter, Manager};
 /// 前端事件名: 状态快照推送。
 pub const STATE_EVENT: &str = "zp://state";
 
+/// 应用内自更新状态 —— 对齐 Mac AppUpdateState 的 W1 子集
+/// (下载/校验/安装流程 W2 再加 downloading/verifying/installing/failed)。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum UpdateState {
+    Idle,
+    Checking,
+    Available { version: String, download_path: String },
+}
+
+impl UpdateState {
+    /// 对齐 Mac AppUpdateState.isBusy (W1 子集只有 checking 算忙)。
+    pub fn is_busy(&self) -> bool {
+        matches!(self, UpdateState::Checking)
+    }
+}
+
 pub struct AppState {
     pub phase: Mutex<ConnectionPhase>,
     pub credential: Mutex<Option<DeviceCredential>>,
@@ -22,6 +39,8 @@ pub struct AppState {
     pub lang: Mutex<String>,
     /// 一次性提示 (toast), 前端消费后由 clear_notice 清掉
     pub notice: Mutex<Option<String>>,
+    /// 应用内自更新状态 (W1-6: 心跳发现新版 → available; 下载/安装 W2)
+    pub update_state: Mutex<UpdateState>,
 }
 
 impl Default for AppState {
@@ -34,6 +53,7 @@ impl Default for AppState {
             theme: Mutex::new("dark".to_string()),
             lang: Mutex::new("zh".to_string()),
             notice: Mutex::new(None),
+            update_state: Mutex::new(UpdateState::Idle),
         }
     }
 }
@@ -55,6 +75,7 @@ pub struct StateView {
     pub theme: String,
     pub lang: String,
     pub notice: Option<String>,
+    pub update_state: UpdateState,
     pub app_version: String,
 }
 
@@ -95,6 +116,7 @@ impl AppState {
             theme: self.theme.lock().unwrap().clone(),
             lang: self.lang.lock().unwrap().clone(),
             notice: self.notice.lock().unwrap().clone(),
+            update_state: self.update_state.lock().unwrap().clone(),
             app_version: crate::APP_VERSION.to_string(),
         }
     }
@@ -125,6 +147,16 @@ impl AppState {
 
     pub fn clear_notice(&self) {
         *self.notice.lock().unwrap() = None;
+    }
+
+    /// 更新自更新状态并推快照 (对齐 Mac updateState 赋值即 @Published 推送)。
+    pub fn set_update_state(&self, app: &AppHandle, state: UpdateState) {
+        *self.update_state.lock().unwrap() = state;
+        self.emit(app);
+    }
+
+    pub fn current_update_state(&self) -> UpdateState {
+        self.update_state.lock().unwrap().clone()
     }
 
     pub fn set_credential(&self, credential: Option<DeviceCredential>) {
