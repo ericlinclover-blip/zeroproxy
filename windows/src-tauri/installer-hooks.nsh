@@ -5,8 +5,11 @@
 //   注册 SYSTEM 常驻服务 (自动启动 + 失败自动重启)。exe 自带提权逻辑
 //   (非管理员 → ShellExecuteW runas 自提权) —— 这是整个生命周期的唯一一次
 //   UAC, 之后 TUN 起停全由服务代办, 运行时零弹窗。
-// - 用户拒绝 UAC → install 非零退出 → 只记日志不拦安装 (优雅降级:
-//   客户端回落子进程模式, 前端据 service_online 禁用 TUN 档位)。
+// - 用户拒绝 UAC → 安装照常完成, 服务不注册 (优雅降级: 客户端回落子进程
+//   模式, 前端据 service_online 禁用 TUN 档位)。注意: 非管理员路径下 exe
+//   交棒 (ShellExecuteW runas) 后父进程立即退出, nsExec 看到的退出码来自
+//   父进程 (≈0), UAC 子进程的真实安装结果不回流 —— 降级的实际保障在客户端
+//   service_online 探测侧, 不在本钩子的退出码。
 // - 卸载前 (PREUNINSTALL) 跑 `uninstall`: 停服 + 删服 (此刻文件仍在,
 //   exe 还能执行; 非管理员同样自提权, 一次 UAC)。
 //

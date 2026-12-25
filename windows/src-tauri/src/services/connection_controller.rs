@@ -774,27 +774,37 @@ impl ConnectionController {
     /// 对齐 Mac handleNetworkShift (网络切换通知的入口, W1-6 接线)。
     pub async fn handle_network_shift(&self, app: &AppHandle) {
         let state = app.state::<AppState>();
-        if state.current_phase() != ConnectionPhase::Connected {
-            return;
-        }
-        let Some(cred) = state.current_credential() else {
-            return;
-        };
-        state.set_phase(app, ConnectionPhase::Reconnecting);
-        // 网络切换可能重置 WinINET → 重指系统代理。
-        let takeover = *state.takeover_mode.lock().unwrap();
-        if matches!(takeover, TakeoverMode::SmartProxy) {
-            let panel_host = cred.panel_host();
-            let extra: Vec<String> = if panel_host.is_empty() {
-                Vec::new()
-            } else {
-                vec![panel_host]
-            };
-            if let Err(e) = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra) {
-                log::warn!("系统代理重指失败: {e}");
+        // 审查 OBS-新1: 入口持 op_lock 并在锁内复查 phase —— 外层检查与
+        // set_phase 之间用户 disconnect 若恰好完成 (phase=Disconnected),
+        // 不复查则 Reconnecting 覆盖 Disconnected, 自愈把已断开的连接「复活」。
+        // recover_after_drop / refresh_proxy_telemetry 内部要再取 op_lock,
+        // 故锁只覆盖到 is_running 判定, 之后放锁再调。
+        let need_recover;
+        {
+            let _guard = self.op_lock.lock().await;
+            if state.current_phase() != ConnectionPhase::Connected {
+                return;
             }
+            let Some(cred) = state.current_credential() else {
+                return;
+            };
+            state.set_phase(app, ConnectionPhase::Reconnecting);
+            // 网络切换可能重置 WinINET → 重指系统代理。
+            let takeover = *state.takeover_mode.lock().unwrap();
+            if matches!(takeover, TakeoverMode::SmartProxy) {
+                let panel_host = cred.panel_host();
+                let extra: Vec<String> = if panel_host.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![panel_host]
+                };
+                if let Err(e) = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra) {
+                    log::warn!("系统代理重指失败: {e}");
+                }
+            }
+            need_recover = !self.engine.is_running();
         }
-        if !self.engine.is_running() {
+        if need_recover {
             let lang = self.lang(app);
             self.recover_after_drop(app, strings::network_recovered(&lang)).await;
             return;
