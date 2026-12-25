@@ -1,8 +1,9 @@
 #!/usr/bin/env python3  # noqa: EXE001, RUF100
 """版本锚点单一来源: version.json → 各锚点文件 (--check / --write)..
 
-为什么要有它: 版本号散落在 ≥6 处 (`__version__`、`__mac_app_version__`、Swift
-appVersion、SCRIPT_VERSION、AGENT_VERSION 默认值、README 横幅)。历史上已两次漂移
+为什么要有它: 版本号散落在 ≥7 处 (`__version__`、`__mac_app_version__`、
+`__windows_app_version__`、Swift appVersion、Cargo/tauri.conf version、SCRIPT_VERSION、
+AGENT_VERSION 默认值、README 横幅)。历史上已两次漂移
 (v5.1.1、v5.3.11), README 横幅也停在了 v5.4.0 而代码已是 v5.4.3 (2026-12-24 实查);
 bump_version.py 此前只管 `__init__.py` 一处。本脚本把「一个来源 → 全部锚点」变成
 一条命令, `--check` 供测试与 CI 做防漂移门禁 (backend/tests/test_version_sources.py)。
@@ -48,6 +49,24 @@ ANCHORS: list[tuple[str, str, str, str]] = [
         "Mac 客户端版本 (面板侧声明)",
     ),
     (
+        "backend/zeroproxy/__init__.py",
+        r'^__windows_app_version__ = "([^"]+)"$',
+        "windows_app",
+        "Windows 客户端版本 (面板侧声明)",
+    ),
+    (
+        "windows/src-tauri/Cargo.toml",
+        r'^version = "([^"]+)"$',
+        "windows_app",
+        "Windows 客户端 Cargo 自报 (心跳 version 同源)",
+    ),
+    (
+        "windows/src-tauri/tauri.conf.json",
+        r'"version": "([^"]+)"',
+        "windows_app",
+        "Windows 客户端 Tauri 打包版本",
+    ),
+    (
         "macos/Sources/ZeroProxyMac/Services/ConnectionController.swift",
         r'static let appVersion = "([^"]+)"',
         "mac_app",
@@ -73,12 +92,12 @@ ANCHORS: list[tuple[str, str, str, str]] = [
     ),
 ]
 
-_KEYS = ("panel", "mac_app", "client_script", "agent")
+_KEYS = ("panel", "mac_app", "windows_app", "client_script", "agent")
 _SEMVER = re.compile(r"\d+\.\d+\.\d+")
 
 
 def load_versions() -> dict[str, str]:
-    """读取 version.json 并校验形状: 四个键齐全且都是 x.y.z。."""
+    """读取 version.json 并校验形状: 五个键齐全且都是 x.y.z。."""
     data: dict[str, Any] = json.loads(VERSION_JSON.read_text(encoding="utf-8"))
     missing = [key for key in _KEYS if key not in data]
     if missing:

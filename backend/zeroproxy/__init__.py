@@ -5,3 +5,8 @@
 #: 所以: 改了面板代码就必须动它, 否则用户点多少次都升不上来。
 __version__ = "5.4.7"
 __mac_app_version__ = "1.3.10"
+#: Windows 客户端版本。面板侧声明的「最新 Windows 客户端」版本 —— 心跳按设备 os
+#: 下发 mac_app / windows_app 更新提示, /c/windows/app/latest 也读它。
+#: 锚点: windows/src-tauri/Cargo.toml [package].version 与 tauri.conf.json version
+#: (sync_versions.py --check 守卫; 客户端自报走 CARGO_PKG_VERSION, 同源)。
+__windows_app_version__ = "1.0.0"
