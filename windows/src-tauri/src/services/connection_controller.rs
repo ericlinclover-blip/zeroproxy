@@ -1,0 +1,809 @@
+//! connection_controller —— 连接状态机编排 (移植自 ConnectionController.swift)。
+//!
+//! 语义与 Mac 逐条对齐:
+//! - connect_internal: 无凭据→unpaired; phase connecting; 拉配置 (revoked 单独走,
+//!   其他错误回落缓存配置, 缓存也空才报错); engine.start; 接管 (smartProxy→系统代理,
+//!   TUN→不动系统代理); telemetry connectedSince; phase connected;
+//!   后台 延迟探测+遥测刷新+心跳。失败: 拆代理+停内核; revoked→清凭据 unpaired; 其余 error。
+//! - disconnect_internal: phase disconnecting (silent 除外); 拆代理+停内核;
+//!   速率清零; **停不干净 → error, 不许撒谎**; 否则 disconnected/unpaired + 心跳。
+//! - hot_reload_config: 先留旧配置副本; 拉新配置; connected → 重启内核+重写缓存+
+//!   重指代理+探测+遥测; 否则只写缓存。失败: connected 且有旧配置 → 按旧配置拉回;
+//!   拉不回 → 拆代理+停内核+error。
+//! - set_routing_mode: 持久化; connected → 热重载。
+//! - set_takeover_mode: busy 守卫; connected → 静默断开+重连。
+//! - recover_after_drop: 凭据存在 && !isRecovering; phase reconnecting; 拆代理+停内核;
+//!   500ms; **connect_internal** (connect 会被 busy 守卫挡掉)。
+//! - handle_network_shift: 仅 connected; phase reconnecting; 重指代理;
+//!   内核掉了 → recover_after_drop; 否则探测+遥测+connected+心跳。
+//! - heartbeat_tick: actual = connected && 内核在跑; rev 不同 → 更新+保存+(connected)热重载;
+//!   Revoked → 静默断开+清凭据+unpaired; 瞬时错误静默 (下次心跳自动重试)。
+//! - show_notice: 3.6s 自动清除 (世代号防止旧提示清掉新提示)。
+
+use crate::core::{credential::DeviceCredential, phase::ConnectionPhase, routing::{RoutingMode, TakeoverMode}, strings};
+use crate::platform::{credential_store, sysinfo, system_proxy};
+use crate::services::panel_client::{PanelClient, PanelError};
+use crate::services::singbox_engine::{SingBoxEngine, MIXED_PORT};
+use crate::state::AppState;
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager};
+
+/// 速率历史样本数 (对齐 Mac rateHistory 28)。
+pub const RATE_HISTORY_LEN: usize = 28;
+
+/// 遥测快照事件名 (前端监听)。
+pub const TELEMETRY_EVENT: &str = "zp://telemetry";
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// 发给前端的遥测快照 (对齐 Mac TelemetrySnapshot 的 UI 可见字段)。
+#[derive(Debug, Clone, Serialize)]
+pub struct TelemetryView {
+    pub active_node: String,
+    pub latency_ms: Option<i64>,
+    pub up_rate: i64,
+    pub down_rate: i64,
+    pub connected_secs: Option<i64>,
+    /// 总吞吐 (up+down, bytes/s) 最近 28 个样本 —— UI 能量/火花线用。
+    pub rate_history: Vec<i64>,
+}
+
+impl Default for TelemetryView {
+    fn default() -> Self {
+        Self {
+            active_node: "自动优选".to_string(),
+            latency_ms: None,
+            up_rate: 0,
+            down_rate: 0,
+            connected_secs: None,
+            rate_history: vec![0; RATE_HISTORY_LEN],
+        }
+    }
+}
+
+#[derive(Debug)]
+struct TelemetryState {
+    active_node: String,
+    latency_ms: Option<i64>,
+    up_rate: i64,
+    down_rate: i64,
+    connected_since: Option<u64>,
+    rate_history: VecDeque<i64>,
+}
+
+impl Default for TelemetryState {
+    fn default() -> Self {
+        Self {
+            active_node: "自动优选".to_string(),
+            latency_ms: None,
+            up_rate: 0,
+            down_rate: 0,
+            connected_since: None,
+            rate_history: VecDeque::from_iter(std::iter::repeat_n(0, RATE_HISTORY_LEN)),
+        }
+    }
+}
+
+impl TelemetryState {
+    fn view(&self) -> TelemetryView {
+        TelemetryView {
+            active_node: self.active_node.clone(),
+            latency_ms: self.latency_ms,
+            up_rate: self.up_rate,
+            down_rate: self.down_rate,
+            connected_secs: self.connected_since.map(|s| now_epoch_secs().saturating_sub(s) as i64),
+            rate_history: self.rate_history.iter().copied().collect(),
+        }
+    }
+}
+
+pub struct ConnectionController {
+    engine: SingBoxEngine,
+    resource_dir: Option<std::path::PathBuf>,
+    telemetry: Arc<Mutex<TelemetryState>>,
+    is_syncing: AtomicBool,
+    is_probing: AtomicBool,
+    is_recovering: AtomicBool,
+    notice_gen: AtomicU64,
+}
+
+impl ConnectionController {
+    /// 构建控制器并接线引擎回调。work_dir = %LOCALAPPDATA%\ZeroProxy。
+    pub fn new(app: &AppHandle) -> Self {
+        let engine = SingBoxEngine::new(credential_store::app_dir());
+        let resource_dir = app.path().resource_dir().ok();
+        let telemetry = Arc::new(Mutex::new(TelemetryState::default()));
+        let ctl = Self {
+            engine,
+            resource_dir,
+            telemetry: Arc::clone(&telemetry),
+            is_syncing: AtomicBool::new(false),
+            is_probing: AtomicBool::new(false),
+            is_recovering: AtomicBool::new(false),
+            notice_gen: AtomicU64::new(0),
+        };
+
+        // 流量回调: sing-box traffic WS 帧 {up,down} → 遥测 + 推前端。
+        {
+            let t = Arc::clone(&telemetry);
+            let app_bg = app.clone();
+            ctl.engine.set_traffic_callback(Arc::new(move |up, down| {
+                let view = {
+                    let mut guard = t.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.up_rate = up;
+                    guard.down_rate = down;
+                    guard.rate_history.push_back(up.saturating_add(down));
+                    while guard.rate_history.len() > RATE_HISTORY_LEN {
+                        guard.rate_history.pop_front();
+                    }
+                    guard.view()
+                };
+                let _ = app_bg.emit_to("main", TELEMETRY_EVENT, view);
+            }));
+        }
+
+        // 意外退出回调: 世代守卫已过滤热重载换进程 —— 到这里就是真掉落 → 自愈。
+        {
+            let app_bg = app.clone();
+            ctl.engine.set_exit_callback(Arc::new(move |code| {
+                let app2 = app_bg.clone();
+                tauri::async_runtime::spawn(async move {
+                    let Some(ctl) = app2.try_state::<ConnectionController>() else {
+                        return;
+                    };
+                    let lang = app2.state::<AppState>().lang.lock().unwrap().clone();
+                    let reason = strings::core_crashed(&lang, code);
+                    ctl.recover_after_drop(&app2, reason).await;
+                });
+            }));
+        }
+
+        ctl
+    }
+
+    pub fn engine(&self) -> &SingBoxEngine {
+        &self.engine
+    }
+
+    pub fn telemetry_view(&self) -> TelemetryView {
+        self.telemetry.lock().unwrap_or_else(|e| e.into_inner()).view()
+    }
+
+    fn emit_telemetry(&self, app: &AppHandle) {
+        let view = self.telemetry_view();
+        let _ = app.emit_to("main", TELEMETRY_EVENT, view);
+    }
+
+    fn lang(&self, app: &AppHandle) -> String {
+        app.state::<AppState>().lang.lock().unwrap().clone()
+    }
+
+    /// 提示横幅: 设置 + 3.6s 后自动清除 (世代号: 新提示出现则旧定时器失效)。
+    fn show_notice(&self, app: &AppHandle, text: String) {
+        let gen = self.notice_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        app.state::<AppState>().set_notice(app, text);
+        let app_bg = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(3600)).await;
+            let Some(ctl) = app_bg.try_state::<ConnectionController>() else {
+                return;
+            };
+            if ctl.notice_gen.load(Ordering::SeqCst) == gen {
+                let state = app_bg.state::<AppState>();
+                state.clear_notice();
+                state.emit(&app_bg);
+            }
+        });
+    }
+
+    // ─────────────────────────────────────────────── 配置缓存
+
+    fn cached_config_path(&self) -> std::path::PathBuf {
+        credential_store::app_dir().join("cached-singbox.json")
+    }
+
+    fn write_cached_config(&self, data: &[u8]) {
+        let path = self.cached_config_path();
+        if let Err(e) = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new("."))) {
+            log::warn!("配置缓存目录创建失败: {e}");
+            return;
+        }
+        if let Err(e) = std::fs::write(&path, data) {
+            log::warn!("配置缓存写入失败: {e}");
+        }
+    }
+
+    fn read_cached_config(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.cached_config_path()).ok()
+    }
+
+    // ─────────────────────────────────────────────── 主开关
+
+    /// 对齐 Mac toggleConnection。
+    pub async fn toggle_connection(&self, app: &AppHandle) {
+        let phase = app.state::<AppState>().current_phase();
+        match phase {
+            ConnectionPhase::Disconnected | ConnectionPhase::Error(_) => self.connect(app).await,
+            ConnectionPhase::Connected | ConnectionPhase::Reconnecting => self.disconnect(app).await,
+            _ => {}
+        }
+    }
+
+    /// 对齐 Mac connect() (带 busy 守卫)。
+    pub async fn connect(&self, app: &AppHandle) {
+        if app.state::<AppState>().current_phase().is_busy() {
+            return;
+        }
+        self.connect_internal(app).await;
+    }
+
+    /// 对齐 Mac connectInternal()。自愈路径 (phase 已是 .reconnecting) 必须走这里。
+    ///
+    /// 盒装 future 是为了打断 opaque 类型环:
+    /// connect_internal → 后台 block → refresh → recover → connect_internal。
+    /// 环上任何一处展开都会绕回自身; 盒装后所有调用方只看到具体类型。
+    fn connect_internal<'a>(
+        &'a self,
+        app: &'a AppHandle,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(self.connect_inner(app))
+    }
+
+    async fn connect_inner(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        let Some(cred) = state.current_credential() else {
+            state.set_phase(app, ConnectionPhase::Unpaired);
+            return;
+        };
+        state.set_phase(app, ConnectionPhase::Connecting);
+
+        let mode = *state.routing_mode.lock().unwrap();
+        let takeover = *state.takeover_mode.lock().unwrap();
+        let panel_host = cred.panel_host();
+        let client = PanelClient::new(cred.insecure_tls);
+
+        // 拉配置: revoked 单独识别; 其他错误回落缓存 (面板瞬时重启不断网)。
+        let config: Vec<u8> = match client.fetch_singbox_config(&cred, mode).await {
+            Ok(fetched) => {
+                self.write_cached_config(&fetched);
+                fetched
+            }
+            Err(PanelError::Revoked) => {
+                let _ = system_proxy::disable();
+                self.engine.stop();
+                self.on_revoked(app);
+                return;
+            }
+            Err(e) => match self.read_cached_config() {
+                Some(cached) if !cached.is_empty() => cached,
+                _ => {
+                    let _ = system_proxy::disable();
+                    self.engine.stop();
+                    self.set_error(app, e.message());
+                    return;
+                }
+            },
+        };
+
+        // 内核启动 (含 sing-box check + waitUntilReady)。
+        if let Err(e) = self
+            .engine
+            .start(&config, &panel_host, takeover, self.resource_dir.as_deref())
+            .await
+        {
+            let _ = system_proxy::disable();
+            self.engine.stop();
+            self.set_error(app, e.message());
+            return;
+        }
+
+        // 接管: smartProxy → WinINET 指向本地 mixed 入站 (面板域名进 bypass);
+        // TUN → 系统代理不参与 (W2 UAC 提权)。
+        self.apply_takeover(&cred, takeover);
+
+        // 遥测落位 + 阶段落位。
+        {
+            let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+            t.connected_since = Some(now_epoch_secs());
+            t.up_rate = 0;
+            t.down_rate = 0;
+            t.latency_ms = None;
+        }
+        state.set_phase(app, ConnectionPhase::Connected);
+        self.emit_telemetry(app);
+
+        // 后台: 延迟探测 + 遥测刷新 + 心跳 (对齐 Mac 的连接后三连)。
+        // dyn 协变擦除 block 的 opaque 类型, 打断
+        // connect_internal → spawn(F::Output 投影) → block → refresh → recover → connect_internal 环。
+        let app_bg = app.clone();
+        let task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(async move {
+                let Some(ctl) = app_bg.try_state::<ConnectionController>() else {
+                    return;
+                };
+                ctl.engine.trigger_delay_probe().await;
+                ctl.refresh_proxy_telemetry(&app_bg).await;
+                ctl.heartbeat_tick(&app_bg).await;
+            });
+        tauri::async_runtime::spawn(task);
+    }
+
+    /// 对齐 Mac disconnect() (用户断开: 仅 connected/reconnecting/connecting 可断)。
+    pub async fn disconnect(&self, app: &AppHandle) {
+        let phase = app.state::<AppState>().current_phase();
+        if !matches!(
+            phase,
+            ConnectionPhase::Connected | ConnectionPhase::Reconnecting | ConnectionPhase::Connecting
+        ) {
+            return;
+        }
+        self.disconnect_internal(app, false).await;
+    }
+
+    /// 对齐 Mac disconnectInternal()。silent = 热同步/解绑/模式切换的内部断开。
+    async fn disconnect_internal(&self, app: &AppHandle, silent: bool) {
+        let state = app.state::<AppState>();
+        if !silent {
+            state.set_phase(app, ConnectionPhase::Disconnecting);
+        }
+        let _ = system_proxy::disable();
+        let stopped = self.engine.stop();
+        {
+            let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+            t.up_rate = 0;
+            t.down_rate = 0;
+            t.connected_since = None;
+            t.rate_history = VecDeque::from_iter(std::iter::repeat_n(0, RATE_HISTORY_LEN));
+        }
+        self.emit_telemetry(app);
+        if !stopped {
+            // 界面不许撒谎: 内核没确认停干净就是 error。
+            let lang = self.lang(app);
+            let msg = strings::engine_stuck(&lang);
+            state.set_phase(app, ConnectionPhase::Error(msg.clone()));
+            if !silent {
+                self.show_notice(app, msg);
+            }
+            return;
+        }
+        let phase = if state.current_credential().is_some() {
+            ConnectionPhase::Disconnected
+        } else {
+            ConnectionPhase::Unpaired
+        };
+        state.set_phase(app, phase);
+        if !silent {
+            // dyn 协变同上: 心跳 → 热重载 → 遥测刷新 → 自愈 → connect_internal 成环。
+            let app_bg = app.clone();
+            let task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+                Box::pin(async move {
+                    if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+                        ctl.heartbeat_tick(&app_bg).await;
+                    }
+                });
+            tauri::async_runtime::spawn(task);
+        }
+    }
+
+    fn apply_takeover(&self, cred: &DeviceCredential, takeover: TakeoverMode) {
+        let panel_host = cred.panel_host();
+        match takeover {
+            TakeoverMode::SmartProxy => {
+                let extra: Vec<String> = if panel_host.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![panel_host]
+                };
+                if let Err(e) = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra) {
+                    log::warn!("系统代理接管失败: {e}");
+                }
+            }
+            TakeoverMode::EnhancedTun => {
+                if let Err(e) = system_proxy::disable() {
+                    log::warn!("系统代理还原失败: {e}");
+                }
+            }
+        }
+    }
+
+    fn set_error(&self, app: &AppHandle, message: String) {
+        let state = app.state::<AppState>();
+        state.set_phase(app, ConnectionPhase::Error(message.clone()));
+        self.show_notice(app, message);
+    }
+
+    /// 面板端解绑 (403+「凭据」): 清凭据回未配对。
+    fn on_revoked(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        let _ = credential_store::clear();
+        state.set_credential(None);
+        state.set_phase(app, ConnectionPhase::Unpaired);
+        let lang = self.lang(app);
+        self.show_notice(app, strings::unbound_remotely(&lang));
+    }
+
+    // ─────────────────────────────────────────────── 模式切换
+
+    /// 对齐 Mac setRoutingMode: 持久化; connected → 热重载。
+    pub async fn set_routing_mode(&self, app: &AppHandle, mode: RoutingMode) {
+        let state = app.state::<AppState>();
+        {
+            let mut cur = state.routing_mode.lock().unwrap();
+            if *cur == mode {
+                return;
+            }
+            *cur = mode;
+        }
+        state.emit(app);
+        if state.current_phase() == ConnectionPhase::Connected {
+            let lang = self.lang(app);
+            let reason = strings::routing_switched(&lang, mode.title());
+            self.hot_reload_config(app, reason).await;
+        }
+    }
+
+    /// 对齐 Mac setTakeoverMode: busy 守卫; connected → 静默断开+重连。
+    pub async fn set_takeover_mode(&self, app: &AppHandle, mode: TakeoverMode) {
+        let state = app.state::<AppState>();
+        {
+            let mut cur = state.takeover_mode.lock().unwrap();
+            if *cur == mode {
+                return;
+            }
+            *cur = mode;
+        }
+        state.emit(app);
+        let phase = state.current_phase();
+        if phase.is_busy() {
+            return;
+        }
+        if phase == ConnectionPhase::Connected {
+            self.disconnect_internal(app, true).await;
+            self.connect(app).await;
+        }
+    }
+
+    /// 对齐 Mac syncNow。
+    pub async fn sync_now(&self, app: &AppHandle) {
+        let lang = self.lang(app);
+        self.hot_reload_config(app, strings::config_synced(&lang)).await;
+    }
+
+    /// 对齐 Mac reprobeNow (isProbing 守卫)。
+    pub async fn reprobe_now(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        if state.current_phase() != ConnectionPhase::Connected {
+            return;
+        }
+        if self.is_probing.swap(true, Ordering::SeqCst) {
+            return; // 已有探测在跑
+        }
+        let app_bg = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Some(ctl) = app_bg.try_state::<ConnectionController>() else {
+                return;
+            };
+            ctl.engine.trigger_delay_probe().await;
+            ctl.refresh_proxy_telemetry(&app_bg).await;
+            ctl.is_probing.store(false, Ordering::SeqCst);
+            let lang = ctl.lang(&app_bg);
+            ctl.show_notice(&app_bg, strings::reprobe_done(&lang));
+        });
+    }
+
+    /// 对齐 Mac unpair: 静默断开 → 清凭据+缓存 → 遥测归零 → unpaired。
+    pub async fn unpair(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        if state.current_phase().is_busy() {
+            return;
+        }
+        self.disconnect_internal(app, true).await;
+        let _ = credential_store::clear();
+        let _ = std::fs::remove_file(self.cached_config_path());
+        state.set_credential(None);
+        {
+            let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+            *t = TelemetryState::default();
+        }
+        state.set_phase(app, ConnectionPhase::Unpaired);
+        self.emit_telemetry(app);
+        let lang = self.lang(app);
+        self.show_notice(app, strings::unbound(&lang));
+    }
+
+    // ─────────────────────────────────────────────── 热重载
+
+    /// 对齐 Mac hotReloadConfig。失败回滚旧配置 (engine.start 先停旧内核 ——
+    /// 新配置起不来时内核已停, 必须拉回来, 拉不回就拆代理如实 error)。
+    async fn hot_reload_config(&self, app: &AppHandle, reason: String) {
+        let state = app.state::<AppState>();
+        let Some(cred) = state.current_credential() else {
+            return;
+        };
+        if self.is_syncing.swap(true, Ordering::SeqCst) {
+            return; // 已有一份同步在跑
+        }
+
+        let previous_config = self.read_cached_config().filter(|c| !c.is_empty());
+        let panel_host = cred.panel_host();
+        let mode = *state.routing_mode.lock().unwrap();
+        let takeover = *state.takeover_mode.lock().unwrap();
+        let client = PanelClient::new(cred.insecure_tls);
+
+        let outcome: Result<(), anyhow::Error> = async {
+            let fresh = client.fetch_singbox_config(&cred, mode).await?;
+            if state.current_phase() == ConnectionPhase::Connected {
+                self.engine
+                    .start(&fresh, &panel_host, takeover, self.resource_dir.as_deref())
+                    .await?;
+                self.write_cached_config(&fresh);
+                if matches!(takeover, TakeoverMode::SmartProxy) {
+                    let extra: Vec<String> = if panel_host.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![panel_host.clone()]
+                    };
+                    let _ = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra);
+                }
+                self.engine.trigger_delay_probe().await;
+                self.refresh_proxy_telemetry(app).await;
+            } else {
+                self.write_cached_config(&fresh);
+            }
+            Ok(())
+        }
+        .await;
+
+        self.is_syncing.store(false, Ordering::SeqCst);
+        let lang = self.lang(app);
+        match outcome {
+            Ok(()) => {
+                self.show_notice(app, reason);
+            }
+            Err(e) => {
+                let mut recovered = false;
+                if state.current_phase() == ConnectionPhase::Connected {
+                    if let Some(prev) = previous_config {
+                        if self
+                            .engine
+                            .start(&prev, &panel_host, takeover, self.resource_dir.as_deref())
+                            .await
+                            .is_ok()
+                        {
+                            self.engine.trigger_delay_probe().await;
+                            self.refresh_proxy_telemetry(app).await;
+                            recovered = true;
+                        }
+                    }
+                }
+                if !recovered {
+                    let _ = system_proxy::disable();
+                    self.engine.stop();
+                    state.set_phase(app, ConnectionPhase::Error(strings::sync_failed(&lang, &e.to_string())));
+                }
+                self.show_notice(app, strings::sync_failed(&lang, &e.to_string()));
+            }
+        }
+    }
+
+    // ─────────────────────────────────────────────── 自愈 & 心跳
+
+    /// 对齐 Mac handleNetworkShift (网络切换通知的入口, W1-6 接线)。
+    pub async fn handle_network_shift(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        if state.current_phase() != ConnectionPhase::Connected {
+            return;
+        }
+        let Some(cred) = state.current_credential() else {
+            return;
+        };
+        state.set_phase(app, ConnectionPhase::Reconnecting);
+        // 网络切换可能重置 WinINET → 重指系统代理。
+        let takeover = *state.takeover_mode.lock().unwrap();
+        if matches!(takeover, TakeoverMode::SmartProxy) {
+            let panel_host = cred.panel_host();
+            let extra: Vec<String> = if panel_host.is_empty() {
+                Vec::new()
+            } else {
+                vec![panel_host]
+            };
+            let _ = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra);
+        }
+        if !self.engine.is_running() {
+            let lang = self.lang(app);
+            self.recover_after_drop(app, strings::network_recovered(&lang)).await;
+            return;
+        }
+        self.engine.trigger_delay_probe().await;
+        self.refresh_proxy_telemetry(app).await;
+        state.set_phase(app, ConnectionPhase::Connected);
+        self.heartbeat_tick(app).await;
+    }
+
+    /// 对齐 Mac recoverAfterDrop (内核掉落/网络切换后的无感自愈)。
+    pub async fn recover_after_drop(&self, app: &AppHandle, reason: String) {
+        let state = app.state::<AppState>();
+        if state.current_credential().is_none() {
+            return;
+        }
+        if self.is_recovering.swap(true, Ordering::SeqCst) {
+            return; // 已有一份自愈在跑
+        }
+        state.set_phase(app, ConnectionPhase::Reconnecting);
+        let _ = system_proxy::disable();
+        self.engine.stop();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        // 必须 connect_internal: phase=.reconnecting 是 busy, connect() 会直接返回。
+        self.connect_internal(app).await;
+        self.is_recovering.store(false, Ordering::SeqCst);
+        if state.current_phase() == ConnectionPhase::Connected {
+            self.show_notice(app, reason);
+        }
+    }
+
+    /// 对齐 Mac refreshProxyTelemetry (8s 轮询): 内核存活检查 + 当前节点查询。
+    pub async fn refresh_proxy_telemetry(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        if state.current_phase() != ConnectionPhase::Connected {
+            return;
+        }
+        // 内核存活检查: 进程掉了但 phase 还是 connected → 全网已断, 必须自愈。
+        if !self.engine.is_running() {
+            let lang = self.lang(app);
+            self.recover_after_drop(app, strings::core_crashed(&lang, -1)).await;
+            return;
+        }
+        let (node, latency) = self.engine.query_active_proxy().await;
+        {
+            let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+            t.active_node = node;
+            if let Some(ms) = latency {
+                t.latency_ms = Some(ms);
+            }
+        }
+        self.emit_telemetry(app);
+    }
+
+    /// 对齐 Mac sendHeartbeatTick: 25s 定时 + 连接/断开后触发。
+    pub async fn heartbeat_tick(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        let Some(mut cred) = state.current_credential() else {
+            return;
+        };
+        let takeover = *state.takeover_mode.lock().unwrap();
+        let active_node = self
+            .telemetry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_node
+            .clone();
+        let actual = state.current_phase() == ConnectionPhase::Connected && self.engine.is_running();
+        let client = PanelClient::new(cred.insecure_tls);
+
+        let reply = match client
+            .send_heartbeat(
+                &cred,
+                actual,
+                &cred.config_rev,
+                &active_node,
+                takeover,
+                &sysinfo::hardware_model(),
+                sysinfo::cpu_arch(),
+                &sysinfo::os_summary(),
+                crate::APP_VERSION,
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(PanelError::Revoked) => {
+                // 面板端解绑: 静默断开 → 清凭据 → unpaired。
+                // 静默 teardown 内联 (全是同步调用: WinINET 还原 + 停内核) ——
+                // 不走 disconnect_internal 是为了打断 auto-trait 互递归环
+                // (disconnect_internal 的 spawn block → heartbeat → 这里)。
+                let _ = system_proxy::disable();
+                self.engine.stop();
+                {
+                    let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+                    t.up_rate = 0;
+                    t.down_rate = 0;
+                    t.connected_since = None;
+                    t.rate_history = VecDeque::from_iter(std::iter::repeat_n(0, RATE_HISTORY_LEN));
+                }
+                self.emit_telemetry(app);
+                let _ = credential_store::clear();
+                state.set_credential(None);
+                state.set_phase(app, ConnectionPhase::Unpaired);
+                let lang = self.lang(app);
+                self.show_notice(app, strings::unbound_remotely(&lang));
+                return;
+            }
+            // 瞬时错误静默 —— 下次心跳自动重试 (对齐 Mac)。
+            Err(_) => return,
+        };
+
+        // rev 热同步: 远端 rev 更新 → 更新本地凭据 + (connected 时) 热重载。
+        if let Some(remote_rev) = reply.rev.as_deref() {
+            if !remote_rev.is_empty() && remote_rev != cred.config_rev {
+                cred.config_rev = remote_rev.to_string();
+                state.set_credential(Some(cred.clone()));
+                if let Err(e) = credential_store::save(&cred) {
+                    log::warn!("rev 更新落盘失败: {e}");
+                }
+                if state.current_phase() == ConnectionPhase::Connected {
+                    let lang = self.lang(app);
+                    self.hot_reload_config(app, strings::config_hot_synced(&lang)).await;
+                }
+            }
+        }
+    }
+
+    /// 对齐 Mac cleanupBeforeTermination: 拆代理 + 停内核 (定时器 W1-6 接线后一并停)。
+    pub fn cleanup_before_termination(&self) {
+        let _ = system_proxy::disable();
+        self.engine.stop();
+    }
+}
+
+/// 前端命令字符串 → 枚举 (容忍 serde 名与 report 名两种写法)。
+pub fn parse_routing_mode(s: &str) -> Option<RoutingMode> {
+    match s.trim() {
+        "smart" | "smartProxy" => Some(RoutingMode::Smart),
+        "precision" => Some(RoutingMode::Precision),
+        "global" => Some(RoutingMode::Global),
+        _ => None,
+    }
+}
+
+pub fn parse_takeover_mode(s: &str) -> Option<TakeoverMode> {
+    match s.trim() {
+        "smartProxy" | "system-proxy" | "smart-proxy" => Some(TakeoverMode::SmartProxy),
+        "enhancedTun" | "tun" => Some(TakeoverMode::EnhancedTun),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_mode_strings() {
+        assert_eq!(parse_routing_mode("smart"), Some(RoutingMode::Smart));
+        assert_eq!(parse_routing_mode(" precision "), Some(RoutingMode::Precision));
+        assert_eq!(parse_routing_mode("global"), Some(RoutingMode::Global));
+        assert_eq!(parse_routing_mode("nope"), None);
+        assert_eq!(parse_takeover_mode("smartProxy"), Some(TakeoverMode::SmartProxy));
+        assert_eq!(parse_takeover_mode("system-proxy"), Some(TakeoverMode::SmartProxy));
+        assert_eq!(parse_takeover_mode("tun"), Some(TakeoverMode::EnhancedTun));
+        assert_eq!(parse_takeover_mode("vpn"), None);
+    }
+
+    #[test]
+    fn telemetry_state_defaults() {
+        let t = TelemetryState::default();
+        let v = t.view();
+        assert_eq!(v.active_node, "自动优选");
+        assert_eq!(v.latency_ms, None);
+        assert_eq!(v.rate_history.len(), RATE_HISTORY_LEN);
+        assert!(v.rate_history.iter().all(|x| *x == 0));
+        assert_eq!(v.connected_secs, None);
+    }
+
+    #[test]
+    fn telemetry_view_connected_secs_monotonic() {
+        let mut t = TelemetryState::default();
+        t.connected_since = Some(now_epoch_secs().saturating_sub(42));
+        let v = t.view();
+        let secs = v.connected_secs.unwrap();
+        assert!((40..=45).contains(&secs), "got {secs}");
+    }
+}

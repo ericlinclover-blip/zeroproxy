@@ -45,6 +45,17 @@ pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), 
                 .map(|c| c.device_name)
                 .unwrap_or_default();
             state.set_notice(&app, format!("配对成功：{name}，可以连接了。"));
+            // Mac 对齐: pair(autoConnect: true) —— 配对成功即自动连接。
+            // (面板端解绑路径 phase 是 Unpaired, 不会触发。)
+            if state.current_credential().is_some() {
+                let app_bg = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(ctl) = app_bg.try_state::<crate::services::connection_controller::ConnectionController>()
+                    {
+                        ctl.connect(&app_bg).await;
+                    }
+                });
+            }
             Ok(())
         }
         // 面板回 403「凭据」: 该设备已被解绑 —— 清掉本地凭据, 回到未配对。

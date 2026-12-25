@@ -30,6 +30,41 @@ impl DeviceCredential {
             self.panel_url, self.device_id, rules
         )
     }
+
+    /// 面板主机名 (对齐 Mac `URL(string: cred.panelURL)?.host ?? cred.domain`):
+    /// 直连规则与系统代理 bypass 都用它 —— 心跳/热更新永不进隧道自环。
+    pub fn panel_host(&self) -> String {
+        host_of_url(&self.panel_url).unwrap_or_else(|| self.domain.clone())
+    }
+}
+
+/// 从 URL 提取主机名 (无 url crate 依赖的手写解析, 覆盖本项目的 URL 形态):
+/// - `https://panel.example.com` → `panel.example.com`
+/// - `https://panel.example.com:8443/path` → `panel.example.com` (剥端口/路径)
+/// - `http://user:pw@host.com` → `host.com` (剥 userinfo)
+/// - `https://[2001:db8::1]:8443` → `2001:db8::1` (IPv6 字面量剥括号)
+/// - 无 scheme / 空主机 → None
+pub fn host_of_url(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = match authority.rfind('@') {
+        Some(i) => &authority[i + 1..],
+        None => authority,
+    };
+    // IPv6 字面量: [....] 内为主机
+    if let Some(close) = authority.find(']') {
+        let inner = authority.get(..close)?.trim_start_matches('[');
+        return if inner.is_empty() { None } else { Some(inner.to_string()) };
+    }
+    let host = match authority.rfind(':') {
+        Some(i) => &authority[..i],
+        None => authority,
+    };
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -89,5 +124,36 @@ mod tests {
             url,
             "https://p.example.com/c/sub/dv0a1b2c3d?format=singbox-next&rules=smart"
         );
+    }
+
+    #[test]
+    fn host_of_url_shapes() {
+        assert_eq!(host_of_url("https://panel.example.com").as_deref(), Some("panel.example.com"));
+        assert_eq!(host_of_url("https://panel.example.com:8443").as_deref(), Some("panel.example.com"));
+        assert_eq!(host_of_url("http://panel.example.com/path?q=1#f").as_deref(), Some("panel.example.com"));
+        assert_eq!(host_of_url("https://user:pw@host.com").as_deref(), Some("host.com"));
+        assert_eq!(host_of_url("https://[2001:db8::1]:8443").as_deref(), Some("2001:db8::1"));
+        assert_eq!(host_of_url("http://127.0.0.1:2080").as_deref(), Some("127.0.0.1"));
+        assert_eq!(host_of_url("not-a-url"), None);
+        assert_eq!(host_of_url("https://"), None);
+        assert_eq!(host_of_url("https://:8443"), None);
+    }
+
+    #[test]
+    fn panel_host_falls_back_to_domain() {
+        let mut cred = DeviceCredential {
+            device_id: "dv".into(),
+            secret: "s".into(),
+            panel_url: "https://p.example.com".into(),
+            domain: "p.example.com".into(),
+            device_name: "n".into(),
+            insecure_tls: false,
+            config_rev: "initial".into(),
+        };
+        assert_eq!(cred.panel_host(), "p.example.com");
+        // 非法 panelURL → 回落 domain
+        cred.panel_url = "garbage".into();
+        cred.domain = "fallback.example.com".into();
+        assert_eq!(cred.panel_host(), "fallback.example.com");
     }
 }

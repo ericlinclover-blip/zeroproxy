@@ -1,0 +1,143 @@
+//! strings —— 控制器提示文案 zh/en 表 (移植自 ThemeSystem.swift ZPStrings 的相关条目)。
+//!
+//! 前端 UI 文案在 ui/i18n.js (W1-8), 本模块只覆盖**后端发出的提示**
+//! (notice banner / 错误 phase 消息), 按 AppState.lang 取词。
+//! 纯函数, macOS 可测。
+
+fn is_en(lang: &str) -> bool {
+    lang == "en"
+}
+
+/// 配对成功 (paired(domain)) —— ThemeSystem L231。
+pub fn paired(lang: &str, domain: &str) -> String {
+    if is_en(lang) {
+        format!("Paired · {domain}")
+    } else {
+        format!("已自动完成绑定 · {domain}")
+    }
+}
+
+/// 本机解绑 (unbound) —— L232。
+pub fn unbound(lang: &str) -> String {
+    if is_en(lang) {
+        "Unpaired · local credential cleared".to_string()
+    } else {
+        "已解除绑定并清除本机凭据".to_string()
+    }
+}
+
+/// 面板端解绑 (unboundRemotely) —— L233。
+pub fn unbound_remotely(lang: &str) -> String {
+    if is_en(lang) {
+        "This device was unbound on the panel".to_string()
+    } else {
+        "此设备已在面板端解除绑定".to_string()
+    }
+}
+
+/// 分流切换 (routingSwitched) —— L234。mode_title 由 RoutingMode::title() 给出。
+pub fn routing_switched(lang: &str, mode_title: &str) -> String {
+    if is_en(lang) {
+        format!("Switched to {mode_title}")
+    } else {
+        format!("已切换至{mode_title}")
+    }
+}
+
+/// 手动同步成功 (syncNow 的 reason) —— ConnectionController L364。
+pub fn config_synced(lang: &str) -> String {
+    if is_en(lang) {
+        "Config synced with server".to_string()
+    } else {
+        "配置已与服务器同步".to_string()
+    }
+}
+
+/// 心跳 rev 热同步 (configHotSynced) —— L236。
+pub fn config_hot_synced(lang: &str) -> String {
+    if is_en(lang) {
+        "Server config updated · hot-synced seamlessly".to_string()
+    } else {
+        "服务器配置已更新，已无感热同步".to_string()
+    }
+}
+
+/// 同步失败 (syncFailed) —— L235。
+pub fn sync_failed(lang: &str, detail: &str) -> String {
+    if is_en(lang) {
+        format!("Sync failed: {detail}")
+    } else {
+        format!("同步暂未成功：{detail}")
+    }
+}
+
+/// 网络切换自愈成功 (networkRecovered) —— L237。
+pub fn network_recovered(lang: &str) -> String {
+    if is_en(lang) {
+        "Reconnected seamlessly after network shift".to_string()
+    } else {
+        "网络切换后已自动恢复连接".to_string()
+    }
+}
+
+/// 内核异常退出 (coreCrashed) —— L238。
+pub fn core_crashed(lang: &str, code: i32) -> String {
+    if is_en(lang) {
+        format!("Core exited unexpectedly ({code}) · auto-recovering…")
+    } else {
+        format!("核心异常退出 ({code})，正在自动恢复…")
+    }
+}
+
+/// 内核停不干净 (engineStuck) —— L239。
+pub fn engine_stuck(lang: &str) -> String {
+    if is_en(lang) {
+        "Engine still running · retry disconnect".to_string()
+    } else {
+        "内核未能停止，请重试断开".to_string()
+    }
+}
+
+/// 手动重新优选完成 (reprobeNow 的 notice) —— ConnectionController L375。
+pub fn reprobe_done(lang: &str) -> String {
+    if is_en(lang) {
+        "Optimal node refreshed".to_string()
+    } else {
+        "已重新优选最快节点".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zh_and_en_variants_differ() {
+        assert_eq!(paired("zh", "p.example.com"), "已自动完成绑定 · p.example.com");
+        assert_eq!(paired("en", "p.example.com"), "Paired · p.example.com");
+        assert_ne!(unbound("zh"), unbound("en"));
+        assert_ne!(unbound_remotely("zh"), unbound_remotely("en"));
+        assert_ne!(config_synced("zh"), config_synced("en"));
+        assert_ne!(config_hot_synced("zh"), config_hot_synced("en"));
+        assert_ne!(network_recovered("zh"), network_recovered("en"));
+        assert_ne!(engine_stuck("zh"), engine_stuck("en"));
+        assert_ne!(reprobe_done("zh"), reprobe_done("en"));
+    }
+
+    #[test]
+    fn interpolated_strings_carry_payload() {
+        assert!(routing_switched("zh", "全局护航").contains("全局护航"));
+        assert!(routing_switched("en", "X").contains("X"));
+        assert!(sync_failed("zh", "超时").contains("超时"));
+        assert!(sync_failed("en", "timeout").contains("timeout"));
+        assert!(core_crashed("zh", -1).contains("-1"));
+        assert!(core_crashed("en", 42).contains("42"));
+    }
+
+    #[test]
+    fn unknown_lang_falls_back_to_zh() {
+        // 契约: 只有 "en" 走英文, 其余 (含缺省) 一律中文
+        assert_eq!(unbound("fr"), unbound("zh"));
+        assert_eq!(config_synced(""), config_synced("zh"));
+    }
+}

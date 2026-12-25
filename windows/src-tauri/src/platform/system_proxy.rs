@@ -16,9 +16,11 @@
 //! 纯逻辑 `bypass_override` (CIDR/主机名 → ProxyOverride 通配符串) 在 macOS 上可测;
 //! 注册表与 FFI 全部 cfg(windows)。
 
+#[cfg(windows)]
 use std::path::PathBuf;
 
 /// 接管标记与快照的状态文件 (%LOCALAPPDATA%\ZeroProxy\active_proxy.json)。
+#[cfg(windows)]
 fn state_path() -> PathBuf {
     crate::platform::credential_store::app_dir().join("active_proxy.json")
 }
@@ -103,6 +105,7 @@ pub const DEFAULT_BYPASS: &[&str] = &[
 
 /// 状态文件内容: 接管前的用户原值快照。
 #[derive(serde::Serialize, serde::Deserialize)]
+#[cfg(windows)]
 struct ProxyState {
     /// 接管前的 ProxyEnable (0/1)
     proxy_enable: u32,

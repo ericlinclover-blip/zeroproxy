@@ -57,10 +57,8 @@ pub fn save(credential: &DeviceCredential) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     let json = serde_json::to_vec(credential)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    #[cfg(windows)]
+    // protect 在 macOS 上是恒等 (与 load 的 decrypt 对称), Windows 上是 DPAPI。
     let bytes = protect(&json)?;
-    #[cfg(not(windows))]
-    let bytes = json;
     std::fs::write(&tmp, &bytes)?;
     std::fs::rename(&tmp, &path)?;
     Ok(())

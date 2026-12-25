@@ -15,6 +15,7 @@ pub mod platform;
 pub mod services;
 pub mod state;
 
+use services::connection_controller::ConnectionController;
 use state::AppState;
 
 /// 客户端版本号 —— 与 Cargo.toml `[package].version` 同源 (sync_versions.py 锚点 windows_app)。
@@ -22,10 +23,106 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // ─────────────────────────────────────────────────────────── tauri 命令
 
+/// fire-and-forget: 控制器工作丢进异步运行时, 命令立即返回当前快照。
+/// 前端靠 `zp://state` / `zp://telemetry` 事件推送驱动 UI (对齐 Mac Task + @Published)。
+fn spawn_controller_work<F>(work: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    tauri::async_runtime::spawn(work);
+}
+
 /// 前端启动时拉一次快照 (之后靠 `zp://state` 事件推送)。
 #[tauri::command]
 fn get_state(app: AppHandle) -> state::StateView {
     state::snapshot_of(&app)
+}
+
+/// 一键连接/断开开关 (对齐 Mac toggleConnection)。
+#[tauri::command]
+async fn toggle_connection(app: AppHandle) -> state::StateView {
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.toggle_connection(&app_bg).await;
+        }
+    });
+    state::snapshot_of(&app)
+}
+
+/// 三档分流切换 (smart | precision | global); connected 时热重载。
+#[tauri::command]
+async fn set_routing_mode(app: AppHandle, mode: String) -> Result<state::StateView, String> {
+    let Some(parsed) = services::connection_controller::parse_routing_mode(&mode) else {
+        return Err(format!("未知分流档位: {mode}"));
+    };
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.set_routing_mode(&app_bg, parsed).await;
+        }
+    });
+    Ok(state::snapshot_of(&app))
+}
+
+/// 接管模式切换 (smartProxy | enhancedTun); connected 时静默断开重连。
+#[tauri::command]
+async fn set_takeover_mode(app: AppHandle, mode: String) -> Result<state::StateView, String> {
+    let Some(parsed) = services::connection_controller::parse_takeover_mode(&mode) else {
+        return Err(format!("未知接管模式: {mode}"));
+    };
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.set_takeover_mode(&app_bg, parsed).await;
+        }
+    });
+    Ok(state::snapshot_of(&app))
+}
+
+/// 手动同步配置 (对齐 Mac syncNow)。
+#[tauri::command]
+async fn sync_now(app: AppHandle) -> state::StateView {
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.sync_now(&app_bg).await;
+        }
+    });
+    state::snapshot_of(&app)
+}
+
+/// 手动重新优选最快节点 (对齐 Mac reprobeNow)。
+#[tauri::command]
+async fn reprobe_now(app: AppHandle) -> state::StateView {
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.reprobe_now(&app_bg).await;
+        }
+    });
+    state::snapshot_of(&app)
+}
+
+/// 解绑 (对齐 Mac unpair): 静默断开 → 清凭据+缓存 → unpaired。
+#[tauri::command]
+async fn unpair(app: AppHandle) -> state::StateView {
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.unpair(&app_bg).await;
+        }
+    });
+    state::snapshot_of(&app)
+}
+
+/// 遥测快照 (节点/延迟/速率/时长/速率历史)。
+#[tauri::command]
+fn get_telemetry(app: AppHandle) -> services::connection_controller::TelemetryView {
+    match app.try_state::<ConnectionController>() {
+        Some(ctl) => ctl.telemetry_view(),
+        None => services::connection_controller::TelemetryView::default(),
+    }
 }
 
 /// 入口 2: 粘贴配对码 / 深链文本。
@@ -95,10 +192,20 @@ pub fn run() {
             pair_from_path,
             import_zpconnect,
             clear_notice,
+            toggle_connection,
+            set_routing_mode,
+            set_takeover_mode,
+            sync_now,
+            reprobe_now,
+            unpair,
+            get_telemetry,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let state = handle.state::<AppState>();
+
+            // 连接控制器 (引擎 + 状态机编排) —— 必须在任何命令前托管。
+            handle.manage(ConnectionController::new(&handle));
 
             // 凭据载入 → 阶段初始化 (有凭据 = disconnected 已就绪, 无 = unpaired)。
             match platform::credential_store::load() {
@@ -108,6 +215,11 @@ pub fn run() {
                     log::warn!("凭据读取失败, 按未配对处理: {e}");
                     state.init_from_credential(None);
                 }
+            }
+
+            // 崩溃残留清理: 上次异常退出没还原系统代理 → 按快照还原 (W1-4 语义)。
+            if let Err(e) = platform::system_proxy::cleanup_stale_if_needed() {
+                log::warn!("系统代理残留清理失败: {e}");
             }
 
             // 注册 zeroproxy:// 深链协议 (HKCU per-user, 幂等; exe 路径随安装目录变化, 每次刷新)。
@@ -125,6 +237,15 @@ pub fn run() {
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(&format!("ZeroProxy {APP_VERSION}"));
+                // 真退出 (窗口销毁) → 拆代理 + 停内核 (对齐 Mac cleanupBeforeTermination)。
+                let window_bg = window.clone();
+                window.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        if let Some(ctl) = window_bg.try_state::<ConnectionController>() {
+                            ctl.cleanup_before_termination();
+                        }
+                    }
+                });
             }
             state.emit(&handle);
             Ok(())

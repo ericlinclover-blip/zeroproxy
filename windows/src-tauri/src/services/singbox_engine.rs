@@ -1,0 +1,638 @@
+//! singbox_engine —— 内嵌 sing-box 进程管理 (移植自 SingBoxEngine.swift)。
+//!
+//! 语义与 Mac 逐条对齐:
+//! - start: 停旧内核 → 新 UUID secret → patchConfig → 写 runtime-config.json →
+//!   `sing-box check -c` 校验 → 起进程 (stdout/stderr → singbox.log) →
+//!   waitUntilReady (轮询 /version, 120ms 间隔, 4.5s 上限) → 起流量 WebSocket;
+//! - stop: 返回「是否确认停干净」—— 调用方据此如实上报 (界面不许撒谎);
+//! - 意外退出: 世代号身份守卫 (热重载换进程后, 旧进程的退出事件不得冒充) →
+//!   onUnexpectedExit 回调;
+//! - 流量流: ws://127.0.0.1:19095/traffic?token=<secret>, 帧 {up,down};
+//!   断线按 1s/2s/5s 退避重连 (intentionalStop 时不重连) —— Mac 的同款教训:
+//!   内核重启掐断流后若直接 break, 速率永远显示 0;
+//! - queryActiveProxy: /proxies → 🚀 节点选择.now → ♻️ 自动选择.now → "自动优选",
+//!   嵌套 now 下钻; 延迟 = history 末条 delay > 0;
+//! - 延迟探测: /group/♻️ 自动选择/delay?url=…generate_204&timeout=4000。
+//!
+//! 进程管理用 std::process (跨平台), 二进制定位在 macOS 开发机上可回落
+//! /opt/homebrew/bin/sing-box 便于联调; Windows 上按 bundle.resources 布局找。
+
+use crate::core::config_patch::{self, ConfigPatchError, PatchOptions};
+use crate::core::routing::TakeoverMode;
+use futures_util::StreamExt;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub const MIXED_PORT: u16 = config_patch::MIXED_PORT;
+pub const CLASH_API_PORT: u16 = config_patch::CLASH_API_PORT;
+
+#[derive(Debug)]
+pub enum EngineError {
+    /// 未找到内嵌的 sing-box 代理核心
+    BinaryMissing,
+    /// 配置校验未通过 (sing-box check 的 stderr 前 200 字符)
+    InvalidConfig(String),
+    /// 核心启动失败 (含日志尾 4 行)
+    StartFailed(String),
+}
+
+impl EngineError {
+    pub fn message(&self) -> String {
+        match self {
+            EngineError::BinaryMissing => {
+                "未找到内嵌的 sing-box 代理核心，请确认安装包完整性。".to_string()
+            }
+            EngineError::InvalidConfig(detail) => format!("配置校验未通过：{detail}"),
+            EngineError::StartFailed(detail) => format!("核心启动失败：{detail}"),
+        }
+    }
+}
+
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for EngineError {}
+
+impl From<ConfigPatchError> for EngineError {
+    fn from(e: ConfigPatchError) -> Self {
+        EngineError::InvalidConfig(e.to_string())
+    }
+}
+
+type TrafficCallback = Arc<dyn Fn(i64, i64) + Send + Sync>;
+type ExitCallback = Arc<dyn Fn(i32) + Send + Sync>;
+
+struct EngineInner {
+    process: Option<Child>,
+    api_secret: String,
+    /// 世代号: 每次 start/stop 递增 —— 退出监视线程的身份守卫 (对齐 Mac 的 process === finished)
+    generation: u64,
+    intentional_stop: bool,
+    traffic_stop: Option<Arc<AtomicBool>>,
+    config_path: PathBuf,
+    cache_db_path: PathBuf,
+    log_path: PathBuf,
+}
+
+pub struct SingBoxEngine {
+    inner: Arc<Mutex<EngineInner>>,
+    traffic_cb: Arc<Mutex<Option<TrafficCallback>>>,
+    exit_cb: Arc<Mutex<Option<ExitCallback>>>,
+}
+
+impl SingBoxEngine {
+    /// work_dir = %LOCALAPPDATA%\ZeroProxy (与 Mac Application Support/ZeroProxyMac 对应)。
+    pub fn new(work_dir: PathBuf) -> Self {
+        let config_path = work_dir.join("runtime-config.json");
+        let cache_db_path = work_dir.join("singbox-cache.db");
+        let log_path = work_dir.join("singbox.log");
+        Self {
+            inner: Arc::new(Mutex::new(EngineInner {
+                process: None,
+                api_secret: String::new(),
+                generation: 0,
+                intentional_stop: true,
+                traffic_stop: None,
+                config_path,
+                cache_db_path,
+                log_path,
+            })),
+            traffic_cb: Arc::new(Mutex::new(None)),
+            exit_cb: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, EngineInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_traffic_callback(&self, cb: TrafficCallback) {
+        *self.traffic_cb.lock().unwrap() = Some(cb);
+    }
+
+    pub fn set_exit_callback(&self, cb: ExitCallback) {
+        *self.exit_cb.lock().unwrap() = Some(cb);
+    }
+
+    /// 内核是否在跑 (对齐 Mac isRunning)。
+    pub fn is_running(&self) -> bool {
+        let mut guard = self.lock();
+        match guard.process.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(Some(_)) => false,
+                Ok(None) => true,
+                Err(_) => false,
+            },
+            None => false,
+        }
+    }
+
+    pub fn api_secret(&self) -> String {
+        self.lock().api_secret.clone()
+    }
+
+    /// 定位 sing-box 二进制 (对齐 Mac locateBinary 的多候选思路)。
+    /// resource_dir 由调用方传入 (Tauri app.path().resource_dir()); exe 目录与
+    /// cwd 的 binaries/ 作为开发机回落; macOS 上再回落 homebrew 路径便于联调。
+    pub fn locate_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
+        let name = sing_box_binary_name();
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(dir) = resource_dir {
+            candidates.push(dir.join(&name));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join(&name));
+                candidates.push(dir.join("resources").join(&name));
+                candidates.push(dir.join("bin").join(&name));
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("binaries").join(&name));
+            candidates.push(cwd.join("src-tauri").join("binaries").join(&name));
+        }
+        #[cfg(not(windows))]
+        {
+            candidates.push(PathBuf::from("/opt/homebrew/bin/sing-box"));
+            candidates.push(PathBuf::from("/usr/local/bin/sing-box"));
+        }
+        candidates
+            .into_iter()
+            .find(|p| p.is_file())
+    }
+
+    /// 启动内核。raw = 面板下发的原始 sing-box 配置。
+    pub async fn start(
+        &self,
+        raw_server_config: &[u8],
+        panel_host: &str,
+        takeover: TakeoverMode,
+        resource_dir: Option<&Path>,
+    ) -> Result<(), EngineError> {
+        let binary = Self::locate_binary(resource_dir).ok_or(EngineError::BinaryMissing)?;
+
+        // 旧内核必须确认停干净 (对齐 Mac: guard stop())
+        if !self.stop() {
+            return Err(EngineError::StartFailed(
+                "旧内核仍在运行，未启动新内核".to_string(),
+            ));
+        }
+
+        // 每会话新 secret (对齐 Mac UUID 去横线)
+        let api_secret = uuid::Uuid::new_v4().simple().to_string();
+
+        let (config_path, cache_db_path, log_path) = {
+            let mut guard = self.lock();
+            guard.intentional_stop = false;
+            guard.api_secret = api_secret.clone();
+            guard.generation += 1;
+            (
+                guard.config_path.clone(),
+                guard.cache_db_path.clone(),
+                guard.log_path.clone(),
+            )
+        };
+
+        // 配置加工
+        let cache_db_str = cache_db_path.to_string_lossy().into_owned();
+        let patched = config_patch::patch_config(
+            raw_server_config,
+            &PatchOptions {
+                panel_host,
+                takeover,
+                api_secret: &api_secret,
+                cache_db_path: &cache_db_str,
+            },
+        )?;
+        std::fs::create_dir_all(config_path.parent().unwrap_or(Path::new(".")))
+            .map_err(|e| EngineError::StartFailed(e.to_string()))?;
+        std::fs::write(&config_path, &patched)
+            .map_err(|e| EngineError::StartFailed(format!("写入运行时配置失败: {e}")))?;
+
+        // sing-box check -c (阻塞调用 → 移出异步运行时)
+        let check_binary = binary.clone();
+        let check_config = config_path.to_string_lossy().into_owned();
+        let check_out = tokio::task::spawn_blocking(move || {
+            Command::new(&check_binary)
+                .args(["check", "-c", &check_config])
+                .output()
+        })
+        .await
+        .map_err(|e| EngineError::StartFailed(e.to_string()))?
+        .map_err(|e| EngineError::StartFailed(e.to_string()))?;
+        if !check_out.status.success() {
+            let text = String::from_utf8_lossy(&check_out.stderr).trim().to_string();
+            let detail = if text.is_empty() {
+                format!("exit {:?}", check_out.status.code())
+            } else {
+                text.chars().take(200).collect()
+            };
+            return Err(EngineError::InvalidConfig(detail));
+        }
+
+        // 起进程: stdout/stderr → singbox.log (每次截断, 对齐 Mac)
+        let log_file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&log_path)
+            .map_err(|e| EngineError::StartFailed(format!("打开日志失败: {e}")))?;
+        let child = Command::new(&binary)
+            .args(["run", "-c", config_path.to_string_lossy().as_ref()])
+            .current_dir(
+                config_path
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .to_path_buf(),
+            )
+            .stdout(Stdio::from(
+                log_file
+                    .try_clone()
+                    .map_err(|e| EngineError::StartFailed(e.to_string()))?,
+            ))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+            .map_err(|e| EngineError::StartFailed(e.to_string()))?;
+
+        let generation = self.lock().generation;
+        {
+            let mut guard = self.lock();
+            guard.process = Some(child);
+        }
+
+        // 等待就绪 (轮询 /version)
+        let ready = self.wait_until_ready(Duration::from_millis(4500)).await;
+        if !ready {
+            let tail = self.read_log_tail();
+            self.stop();
+            return Err(EngineError::StartFailed(if tail.is_empty() {
+                "本地内核未在预期时间内响应".to_string()
+            } else {
+                tail
+            }));
+        }
+
+        // 退出监视线程 (身份守卫: 世代号不符 → 静默退出)
+        self.spawn_exit_watcher(generation);
+
+        // 流量 WebSocket
+        self.start_traffic_stream();
+
+        Ok(())
+    }
+
+    /// 停止内核。返回「是否确认已经停干净」—— 调用方必须据此如实上报状态。
+    pub fn stop(&self) -> bool {
+        let mut guard = self.lock();
+        guard.intentional_stop = true;
+        guard.generation += 1;
+        if let Some(flag) = guard.traffic_stop.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        let mut stopped = true;
+        if let Some(child) = guard.process.as_mut() {
+            let exited = matches!(child.try_wait(), Ok(Some(_)));
+            if !exited {
+                let _ = child.kill();
+                // 等最多 1.2s (对齐 Mac), 之后强杀
+                let deadline = Instant::now() + Duration::from_millis(1200);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Ok(None) => {
+                            let _ = child.kill();
+                            std::thread::sleep(Duration::from_millis(100));
+                            if child.try_wait().ok().flatten().is_none() {
+                                stopped = false;
+                                break;
+                            }
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            if stopped {
+                guard.process = None;
+            } else {
+                stopped = child.try_wait().ok().flatten().is_some();
+            }
+        }
+        stopped
+    }
+
+    async fn wait_until_ready(&self, timeout: Duration) -> bool {
+        let secret = self.lock().api_secret.clone();
+        let url = format!("http://127.0.0.1:{CLASH_API_PORT}/version");
+        let deadline = Instant::now() + timeout;
+        let client = match reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(1))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return false,
+        };
+        while Instant::now() < deadline {
+            if !self.is_running() {
+                return false; // 进程已死, 不必再等
+            }
+            let ok = client
+                .get(&url)
+                .bearer_auth(&secret)
+                .send()
+                .await
+                .map(|r| r.status().is_success())
+                .unwrap_or(false);
+            if ok {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        false
+    }
+
+    /// 查当前节点与延迟 (对齐 Mac queryActiveProxy)。失败 → ("自动优选", None)。
+    pub async fn query_active_proxy(&self) -> (String, Option<i64>) {
+        let secret = self.lock().api_secret.clone();
+        if secret.is_empty() {
+            return ("自动优选".to_string(), None);
+        }
+        let client = match reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return ("自动优选".to_string(), None),
+        };
+        let url = format!("http://127.0.0.1:{CLASH_API_PORT}/proxies");
+        let Ok(resp) = client.get(&url).bearer_auth(&secret).send().await else {
+            return ("自动优选".to_string(), None);
+        };
+        let Ok(value) = resp.json::<Value>().await else {
+            return ("自动优选".to_string(), None);
+        };
+        let Some(proxies) = value.get("proxies").and_then(Value::as_object) else {
+            return ("自动优选".to_string(), None);
+        };
+        let now_of = |tag: &str| {
+            proxies
+                .get(tag)
+                .and_then(|p| p.get("now"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let mut current = now_of("🚀 节点选择")
+            .or_else(|| now_of("♻️ 自动选择"))
+            .unwrap_or_else(|| "自动优选".to_string());
+        // 嵌套 selector 下钻
+        if let Some(nested) = now_of(&current) {
+            if !nested.is_empty() {
+                current = nested;
+            }
+        }
+        // 延迟 = history 末条 delay > 0
+        let latency = proxies
+            .get(&current)
+            .and_then(|p| p.get("history"))
+            .and_then(Value::as_array)
+            .and_then(|h| h.last())
+            .and_then(|last| last.get("delay"))
+            .and_then(Value::as_i64)
+            .filter(|d| *d > 0);
+        (current, latency)
+    }
+
+    /// 手动触发最快节点探测 (对齐 Mac triggerDelayProbe; 结果由下一次轮询读出)。
+    pub async fn trigger_delay_probe(&self) {
+        let secret = self.lock().api_secret.clone();
+        if secret.is_empty() {
+            return;
+        }
+        let group = percent_encode_path("♻️ 自动选择");
+        let url = format!(
+            "http://127.0.0.1:{CLASH_API_PORT}/group/{group}/delay?url=http://www.gstatic.com/generate_204&timeout=4000"
+        );
+        let Ok(client) = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+        else {
+            return;
+        };
+        let _ = client.get(&url).bearer_auth(&secret).send().await;
+    }
+
+    /// 日志尾 4 行 (启动失败时如实上报用, 对齐 Mac readLogTail)。
+    fn read_log_tail(&self) -> String {
+        let path = self.lock().log_path.clone();
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return String::new();
+        };
+        let mut lines: Vec<&str> = text.lines().rev().take(4).collect();
+        lines.reverse();
+        lines.join(" · ")
+    }
+
+    // ── 流量 WebSocket ──
+
+    fn start_traffic_stream(&self) {
+        let (url, stop_flag) = {
+            let mut guard = self.lock();
+            if let Some(flag) = guard.traffic_stop.take() {
+                flag.store(true, Ordering::SeqCst);
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            guard.traffic_stop = Some(Arc::clone(&flag));
+            (
+                format!(
+                    "ws://127.0.0.1:{CLASH_API_PORT}/traffic?token={}",
+                    guard.api_secret
+                ),
+                flag,
+            )
+        };
+        let cb = Arc::clone(&self.traffic_cb);
+        tauri::async_runtime::spawn(async move {
+            let mut attempt: u32 = 0;
+            loop {
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                let connected = tokio_tungstenite::connect_async(&url).await;
+                if let Ok((mut ws, _)) = connected {
+                    // 读循环: 帧 {up,down} → 回调
+                    while let Some(msg) = ws.next().await {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            let _ = ws.close(None).await;
+                            return;
+                        }
+                        let Ok(msg) = msg else { break };
+                        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+                            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                let up =
+                                    value.get("up").and_then(Value::as_i64).unwrap_or(0);
+                                let down =
+                                    value.get("down").and_then(Value::as_i64).unwrap_or(0);
+                                if let Some(cb) = cb.lock().unwrap().as_ref() {
+                                    cb(up, down);
+                                }
+                            }
+                        }
+                    }
+                }
+                if stop_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                // 断线退避重连 1s/2s/5s (对齐 Mac scheduleTrafficReconnect)
+                attempt = (attempt + 1).min(3);
+                let delay = [1.0f64, 2.0, 5.0][(attempt - 1) as usize];
+                tokio::time::sleep(Duration::from_secs_f64(delay)).await;
+            }
+        });
+    }
+
+    // ── 意外退出监视 ──
+
+    fn spawn_exit_watcher(&self, generation: u64) {
+        let inner = Arc::clone(&self.inner);
+        let cb = Arc::clone(&self.exit_cb);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                let exited = {
+                    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+                    // 身份守卫: 世代不符 = 进程已被替换 (热重载) → 静默退出
+                    if guard.generation != generation {
+                        return;
+                    }
+                    if guard.intentional_stop {
+                        return;
+                    }
+                    match guard.process.as_mut() {
+                        Some(child) => match child.try_wait() {
+                            Ok(Some(status)) => {
+                                guard.process = None;
+                                Some(status.code().unwrap_or(-1))
+                            }
+                            Ok(None) => None,
+                            Err(_) => None,
+                        },
+                        None => None,
+                    }
+                };
+                if let Some(code) = exited {
+                    if let Some(cb) = cb.lock().unwrap().as_ref() {
+                        cb(code);
+                    }
+                    return;
+                }
+            }
+        });
+    }
+}
+
+fn sing_box_binary_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "sing-box.exe"
+    }
+    #[cfg(not(windows))]
+    {
+        "sing-box"
+    }
+}
+
+/// URL path 百分号编码 (对齐 Swift addingPercentEncoding(.urlPathAllowed) 的本用例语义:
+/// 非 ASCII 与空格必须编码, 其余可打印 ASCII 保留)。纯函数, 可测。
+fn percent_encode_path(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for c in s.chars() {
+        match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' | '!' | '$' | '&' | '\''
+            | '(' | ')' | '*' | '+' | ',' | ';' | '=' | ':' | '@' | '/' => out.push(c),
+            _ => {
+                for b in c.to_string().as_bytes() {
+                    out.push_str(&format!("%{b:02X}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_encode_matches_expected_group_name() {
+        let encoded = percent_encode_path("♻️ 自动选择");
+        assert_eq!(
+            encoded,
+            "%E2%99%BB%EF%B8%8F%20%E8%87%AA%E5%8A%A8%E9%80%89%E6%8B%A9"
+        );
+    }
+
+    #[test]
+    fn percent_encode_keeps_ascii_safe() {
+        assert_eq!(percent_encode_path("abc-123_~.x/"), "abc-123_~.x/");
+    }
+
+    #[test]
+    fn engine_error_messages_are_chinese_and_specific() {
+        assert!(EngineError::BinaryMissing.message().contains("sing-box"));
+        assert!(EngineError::InvalidConfig("x".into()).message().contains("配置校验未通过"));
+        assert!(EngineError::StartFailed("y".into()).message().contains("核心启动失败"));
+    }
+
+    #[test]
+    fn engine_starts_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = SingBoxEngine::new(dir.path().to_path_buf());
+        assert!(!engine.is_running());
+        // stop 无进程 → true (幂等)
+        assert!(engine.stop());
+    }
+
+    /// 真进程集成测试 (缺 sing-box 二进制时跳过):
+    /// 配置加工 → sing-box check → 起进程 → waitUntilReady → 节点查询 → stop。
+    /// 本机 binaries/sing-box (darwin-arm64, gitignore 的联调件) 提供二进制;
+    /// Windows 真机/CI 由 fetch-singbox.sh 放置 windows 版。
+    #[tokio::test]
+    async fn engine_real_process_lifecycle() {
+        let Some(_binary) = SingBoxEngine::locate_binary(None) else {
+            eprintln!("sing-box 未找到, 跳过真进程集成测试");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let engine = SingBoxEngine::new(dir.path().to_path_buf());
+        let raw: &[u8] = r#"{"outbounds":[
+            {"type":"direct","tag":"direct"},
+            {"type":"selector","tag":"🚀 节点选择","outbounds":["direct"]}
+        ]}"#.as_bytes();
+        engine
+            .start(raw, "panel.example.com", TakeoverMode::SmartProxy, None)
+            .await
+            .expect("内核应能启动");
+        assert!(engine.is_running(), "内核应在跑");
+        // waitUntilReady 已过 (/version 可达); 节点查询应返回当前选中的档
+        let (node, _latency) = engine.query_active_proxy().await;
+        assert!(!node.is_empty(), "节点名非空");
+        assert!(engine.stop(), "stop 应确认停干净");
+        assert!(!engine.is_running());
+        // stop 幂等
+        assert!(engine.stop());
+    }
+}
