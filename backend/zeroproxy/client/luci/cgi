@@ -228,6 +228,10 @@ esac
 #   ① ?k= 令牌 ② 已种的 zp_ui cookie ③ LuCI root 会话 (上面已算进 ok)
 is_ro=""
 case "$action" in status|log|update-log|proxies|clients|doctor|mode) is_ro=1 ;; esac
+# mode 是双面的: GET = 读当前模式; POST 带 mode 字段 = 写 (run_cli mode, 见下面分发表)。
+# 写不该享受只读待遇 —— is_ro 同时跳过三重门禁, 混在里面等于代理型固件上伪造的
+# X-Real-IP 也能无令牌改模式。BODY 在工具段已就绪, 按 body 精确判定 (审查 0eef2ba)。
+if [ "$action" = "mode" ] && [ -n "$(jval mode)" ]; then is_ro=""; fi
 if [ -z "$ok" ] && [ -n "$lanip$lanxff" ] && [ "$is_ro" = "1" ] && zp_host_ok; then ok=1; fi
 [ -n "$ok" ] || fail "未授权 — 在路由器上执行 zeroproxy ui 拿到带令牌的地址"
 

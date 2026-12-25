@@ -2721,6 +2721,17 @@ def test_router_ui_cgi_trusts_x_real_ip_only_on_loopback_for_reads(tmp_path: Any
     assert "未授权" not in tg2, "带 cookie 的写动作要放行"  # noqa: S101
     assert "跨站" not in tg2, "带 cookie 的写动作不该被跨站门禁拦下"  # noqa: S101
 
+    # ⑨ mode 是双面的: POST 带 mode 字段 = 写 —— 即便有 X-Real-IP 也不放行
+    # (写从只读名单降级, 审查 0eef2ba 的发现: 否则代理型固件上伪造的 X-Real-IP
+    # 也能无令牌改模式)。
+    assert "未授权" in run_cgi(query="a=mode", method="POST", remote="127.0.0.1",  # noqa: S101
+                               real_ip="192.168.8.5", body='{"mode":"global"}'), \
+        "mode 带写 body 时应从只读名单降级"
+
+    # ⑩ 对照: GET a=mode (无 body) = 读 —— X-Real-IP 照常放行。
+    assert "未授权" not in run_cgi(query="a=mode", remote="127.0.0.1",  # noqa: S101
+                                   real_ip="192.168.8.5"), "GET mode 读应照常放行"
+
 
 def test_install_ui_stamps_page_and_stamp_ok_detects_stale_copies(tmp_path: Any) -> Any:  # noqa: ANN401
     """版本戳: 落盘时注入 <!-- zp-ui v<版本> -->; ui_stamp_ok 靠它暴露陈旧副本。.

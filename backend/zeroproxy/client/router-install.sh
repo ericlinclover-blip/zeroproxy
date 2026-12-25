@@ -2893,7 +2893,9 @@ ui_probe() {
 ui_stamp_ok() {
     _t="$(cat "$ZP_DIR/ui.token" 2>/dev/null)"
     _body="$(http_get "$1?k=$_t" 2>/dev/null | head -c 300)"
-    case "$_body" in *"zp-ui v${ZP_CLIENT_VERSION}"*) return 0 ;; esac
+    # 精确匹配到 ` -->`: 只验前缀的话, 当前 1.4.7 会误命中更新副本的 v1.4.71 戳
+    # (降级场景)。注入格式恒为 `<!-- zp-ui v<版本> -->`, 尾随 ` -->` 必在。
+    case "$_body" in *"zp-ui v${ZP_CLIENT_VERSION} -->"*) return 0 ;; esac
     return 1
 }
 

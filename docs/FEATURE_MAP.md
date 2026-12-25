@@ -34,7 +34,7 @@
 | 现场判据 live.sh | `client/runtime/live.sh:2`「数据面'现场'的唯一判据 (谁在接管/覆盖到哪)」；`:10-11`「判据一律是现场…不是 caps 里的意图——'永不撒谎'的那一半」 | 代码精确定义 |
 | revert / 可证明还原 | CLI `revert`：停用 + 拆数据面 + 与装机前快照**逐条比对**（演练 `scripts/router_install_check.py:1439-1538`；对称拆除的成立条件 `client/runtime/tunfw.sh:64`） | 代码精确定义 |
 | change_guard | `change_guard.py:1`「持久化、需显式确认的网络变更。状态锁下不调服务」；状态机视图 `views/change.js:6-10`；确认 API `/api/changes/{identity}/confirm`（`routes/panel.py:1202`） | 代码精确定义 |
-| zp_ui cookie | `client/agent/serve.go:216`「给局域网里打开页面的浏览器种一份 zp_ui cookie —— '无感'写动作的凭据」；Set-Cookie 实现 `luci/cgi:87,164`；写动作须令牌或此 cookie（`router_client.py:189`，1.4.68 收紧）；1.4.71：代理型固件回环时信 X-Real-IP 只扩只读放行（`luci/cgi:97-112,231`），威胁模型与取舍见 `docs/ROUTER-UI-AUTH-1.4.71.md` | 代码精确定义 |
+| zp_ui cookie | `client/agent/serve.go:216`「给局域网里打开页面的浏览器种一份 zp_ui cookie —— '无感'写动作的凭据」；Set-Cookie 实现 `luci/cgi:87,164`；写动作须令牌或此 cookie（`router_client.py:189`，1.4.68 收紧）；1.4.71：代理型固件回环时信 X-Real-IP 只扩只读放行（`luci/cgi:97-111,235`），威胁模型与取舍见 `docs/ROUTER-UI-AUTH-1.4.71.md` | 代码精确定义 |
 | X-ZP-Operation | 前端写请求头（`static/app/lib/api.js:24`；无此头的写无法逐项核对，`lib/jobs.js:189`）；后端消费 `routes/common.py:672`（读 `x-zp-operation` 头） | 代码精确定义 |
 | 节点/服务状态 desired≠actual | 面板是唯一事实来源，期望态与实际态不一致时显示「同步中」（`views/clients.js:1-9`） | 代码精确定义 |
 
