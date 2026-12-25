@@ -68,20 +68,42 @@ export function maskSubToken(link) {
   return m[1] + masked + (m[3] || "");
 }
 
+/* 订阅链接展示位的统一渲染助手 —— 默认打码令牌段, 点击双向切换显隐。完整链接只
+ * 留在 onclick 闭包里 (不进 DOM, 查看源代码也抄不到); 复制与二维码另从状态层取完整
+ * 链接, 不受打码影响。
+ * 为什么需要它 (v5.4.4/v5.4.6 打码"线上未生效"的根因): 打码此前只接进了 QR 弹窗
+ * (#qr-link), 而订阅区三行 (#sub-base64/#sub-clash/#sub-singbox, 仪表盘渲染) 各自
+ * textContent 铺完整链接, 绕过了打码 —— 正则再对也打不到用户眼前。今后任何把订阅
+ * 链接铺成可见文本的展示位都应走这里, 不要再各自铺完整链接。
+ * maskable=false (无 /sub/<token> 形态, 如 vless://) 时原样显示、点击无效果。 */
+export function renderSubLink(el, fullLink) {
+  if (!el) return;
+  const full = String(fullLink || "");
+  const shown = maskSubToken(full);
+  const maskable = shown !== full;
+  el.textContent = shown;
+  el.title = maskable ? "订阅令牌已打码 — 点击显示完整链接" : full;
+  el.classList.toggle("masked", maskable);
+  // 每次渲染重置切换状态: maskable 决定点击是否有意义, revealed 记录当前是否已展开。
+  el.dataset.maskable = maskable ? "1" : "0";
+  el.dataset.revealed = "0";
+  el.onclick = () => {
+    if (el.dataset.maskable !== "1") return;
+    const revealed = el.dataset.revealed === "1";
+    el.dataset.revealed = revealed ? "0" : "1";
+    el.textContent = revealed ? maskSubToken(full) : full;
+    el.title = revealed
+      ? "订阅令牌已打码 — 点击显示完整链接"
+      : "订阅链接已显示 — 点击打码";
+  };
+}
+
 export function openQr({ title, sub, link, svg, png, file }) {
   $("#qr-title").textContent = title;
   $("#qr-sub").textContent = sub || "手机 App 扫码导入";
   $("#qr-img").src = svg;
   const full = String(link || "");
-  const shown = maskSubToken(full);
-  const maskable = shown !== full;
-  const linkEl = $("#qr-link");
-  linkEl.textContent = shown;
-  linkEl.title = maskable ? "订阅令牌已打码 — 点击显示完整链接" : full;
-  linkEl.classList.toggle("masked", maskable);
-  // 每次打开重置切换状态: maskable 决定点击是否有意义, revealed 记录当前是否已展开。
-  linkEl.dataset.maskable = maskable ? "1" : "0";
-  linkEl.dataset.revealed = "0";
+  renderSubLink($("#qr-link"), full);   // 打码 + 点击切换 (公共助手, 与订阅区三行同一路径)
   qrState = { link: full, png, file: file || "zeroproxy-qr.png" };
   openDialog("#qr-mask");
 }
@@ -91,19 +113,8 @@ export function closeQr() {
   $("#qr-img").removeAttribute("src");   // 关闭后别把二维码留在内存里
 }
 
-/* 打码的订阅链接点击切换显示/隐藏 (双向: 再点一次收回打码); 复制与二维码始终
- * 用完整链接。不可打码的链接 (无 /sub/<token> 形态) dataset.maskable=0, 点击无效果。
- * .masked class 只承载指针 affordance, 展开后也不摘 (仍然可点)。 */
-$("#qr-link").onclick = () => {
-  const el = $("#qr-link");
-  if (el.dataset.maskable !== "1") return;
-  const revealed = el.dataset.revealed === "1";
-  el.dataset.revealed = revealed ? "0" : "1";
-  el.textContent = revealed ? maskSubToken(qrState.link) : qrState.link;
-  el.title = revealed
-    ? "订阅令牌已打码 — 点击显示完整链接"
-    : "订阅链接已显示 — 点击打码";
-};
+/* #qr-link 的点击切换不再单独绑 handler —— openQr 走 renderSubLink (公共助手),
+ * 与订阅区三行同一条打码/切换路径, 避免两处实现漂移。 */
 
 $("#qr-copy").onclick = () => copyText(qrState.link);
 $("#qr-save").onclick = () => {

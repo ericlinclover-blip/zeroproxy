@@ -373,10 +373,10 @@ assert.equal(maskSubToken(`https://p.example/sub/sub/${token}`),
 """)
     result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
     assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101
-    # 2) openQr 默认打码 + 点击切换显示/隐藏; 复制按钮仍复制完整链接 (qrState.link 不打码)。
+    # 2) openQr 与订阅区三行同走 renderSubLink (公共助手): 默认打码 + 点击切换; 复制仍走完整链接。
     assert "maskSubToken(full)" in source  # noqa: S101
     assert 'classList.toggle("masked"' in source  # noqa: S101
-    assert '$("#qr-link").onclick' in source  # noqa: S101
+    assert 'renderSubLink($("#qr-link")' in source  # noqa: S101
     assert "copyText(qrState.link)" in source  # noqa: S101
     # v5.4.5: 切换状态记在 dataset 上 (maskable 决定是否可点, revealed 记录展开态)。
     assert "dataset.maskable" in source  # noqa: S101
@@ -397,37 +397,40 @@ def test_masked_link_toggles_both_ways_and_danger_zone_collapsed(tmp_path: Any) 
     """v5.4.5: 打码链接点击双向切换显示/隐藏; 维护区危险区默认折叠、确认弹窗保留。."""
     from pathlib import Path  # noqa: PLC0415
     source = (Path(__file__).parents[1] / "static/app/lib/dialog.js").read_text()
-    # 抽 打码正则 + 切换 handler, node shim 下跑真实 handler (不复制逻辑)。
-    snippet = source[source.index("const SUB_TOKEN_RE"):source.index('$("#qr-copy")')]
+    # 抽 打码正则 + renderSubLink, node shim 下跑真实助手 (不复制逻辑)。
+    snippet = source[source.index("const SUB_TOKEN_RE"):source.index("export function openQr")]
     script = tmp_path / "toggle.mjs"
     script.write_text("""
 import assert from 'node:assert/strict';
-let qrState = { link: 'https://us.i3.pub/panel/sub/AbCdEfGhIjKlMnOpQrStUvWxYz012345' };
-const el = {
-  textContent: '', title: '', dataset: { maskable: '1', revealed: '0' },
-  classList: { contains: () => true, toggle: () => {} },
-};
-const $ = () => el;
+const link = 'https://us.i3.pub/panel/sub/AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+const mkEl = () => ({ textContent: '', title: '', dataset: {},
+  classList: { contains: () => true, toggle: () => {} } });
+const el = mkEl();
 """ + snippet + """
-// 模拟 openQr 后的打码态 (子路径形态)
-el.textContent = maskSubToken(qrState.link);
+// renderSubLink 公共助手: 默认打码 (子路径形态)
+renderSubLink(el, link);
 assert.ok(el.textContent.startsWith('https://us.i3.pub/panel/sub/AbCd'));
 assert.ok(el.textContent.includes('••••••••'));
+assert.ok(!el.textContent.includes(link));
+assert.equal(el.dataset.maskable, '1');
 // 第一次点击: 展开完整链接
-$('#qr-link').onclick();
-assert.equal(el.textContent, qrState.link);
+el.onclick();
+assert.equal(el.textContent, link);
 assert.equal(el.dataset.revealed, '1');
 // 第二次点击: 收回打码 (双向切换, 不是单向展开)
-$('#qr-link').onclick();
+el.onclick();
 assert.ok(el.textContent.includes('••••••••'));
-assert.ok(!el.textContent.includes(qrState.link));
+assert.ok(!el.textContent.includes(link));
 assert.equal(el.dataset.revealed, '0');
-// 不可打码的链接 (无 /sub/<token> 形态): 点击无效果
-el.dataset.maskable = '0';
-const before = el.textContent;
-$('#qr-link').onclick();
-assert.equal(el.textContent, before);
-assert.equal(el.dataset.revealed, '0');
+// 不可打码的链接 (无 /sub/<token> 形态, 如 vless://): 点击无效果
+const plain = mkEl();
+renderSubLink(plain, 'vless://uuid@host:443?security=tls');
+assert.equal(plain.textContent, 'vless://uuid@host:443?security=tls');
+assert.equal(plain.dataset.maskable, '0');
+const before = plain.textContent;
+plain.onclick();
+assert.equal(plain.textContent, before);
+assert.equal(plain.dataset.revealed, '0');
 console.log('toggle OK');
 """)
     result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
@@ -451,3 +454,69 @@ console.log('toggle OK');
     dic = (Path(__file__).parents[1] / "static/app/lib/i18n-dict.js").read_text()
     assert '"危险操作"' in dic  # noqa: S101
     assert '"订阅链接已显示 — 点击打码"' in dic  # noqa: S101
+
+
+def test_subscription_rows_render_masked_by_default(tmp_path: Any) -> Any:  # noqa: ANN401
+    """订阅区三行必须经 renderSubLink 打码渲染 (v5.4.7 回归钉)。.
+
+    根因: 打码此前只接进 QR 弹窗, 这三行各自 textContent 铺完整链接, 「设备与订阅」页上
+    令牌明文可见 —— 正则修得再对也打不到用户眼前 (v5.4.4/v5.4.6 两次未生效)。
+    真实渲染断言 (非字符串存在): 抽 dashboard 行渲染代码 + dialog renderSubLink, node DOM
+    shim 下真跑, 断言三行默认打码、点击显隐切换、复制仍用状态层完整链接。若有人把行改回
+    裸 textContent=完整链接, 本测试即红。
+    """
+    from pathlib import Path  # noqa: PLC0415
+    dialog = (Path(__file__).parents[1] / "static/app/lib/dialog.js").read_text()
+    dash = (Path(__file__).parents[1] / "static/app/views/dashboard.js").read_text()
+    # 抽 dialog.js 的 maskSubToken + renderSubLink (公共助手)。
+    helper = dialog[dialog.index("const SUB_TOKEN_RE"):dialog.index("export function openQr")]
+    # 抽 dashboard.js 的订阅行渲染块 (首个 `});` 即块尾; 回调体内无 `});`)。
+    start = dash.index('["base64", "clash", "singbox"].forEach')
+    row_block = dash[start:dash.index("});", start) + 3]
+    script = tmp_path / "rows.mjs"
+    script.write_text("""
+import assert from 'node:assert/strict';
+const TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+const S = { dash: { subscription_formats: {
+  base64: `https://us.i3.pub/panel/sub/${TOKEN}`,
+  clash: `https://us.i3.pub/panel/sub/${TOKEN}?format=clash`,
+  singbox: `https://us.i3.pub/panel/sub/${TOKEN}?format=singbox`,
+} } };
+const els = {};
+const mkEl = () => {
+  const on = new Set();
+  return {
+    textContent: '', title: '', dataset: {},
+    classList: {
+      contains: (c) => on.has(c),
+      toggle: (c, force) => { if (force) on.add(c); else on.delete(c); },
+    },
+  };
+};
+const $ = (sel) => (els[sel] ||= mkEl());
+""" + helper + """
+""" + row_block + """
+// 真实渲染: 三行默认打码 (令牌不现明文, .masked 指针 affordance 在位)
+for (const fmt of ["base64", "clash", "singbox"]) {
+  const el = $("#sub-" + fmt);
+  assert.ok(el.textContent.includes("••••••••"), fmt + " 未打码: " + el.textContent);
+  assert.ok(!el.textContent.includes(TOKEN), fmt + " 令牌明文漏出");
+  assert.ok(el.textContent.startsWith("https://us.i3.pub/panel/sub/AbCd"));
+  assert.equal(el.dataset.maskable, "1");
+  assert.ok(el.classList.contains("masked"), fmt + " 缺 .masked");
+}
+// 点击 Base64 行展开完整链接; 再点收回打码 (双向切换)
+const b64 = $("#sub-base64");
+b64.onclick();
+assert.equal(b64.textContent, S.dash.subscription_formats.base64);
+assert.equal(b64.dataset.revealed, "1");
+b64.onclick();
+assert.ok(b64.textContent.includes("••••••••"));
+assert.equal(b64.dataset.revealed, "0");
+// 复制仍用状态层完整链接 (行打码只动 textContent, 不动 S.dash)
+assert.equal(S.dash.subscription_formats.clash, `https://us.i3.pub/panel/sub/${TOKEN}?format=clash`);
+console.log("rows OK");
+""")
+    result = subprocess.run([shutil.which("node") or "node", str(script)], capture_output=True, text=True, timeout=10, check=False)  # noqa: S603
+    assert result.returncode == 0, result.stdout + result.stderr  # noqa: S101
+    assert "rows OK" in result.stdout  # noqa: S101

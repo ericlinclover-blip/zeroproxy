@@ -8,7 +8,7 @@ import { $, esc, toast, copyText, show } from "../lib/dom.js";
 import { api, sleep, sessionState, markDisconnected } from "../lib/api.js";
 import { readToken, rememberToken } from "../lib/bootstrap.js";
 import { snapshotDraftInputs, restoreDraftInputs } from "../lib/drafts.js";
-import { openQr, SUB_FMT_LABEL } from "../lib/dialog.js";
+import { openQr, renderSubLink, SUB_FMT_LABEL } from "../lib/dialog.js";
 import { S, setDashRenderers, pollInterval } from "../lib/state.js";
 import { resumeApplyJobs, renderTaskHistory } from "../lib/jobs.js";
 import { renderChangePanel } from "./change.js";
@@ -90,7 +90,7 @@ export function renderDash(quiet) {
   }
 
   ["base64", "clash", "singbox"].forEach((fmt) => {
-    $("#sub-" + fmt).textContent = S.dash.subscription_formats[fmt];
+    renderSubLink($("#sub-" + fmt), S.dash.subscription_formats[fmt]);
   });
 
   renderNodes();
