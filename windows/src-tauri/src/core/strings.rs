@@ -98,6 +98,15 @@ pub fn engine_stuck(lang: &str) -> String {
     }
 }
 
+/// 断开未彻底完成 (审查 M2): 系统代理还原失败 —— 界面不许假装「已断开」。
+pub fn teardown_incomplete(lang: &str, detail: &str) -> String {
+    if is_en(lang) {
+        format!("Disconnect incomplete: {detail}")
+    } else {
+        format!("断开未彻底完成：{detail}")
+    }
+}
+
 /// 手动重新优选完成 (reprobeNow 的 notice) —— ConnectionController L375。
 pub fn reprobe_done(lang: &str) -> String {
     if is_en(lang) {

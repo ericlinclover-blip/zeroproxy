@@ -171,7 +171,11 @@ pub fn enable_windows(host: &str, port: u16, extra_bypass: &[String]) -> std::io
         let json = serde_json::to_vec(&snapshot)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         std::fs::create_dir_all(crate::platform::credential_store::app_dir())?;
-        std::fs::write(&path, json)?;
+        // 原子写: tmp + rename (审查 M2)。写一半被杀 (断电/任务管理器) 只留 tmp 残留,
+        // 旧快照完好 —— 截断的 JSON 不会再落盘。
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, &json)?;
+        std::fs::rename(&tmp, &path)?;
     }
 
     // 接管: 静态代理开启 + PAC 清空 (PAC 优先会架空静态代理)
@@ -190,8 +194,25 @@ pub fn disable_windows() -> std::io::Result<()> {
         return Ok(()); // 无接管记录 → 不碰用户自己的设置
     }
     let bytes = std::fs::read(&path)?;
-    let snapshot: ProxyState = serde_json::from_slice(&bytes)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let snapshot: ProxyState = match serde_json::from_slice(&bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            // 快照损坏 (历史非原子写/磁盘错误): 改名 .bad 留取证 + 保守还原 (审查 M2)。
+            // 没有快照就不知道用户原值, 唯一诚实的兜底是 ProxyEnable=0 ——
+            // 宁可全关代理, 也不留着指向已死内核的 127.0.0.1:2080 黑洞全网流量;
+            // ProxyServer/Override 不动 (用户手动重开代理时它们仍生效)。
+            // 旧行为: 这里直接 Err 返回, 坏文件永远没人删 → 之后每次 disable /
+            // 启动残留清理都撞同一堵墙 → 系统代理永久卡死。
+            log::error!("active_proxy.json 损坏 ({e}): 改名 .bad 保留, 保守还原 ProxyEnable=0");
+            let bad = path.with_extension("json.bad");
+            if std::fs::rename(&path, &bad).is_err() {
+                let _ = std::fs::remove_file(&path); // rename 不成 → 直接删, 不留雷
+            }
+            reg_set_dword(PROXY_ENABLE, 0)?;
+            broadcast_refresh();
+            return Ok(());
+        }
+    };
 
     reg_set_dword(PROXY_ENABLE, snapshot.proxy_enable)?;
     restore_value("ProxyServer", snapshot.proxy_server.as_deref())?;

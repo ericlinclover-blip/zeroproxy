@@ -6,7 +6,7 @@
 //!   TUN→不动系统代理); telemetry connectedSince; phase connected;
 //!   后台 延迟探测+遥测刷新+心跳。失败: 拆代理+停内核; revoked→清凭据 unpaired; 其余 error。
 //! - disconnect_internal: phase disconnecting (silent 除外); 拆代理+停内核;
-//!   速率清零; **停不干净 → error, 不许撒谎**; 否则 disconnected/unpaired + 心跳。
+//!   速率清零; **停不干净或代理还原失败 → error, 不许撒谎**; 否则 disconnected/unpaired + 心跳。
 //! - hot_reload_config: 先留旧配置副本; 拉新配置; connected → 重启内核+重写缓存+
 //!   重指代理+探测+遥测; 否则只写缓存。失败: connected 且有旧配置 → 按旧配置拉回;
 //!   拉不回 → 拆代理+停内核+error。
@@ -23,6 +23,11 @@
 //!   网络变化监视 (出口探测 1s 采样, 去抖 1.4s → handle_network_shift)。
 //! - check_for_updates: 对齐 checkForUpdates(userInitiated:) —— 手动检查+提示。
 //! - show_notice: 3.6s 自动清除 (世代号防止旧提示清掉新提示)。
+//!
+//! 操作级互斥 (审查 M1): connect / disconnect / hot_reload / recover / 接管切换 / unpair
+//! 全程持 op_lock 相互串行 (busy 守卫 alone 是 TOCTOU)。持锁变体
+//! (connect_internal_locked / disconnect_internal) 不再取锁; hot_reload 成功后的
+//! 遥测刷新移到锁外 (refresh→recover 要再取锁, tokio Mutex 不可重入)。
 
 use crate::core::{credential::DeviceCredential, phase::ConnectionPhase, routing::{RoutingMode, TakeoverMode}, strings};
 use crate::core::updater::is_newer_semver;
@@ -130,6 +135,11 @@ pub struct ConnectionController {
     notice_gen: AtomicU64,
     /// 后台循环 (心跳/遥测轮询/网络监视) 的停机开关 —— cleanup 时置位。
     shutdown: Arc<AtomicBool>,
+    /// 操作级互斥 (审查 M1): connect / disconnect / hot_reload / recover /
+    /// 接管切换 / unpair 全程持锁串行。tokio Mutex 不可重入 —— 持锁变体
+    /// (connect_internal_locked / disconnect_internal) 不再取锁; hot_reload
+    /// 成功后的 refresh 移到锁外 (refresh→recover 要再取锁)。
+    op_lock: tokio::sync::Mutex<()>,
 }
 
 impl ConnectionController {
@@ -148,6 +158,7 @@ impl ConnectionController {
             is_recovering: AtomicBool::new(false),
             notice_gen: AtomicU64::new(0),
             shutdown: Arc::clone(&shutdown),
+            op_lock: tokio::sync::Mutex::new(()),
         };
 
         // 流量回调: sing-box traffic WS 帧 {up,down} → 遥测 + 推前端。
@@ -318,7 +329,10 @@ impl ConnectionController {
     }
 
     /// 对齐 Mac connect() (带 busy 守卫)。
+    /// 审查 M1: busy 在锁内复查 —— 旧的「先查后做」是 TOCTOU
+    /// (同 tick 到达的两条命令双双通过检查 → 两份 engine.start 交错)。
     pub async fn connect(&self, app: &AppHandle) {
+        let _guard = self.op_lock.lock().await;
         if app.state::<AppState>().current_phase().is_busy() {
             return;
         }
@@ -326,6 +340,8 @@ impl ConnectionController {
     }
 
     /// 对齐 Mac connectInternal()。自愈路径 (phase 已是 .reconnecting) 必须走这里。
+    /// 审查 M1: 前提 —— 调用方持 op_lock (connect / recover_after_drop /
+    /// set_takeover_mode 都持); 本函数自身不再取锁 (tokio Mutex 不可重入)。
     ///
     /// 盒装 future 是为了打断 opaque 类型环:
     /// connect_internal → 后台 block → refresh → recover → connect_internal。
@@ -334,10 +350,11 @@ impl ConnectionController {
         &'a self,
         app: &'a AppHandle,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
-        Box::pin(self.connect_inner(app))
+        Box::pin(self.connect_inner_locked(app))
     }
 
-    async fn connect_inner(&self, app: &AppHandle) {
+    /// 审查 M1: 调用方持 op_lock (见 connect_internal)。
+    async fn connect_inner_locked(&self, app: &AppHandle) {
         let state = app.state::<AppState>();
         let Some(cred) = state.current_credential() else {
             state.set_phase(app, ConnectionPhase::Unpaired);
@@ -357,7 +374,7 @@ impl ConnectionController {
                 fetched
             }
             Err(PanelError::Revoked) => {
-                let _ = system_proxy::disable();
+                disable_proxy_or_log();
                 self.engine.stop();
                 self.on_revoked(app);
                 return;
@@ -365,7 +382,7 @@ impl ConnectionController {
             Err(e) => match self.read_cached_config() {
                 Some(cached) if !cached.is_empty() => cached,
                 _ => {
-                    let _ = system_proxy::disable();
+                    disable_proxy_or_log();
                     self.engine.stop();
                     self.set_error(app, e.message());
                     return;
@@ -379,7 +396,7 @@ impl ConnectionController {
             .start(&config, &panel_host, takeover, self.resource_dir.as_deref())
             .await
         {
-            let _ = system_proxy::disable();
+            disable_proxy_or_log();
             self.engine.stop();
             self.set_error(app, e.message());
             return;
@@ -422,7 +439,10 @@ impl ConnectionController {
     }
 
     /// 对齐 Mac disconnect() (用户断开: 仅 connected/reconnecting/connecting 可断)。
+    /// 审查 M1: 全程持锁, phase 在锁内复查 —— 旧版 disconnect 与心跳热同步的
+    /// engine.start 无互斥 → 停掉的进程被新 start 顶替后留下僵尸内核。
     pub async fn disconnect(&self, app: &AppHandle) {
+        let _guard = self.op_lock.lock().await;
         let phase = app.state::<AppState>().current_phase();
         if !matches!(
             phase,
@@ -434,12 +454,21 @@ impl ConnectionController {
     }
 
     /// 对齐 Mac disconnectInternal()。silent = 热同步/解绑/模式切换的内部断开。
+    /// 审查 M1: 前提 —— 调用方持 op_lock (disconnect / set_takeover_mode / unpair)。
     async fn disconnect_internal(&self, app: &AppHandle, silent: bool) {
         let state = app.state::<AppState>();
         if !silent {
             state.set_phase(app, ConnectionPhase::Disconnecting);
         }
-        let _ = system_proxy::disable();
+        // 审查 M2: 还原失败不许吞 —— 内核已停、代理还指着它、界面却显示
+        // 「已断开」: 全网流量黑洞, 是撒谎。记下, 并入下方 error 路径。
+        let restore_failed = match system_proxy::disable() {
+            Ok(()) => None,
+            Err(e) => {
+                log::error!("系统代理还原失败: {e}");
+                Some(e.to_string())
+            }
+        };
         let stopped = self.engine.stop();
         {
             let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
@@ -449,6 +478,16 @@ impl ConnectionController {
             t.rate_history = VecDeque::from_iter(std::iter::repeat_n(0, RATE_HISTORY_LEN));
         }
         self.emit_telemetry(app);
+        if let Some(detail) = restore_failed {
+            // 界面不许撒谎: 内核停了但系统代理没还原 → error 如实报。
+            let lang = self.lang(app);
+            let msg = strings::teardown_incomplete(&lang, &detail);
+            state.set_phase(app, ConnectionPhase::Error(msg.clone()));
+            if !silent {
+                self.show_notice(app, msg);
+            }
+            return;
+        }
         if !stopped {
             // 界面不许撒谎: 内核没确认停干净就是 error。
             let lang = self.lang(app);
@@ -545,7 +584,9 @@ impl ConnectionController {
     }
 
     /// 对齐 Mac setTakeoverMode: busy 守卫; connected → 静默断开+重连。
+    /// 审查 M1: 全程持锁 —— 内部 disconnect_internal / connect_internal 均为持锁变体。
     pub async fn set_takeover_mode(&self, app: &AppHandle, mode: TakeoverMode) {
+        let _guard = self.op_lock.lock().await;
         let state = app.state::<AppState>();
         {
             let mut cur = state.takeover_mode.lock().unwrap();
@@ -561,7 +602,8 @@ impl ConnectionController {
         }
         if phase == ConnectionPhase::Connected {
             self.disconnect_internal(app, true).await;
-            self.connect(app).await;
+            // 持锁中: 用持锁变体 (connect() 会二次取锁 → 死锁)。
+            self.connect_internal(app).await;
         }
     }
 
@@ -594,7 +636,9 @@ impl ConnectionController {
     }
 
     /// 对齐 Mac unpair: 静默断开 → 清凭据+缓存 → 遥测归零 → unpaired。
+    /// 审查 M1: 全程持锁 (内部 disconnect_internal 为持锁变体)。
     pub async fn unpair(&self, app: &AppHandle) {
+        let _guard = self.op_lock.lock().await;
         let state = app.state::<AppState>();
         if state.current_phase().is_busy() {
             return;
@@ -617,7 +661,10 @@ impl ConnectionController {
 
     /// 对齐 Mac hotReloadConfig。失败回滚旧配置 (engine.start 先停旧内核 ——
     /// 新配置起不来时内核已停, 必须拉回来, 拉不回就拆代理如实 error)。
+    /// 审查 M1: 全程持锁。注意 refresh→recover 要再取 op_lock, 所以成功后的
+    /// 遥测刷新移到锁外 (tokio Mutex 不可重入)。
     async fn hot_reload_config(&self, app: &AppHandle, reason: String) {
+        let _guard = self.op_lock.lock().await;
         let state = app.state::<AppState>();
         let Some(cred) = state.current_credential() else {
             return;
@@ -645,10 +692,12 @@ impl ConnectionController {
                     } else {
                         vec![panel_host.clone()]
                     };
-                    let _ = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra);
+                    // 审查 M2: 重指失败不吞 —— 内核已换、代理还指旧端口, 要能发现。
+                    if let Err(e) = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra) {
+                        log::warn!("系统代理重指失败: {e}");
+                    }
                 }
                 self.engine.trigger_delay_probe().await;
-                self.refresh_proxy_telemetry(app).await;
             } else {
                 self.write_cached_config(&fresh);
             }
@@ -658,9 +707,11 @@ impl ConnectionController {
 
         self.is_syncing.store(false, Ordering::SeqCst);
         let lang = self.lang(app);
+        let reprobe;
         match outcome {
             Ok(()) => {
                 self.show_notice(app, reason);
+                reprobe = state.current_phase() == ConnectionPhase::Connected;
             }
             Err(e) => {
                 let mut recovered = false;
@@ -673,18 +724,23 @@ impl ConnectionController {
                             .is_ok()
                         {
                             self.engine.trigger_delay_probe().await;
-                            self.refresh_proxy_telemetry(app).await;
                             recovered = true;
                         }
                     }
                 }
                 if !recovered {
-                    let _ = system_proxy::disable();
+                    disable_proxy_or_log();
                     self.engine.stop();
                     state.set_phase(app, ConnectionPhase::Error(strings::sync_failed(&lang, &e.to_string())));
                 }
                 self.show_notice(app, strings::sync_failed(&lang, &e.to_string()));
+                reprobe = recovered;
             }
+        }
+        // 审查 M1: refresh→recover 要再取 op_lock —— 放到锁外调用。
+        drop(_guard);
+        if reprobe {
+            self.refresh_proxy_telemetry(app).await;
         }
     }
 
@@ -709,7 +765,9 @@ impl ConnectionController {
             } else {
                 vec![panel_host]
             };
-            let _ = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra);
+            if let Err(e) = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra) {
+                log::warn!("系统代理重指失败: {e}");
+            }
         }
         if !self.engine.is_running() {
             let lang = self.lang(app);
@@ -723,19 +781,28 @@ impl ConnectionController {
     }
 
     /// 对齐 Mac recoverAfterDrop (内核掉落/网络切换后的无感自愈)。
+    /// 审查 M1: 全程持锁。调用方 (exit 回调 / 8s 轮询 / 网络切换 / 热重载后
+    /// 遥测刷新) 要么不持锁、要么已放锁 —— 不会重入死锁。
     pub async fn recover_after_drop(&self, app: &AppHandle, reason: String) {
+        let _guard = self.op_lock.lock().await;
         let state = app.state::<AppState>();
         if state.current_credential().is_none() {
+            return;
+        }
+        // 审查 M1: 锁内复查 —— 排队期间若前一份自愈已完成 (connected 且内核在跑),
+        // 不再重复断开重连 (旧的 is_recovering 去重盖不住这种交错)。
+        if state.current_phase() == ConnectionPhase::Connected && self.engine.is_running() {
             return;
         }
         if self.is_recovering.swap(true, Ordering::SeqCst) {
             return; // 已有一份自愈在跑
         }
         state.set_phase(app, ConnectionPhase::Reconnecting);
-        let _ = system_proxy::disable();
+        disable_proxy_or_log();
         self.engine.stop();
         tokio::time::sleep(Duration::from_millis(500)).await;
         // 必须 connect_internal: phase=.reconnecting 是 busy, connect() 会直接返回。
+        // (持锁中 → connect_internal 是持锁变体, 不会再取锁。)
         self.connect_internal(app).await;
         self.is_recovering.store(false, Ordering::SeqCst);
         if state.current_phase() == ConnectionPhase::Connected {
@@ -802,7 +869,7 @@ impl ConnectionController {
                 // 静默 teardown 内联 (全是同步调用: WinINET 还原 + 停内核) ——
                 // 不走 disconnect_internal 是为了打断 auto-trait 互递归环
                 // (disconnect_internal 的 spawn block → heartbeat → 这里)。
-                let _ = system_proxy::disable();
+                disable_proxy_or_log();
                 self.engine.stop();
                 {
                     let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
@@ -910,12 +977,19 @@ impl ConnectionController {
         }
     }
 
-    /// 对齐 Mac cleanupBeforeTermination: 拆代理 + 停内核 (定时器 W1-6 接线后一并停)。
     /// 对齐 Mac cleanupBeforeTermination: 停后台循环 + 拆代理 + 停内核。
     pub fn cleanup_before_termination(&self) {
         self.shutdown.store(true, Ordering::Relaxed);
-        let _ = system_proxy::disable();
+        disable_proxy_or_log();
         self.engine.stop();
+    }
+}
+
+/// 失败路径上的系统代理拆除 (审查 M2): 各站已如实上报自己的 phase/notice,
+/// 还原失败在这里额外记一笔, 便于事后排查。
+fn disable_proxy_or_log() {
+    if let Err(e) = system_proxy::disable() {
+        log::error!("系统代理还原失败: {e}");
     }
 }
 
