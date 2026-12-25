@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from urllib.request import Request as URLRequest
 from urllib.request import urlopen
 
-from .. import __mac_app_version__, __version__, update  # noqa: TID252
+from .. import __mac_app_version__, __version__, __windows_app_version__, update  # noqa: TID252
 from .common import *  # noqa: F403
 from .panel import _dashboard_body, _landing_body
 
@@ -240,12 +240,15 @@ def _mac_app_candidate_urls(filename: str) -> list[str]:
     ]
 
 
-def _valid_mac_archive(path: Path, fmt: str) -> bool:
+def _valid_archive(path: Path, fmt: str) -> bool:
+    """魔数校验下载产物: dmg = UDIF koly 尾, zip = PK, exe = PE MZ 头。."""
     if not path.is_file() or path.stat().st_size <= _MIN_ARCHIVE_BYTES:
         return False
     with path.open("rb") as fh:
         if fmt == "zip":
             return fh.read(4) == b"PK\x03\x04"
+        if fmt == "exe":
+            return fh.read(2) == b"MZ"
         fh.seek(-_UDIF_TRAILER_SIZE, os.SEEK_END)
         return fh.read(4) == b"koly"
 
@@ -257,7 +260,7 @@ def _download_archive_to(url: str, dest: Path, fmt: str) -> bool:
         with urlopen(req, timeout=90) as resp, tmp.open("wb") as fh:  # noqa: S310
             while chunk := resp.read(262144):
                 fh.write(chunk)
-        if _valid_mac_archive(tmp, fmt):
+        if _valid_archive(tmp, fmt):
             tmp.replace(dest)
             return True
     except (OSError, http.client.HTTPException):
@@ -274,16 +277,16 @@ def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:
     filename = f"ZeroProxy-macOS-{safe_arch}.{safe_fmt}"
 
     repo_dist = Path(__file__).resolve().parents[3] / "macos" / "dist" / filename
-    if _valid_mac_archive(repo_dist, safe_fmt):
+    if _valid_archive(repo_dist, safe_fmt):
         return repo_dist
 
     cache_dir = Path(config.home()) / "data" / "mac-app"
     cached = cache_dir / f"ZeroProxy-macOS-{safe_arch}-v{__version__}.{safe_fmt}"
-    if _valid_mac_archive(cached, safe_fmt):
+    if _valid_archive(cached, safe_fmt):
         return cached
 
     with _MAC_APP_LOCK:
-        if _valid_mac_archive(cached, safe_fmt):
+        if _valid_archive(cached, safe_fmt):
             return cached
         cache_dir.mkdir(parents=True, exist_ok=True)
         for url in _mac_app_candidate_urls(filename):
@@ -420,6 +423,101 @@ def mac_app_device_download(device: str, request: Request, k: str = "", arch: st
         str(archive),
         media_type="application/zip",
         filename=f"ZeroProxy-macOS-{safe_arch}.zip",
+        headers={"cache-control": "private, max-age=300"},
+    )
+
+
+_WINDOWS_APP_NAME = "ZeroProxy-windows-x64.exe"
+_WINDOWS_APP_LOCK = threading.Lock()
+
+
+def _windows_app_candidate_urls() -> list[str]:
+    """Windows 安装包候选下载地址: env 覆盖优先, 否则 GitHub Release + 镜像。."""
+    explicit = os.environ.get("ZP_WINDOWS_APP_URL", "").strip()
+    if explicit:
+        return [explicit]
+    repo = os.environ.get("ZP_REPO", update.DEFAULT_REPO).strip() or "ericlinclover-blip/zeroproxy"
+    base_release = f"https://github.com/{repo}/releases"
+    return [
+        f"{base_release}/download/v{__version__}/{_WINDOWS_APP_NAME}",
+        f"{base_release}/latest/download/{_WINDOWS_APP_NAME}",
+        f"https://github.i3.pub/{base_release}/download/v{__version__}/{_WINDOWS_APP_NAME}",
+        f"https://github.i3.pub/{base_release}/latest/download/{_WINDOWS_APP_NAME}",
+    ]
+
+
+def _resolve_windows_app_archive() -> Path | None:
+    """Locate or lazily fetch+cache ZeroProxy-windows-x64.exe (NSIS per-user installer) on the panel server."""
+    repo_dist = Path(__file__).resolve().parents[3] / "windows" / "dist" / _WINDOWS_APP_NAME
+    if _valid_archive(repo_dist, "exe"):
+        return repo_dist
+
+    cache_dir = Path(config.home()) / "data" / "windows-app"
+    cached = cache_dir / f"ZeroProxy-windows-x64-v{__version__}.exe"
+    if _valid_archive(cached, "exe"):
+        return cached
+
+    with _WINDOWS_APP_LOCK:
+        if _valid_archive(cached, "exe"):
+            return cached
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        for url in _windows_app_candidate_urls():
+            if _download_archive_to(url, cached, "exe"):
+                return cached
+    return None
+
+
+@router.get("/api/windows-app/download")
+def windows_app_download(request: Request) -> Any:  # noqa: ANN401
+    """一键下载 ZeroProxy for Windows NSIS 安装包 (服务端本地缓存 + Release 自动拉取)。."""
+    state = load_state()
+    if not _require_auth(state, request):
+        return _err("未登录", 401)
+    archive = _resolve_windows_app_archive()
+    if archive is None:
+        return _err("Windows 客户端安装包暂未发布到服务器，请先在本机执行 scripts/build-windows-app.ps1 或发布对应 Release。", 404)  # noqa: RUF001
+    return FileResponse(
+        str(archive),
+        media_type="application/vnd.microsoft.portable-executable",
+        filename=_WINDOWS_APP_NAME,
+        headers={"cache-control": "private, max-age=300"},
+    )
+
+
+@router.get("/c/windows/app/latest")
+def windows_app_latest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
+    """已配对 Windows 设备查询最新客户端版本元数据（Bearer secret 鉴权）。."""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    return {
+        "version": __windows_app_version__,
+        "panel_version": __version__,
+        "download_path": "/c/windows/app/download",
+    }
+
+
+@router.get("/c/windows/app/download")
+def windows_app_device_download(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
+    """已配对 Windows 设备在线自更新安装包下载（Bearer secret 鉴权，直接走面板缓存分发）。."""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    archive = _resolve_windows_app_archive()
+    if archive is None:
+        return _err("Windows 客户端更新包暂未就绪。", 404)
+    return FileResponse(
+        str(archive),
+        media_type="application/vnd.microsoft.portable-executable",
+        filename=_WINDOWS_APP_NAME,
         headers={"cache-control": "private, max-age=300"},
     )
 
@@ -1377,10 +1475,20 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
             "ip": _client_ip(request),
         }
         if device.get("kind") == "desktop":
-            reply["mac_app"] = {
-                "version": __mac_app_version__,
-                "download_path": "/c/mac/app/download",
-            }
+            # 按设备 os 分发更新提示: Windows 设备拿 windows_app, 其余 (macOS /
+            # 未上报 os 的旧客户端) 保持 mac_app。客户端两侧的回复结构里这两个
+            # 键都是可选的, 缺键无害。
+            dev_os = str(device.get("os") or "").strip().lower()
+            if dev_os.startswith("windows"):
+                reply["windows_app"] = {
+                    "version": __windows_app_version__,
+                    "download_path": "/c/windows/app/download",
+                }
+            else:
+                reply["mac_app"] = {
+                    "version": __mac_app_version__,
+                    "download_path": "/c/mac/app/download",
+                }
         # 分流数据指纹: 路由器心跳拿它与本机副本比对, 面板换了新数据时设备自动重取
         # (geo 自愈)。缺一份 geo 时为空 —— 设备走 geo=0 降级, 没有比较的意义。
         geo_rev = router_client.geo_rev_string()

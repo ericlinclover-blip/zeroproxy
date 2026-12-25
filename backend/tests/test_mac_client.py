@@ -180,7 +180,7 @@ def test_mac_app_download_endpoint_requires_auth_and_serves_dmg(client: Any, con
     _login(client)
     fake_dmg = tmp_path / "ZeroProxy-macOS-arm64.dmg"
     fake_dmg.write_bytes(b"0" * 2048 + b"koly" + b"\x00" * 508)
-    assert clients_route._valid_mac_archive(fake_dmg, "dmg")  # noqa: S101, SLF001
+    assert clients_route._valid_archive(fake_dmg, "dmg")  # noqa: S101, SLF001
     monkeypatch.setattr(clients_route, "_resolve_mac_app_archive", lambda _arch, _fmt="dmg": fake_dmg)
 
     res = client.get("/api/mac-app/download")
