@@ -1,9 +1,15 @@
-//! credential_store —— 设备凭据的本机存储。
+//! credential_store —— 设备凭据的本机存储 (W1-3: DPAPI)。
 //!
-//! **W1-3 将接 DPAPI** (CryptProtectData, 当前用户, 对应 Mac 钥匙串);
-//! 本提交先用 JSON 文件占位, 让配对入口先行落地。存储位置与 Mac 对齐:
-//! - Windows: `%LOCALAPPDATA%\ZeroProxy\credential.json` (per-user, W1-3 收紧 ACL)
-//! - 开发机 (macOS/Linux): `~/.local/share/ZeroProxy/credential.json`
+//! Windows: **DPAPI 当前用户加密** (CryptProtectData / CryptUnprotectData,
+//! crypt32.dll) —— 密文绑定当前 Windows 账户, 换账户/换机器即失效, 与 Mac 钥匙串
+//! (kSecAttrAccessible 随用户) 同姿态。密文落盘 `%LOCALAPPDATA%\ZeroProxy\credential.dat`
+//! (目录 ACL 随 %LOCALAPPDATA% 继承, 已是 per-user, 无需单独收紧)。
+//!
+//! 开发机 (macOS/Linux, cargo test 用): 保留 W1-2 的 JSON 明文路径
+//! `~/.local/share/ZeroProxy/credential.json` —— 核心逻辑测试不依赖 DPAPI。
+//!
+//! 迁移: Windows 上若存在 W1-2 时期的 `credential.json` 而尚无 `.dat`,
+//! 读取时自动迁移 (JSON → DPAPI 密文, 删旧文件)。
 //!
 //! 写入语义对齐 Mac KeychainStore: 原子写 (tmp + rename), 写失败不丢旧值。
 
@@ -24,43 +30,241 @@ pub fn app_dir() -> PathBuf {
     PathBuf::from(home).join(".local").join("share").join("ZeroProxy")
 }
 
+/// 凭据文件 (Windows: DPAPI 密文 .dat; 其他: JSON .json)。
 pub fn credential_path() -> PathBuf {
+    #[cfg(windows)]
+    return app_dir().join("credential.dat");
+    #[cfg(not(windows))]
+    return app_dir().join("credential.json");
+}
+
+/// W1-2 时期的旧 JSON 路径 (仅 Windows 迁移用)。
+#[cfg(windows)]
+fn legacy_json_path() -> PathBuf {
     app_dir().join("credential.json")
 }
+
+/// DPAPI 附加熵 (域分隔: 防其他应用用同一用户密钥解出我们的密文后再篡改语义;
+/// 固定值, 不参与轮换 —— 轮换会丢掉旧凭据)。
+#[cfg(windows)]
+const ENTROPY: &[u8] = b"zeroproxy-windows-credential-v1";
 
 /// 保存凭据 (原子写: 先 tmp 后 rename, 写失败不动旧文件)。
 pub fn save(credential: &DeviceCredential) -> std::io::Result<()> {
     let dir = app_dir();
     std::fs::create_dir_all(&dir)?;
     let path = credential_path();
-    let tmp = path.with_extension("json.tmp");
-    let json = serde_json::to_vec_pretty(credential)
+    let tmp = path.with_extension("tmp");
+    let json = serde_json::to_vec(credential)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    std::fs::write(&tmp, &json)?;
+    #[cfg(windows)]
+    let bytes = protect(&json)?;
+    #[cfg(not(windows))]
+    let bytes = json;
+    std::fs::write(&tmp, &bytes)?;
     std::fs::rename(&tmp, &path)?;
     Ok(())
 }
 
-/// 读取凭据; 文件不存在 → Ok(None); 内容损坏 → Ok(None) (按未配对处理, 如实降级)。
+/// 读取凭据。
+/// - 文件不存在 → Ok(None) (未配对);
+/// - 内容损坏 / 解密失败 → Err (调用方按未配对降级并告警, 不撒谎);
+/// - Windows 上发现旧 JSON 且无 .dat → 自动迁移。
 pub fn load() -> std::io::Result<Option<DeviceCredential>> {
     let path = credential_path();
-    if !path.is_file() {
-        return Ok(None);
+    if path.is_file() {
+        let bytes = std::fs::read(&path)?;
+        let plain = decrypt(&bytes)?;
+        return Ok(Some(parse_credential(&plain)?));
     }
-    let bytes = std::fs::read(&path)?;
-    match serde_json::from_slice::<DeviceCredential>(&bytes) {
-        Ok(cred) => Ok(Some(cred)),
-        Err(_) => Ok(None),
+    // Windows 迁移路径: 旧 JSON → DPAPI 密文
+    #[cfg(windows)]
+    {
+        let legacy = legacy_json_path();
+        if legacy.is_file() {
+            let bytes = std::fs::read(&legacy)?;
+            match serde_json::from_slice::<DeviceCredential>(&bytes) {
+                Ok(credential) => {
+                    save(&credential)?;
+                    let _ = std::fs::remove_file(&legacy);
+                    return Ok(Some(credential));
+                }
+                // 旧文件损坏: 删掉, 按未配对处理
+                Err(_) => {
+                    let _ = std::fs::remove_file(&legacy);
+                    return Ok(None);
+                }
+            }
+        }
     }
+    Ok(None)
 }
 
 /// 清除凭据 (解绑/被解绑时)。文件不存在也算成功。
 pub fn clear() -> std::io::Result<()> {
-    match std::fs::remove_file(credential_path()) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
+    for path in [credential_path(), legacy_json_path_if_windows()] {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn legacy_json_path_if_windows() -> PathBuf {
+    legacy_json_path()
+}
+
+#[cfg(not(windows))]
+fn legacy_json_path_if_windows() -> PathBuf {
+    // 非 Windows: 与 credential_path 相同, remove_file NotFound 即幂等
+    app_dir().join("credential.json")
+}
+
+fn parse_credential(plain: &[u8]) -> std::io::Result<DeviceCredential> {
+    serde_json::from_slice::<DeviceCredential>(plain)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+// ─────────────────────────────────────────────────────────── DPAPI FFI (cfg(windows))
+
+/// DATA_BLOB —— crypt32 的通用二进制块。
+#[cfg(windows)]
+#[repr(C)]
+struct DataBlob {
+    cb_data: u32,
+    pb_data: *mut u8,
+}
+
+/// CRYPTPROTECT_UI_FORBIDDEN —— 解密失败时不弹 UI (后台守护进程不能弹窗)。
+#[cfg(windows)]
+const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x0000_0001;
+
+#[cfg(windows)]
+#[link(name = "crypt32")]
+unsafe extern "system" {
+    fn CryptProtectData(
+        data_in: *const DataBlob,
+        description: *const u16,
+        entropy: *const DataBlob,
+        reserved: *const core::ffi::c_void,
+        prompt: *const core::ffi::c_void,
+        flags: u32,
+        out: *mut DataBlob,
+    ) -> i32;
+    fn CryptUnprotectData(
+        data_in: *const DataBlob,
+        description: *mut *mut u16,
+        entropy: *mut DataBlob,
+        reserved: *mut core::ffi::c_void,
+        prompt: *mut core::ffi::c_void,
+        flags: u32,
+        out: *mut DataBlob,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn LocalFree(mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+}
+
+#[cfg(windows)]
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// DPAPI 加密 (当前用户 + 固定熵)。
+#[cfg(windows)]
+fn protect(plain: &[u8]) -> std::io::Result<Vec<u8>> {
+    let desc = wide("ZeroProxy credential");
+    let in_blob = DataBlob {
+        cb_data: plain.len() as u32,
+        pb_data: plain.as_ptr() as *mut u8,
+    };
+    let ent_blob = DataBlob {
+        cb_data: ENTROPY.len() as u32,
+        pb_data: ENTROPY.as_ptr() as *mut u8,
+    };
+    let mut out_blob = DataBlob {
+        cb_data: 0,
+        pb_data: core::ptr::null_mut(),
+    };
+    let rc = unsafe {
+        CryptProtectData(
+            &in_blob,
+            desc.as_ptr(),
+            &ent_blob,
+            core::ptr::null(),
+            core::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if rc == 0 {
+        return Err(std::io::Error::other(
+            "CryptProtectData failed (DPAPI encrypt)",
+        ));
+    }
+    let out = unsafe {
+        std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+    };
+    unsafe {
+        LocalFree(out_blob.pb_data as *mut core::ffi::c_void);
+    }
+    Ok(out)
+}
+
+/// DPAPI 解密。失败 (换账户/密文损坏) → Err。
+#[cfg(windows)]
+fn decrypt(cipher: &[u8]) -> std::io::Result<Vec<u8>> {
+    let in_blob = DataBlob {
+        cb_data: cipher.len() as u32,
+        pb_data: cipher.as_ptr() as *mut u8,
+    };
+    let mut ent_blob = DataBlob {
+        cb_data: ENTROPY.len() as u32,
+        pb_data: ENTROPY.as_ptr() as *mut u8,
+    };
+    let mut out_blob = DataBlob {
+        cb_data: 0,
+        pb_data: core::ptr::null_mut(),
+    };
+    let rc = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            core::ptr::null_mut(),
+            &mut ent_blob,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if rc == 0 {
+        return Err(std::io::Error::other(
+            "CryptUnprotectData failed (DPAPI decrypt)",
+        ));
+    }
+    let out = unsafe {
+        std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+    };
+    unsafe {
+        LocalFree(out_blob.pb_data as *mut core::ffi::c_void);
+    }
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+fn protect(plain: &[u8]) -> std::io::Result<Vec<u8>> {
+    Ok(plain.to_vec())
+}
+
+#[cfg(not(windows))]
+fn decrypt(cipher: &[u8]) -> std::io::Result<Vec<u8>> {
+    Ok(cipher.to_vec())
 }
 
 #[cfg(test)]
@@ -79,9 +283,7 @@ mod tests {
         }
     }
 
-    /// 用临时目录劫持 app_dir: 测试里直接操作 credential_path 的兄弟路径。
-    /// (app_dir 依赖环境变量, 这里通过 HOME 覆盖实现隔离。
-    ///  HOME 是进程级环境变量, 三个场景合并为一个测试串行跑, 避免并行互踩。)
+    /// HOME 是进程级环境变量 —— 全部场景合并为一个测试串行跑, 避免并行互踩。
     fn with_temp_home<T>(f: impl FnOnce() -> T) -> T {
         let dir = tempfile::tempdir().unwrap();
         let prev = std::env::var("HOME").ok();
@@ -104,7 +306,7 @@ mod tests {
             save(&cred).unwrap();
             let loaded = load().unwrap().unwrap();
             assert_eq!(loaded, cred);
-            // 覆盖写 (对齐 Mac: 更新失败不丢旧值的原子写语义)
+            // 覆盖写 (原子写语义: 失败不丢旧值)
             let cred2 = DeviceCredential {
                 device_id: "dv9z8y7x6w".into(),
                 ..sample()
@@ -116,10 +318,40 @@ mod tests {
             assert!(load().unwrap().is_none());
             // 清除幂等
             clear().unwrap();
-            // 损坏文件 → 按未配对降级
-            std::fs::create_dir_all(app_dir()).unwrap();
+            // 损坏 → Err (调用方按未配对降级 + 告警; 不假装是未配对)
             std::fs::write(credential_path(), b"{corrupt").unwrap();
-            assert!(load().unwrap().is_none());
+            assert!(load().is_err());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cipher_on_disk_is_not_plaintext_json() {
+        with_temp_home(|| {
+            save(&sample()).unwrap();
+            let bytes = std::fs::read(credential_path()).unwrap();
+            // DPAPI 密文不应以 '{' 开头 (明文 JSON 泄漏检查)
+            assert_ne!(bytes.first(), Some(&b'{'));
+            // 且包含 JSON 的关键片段被打乱 (secret 不直接可见)
+            assert!(!bytes.windows(6).any(|w| w == b"s3cr3t"));
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_json_migrates_to_dpapi() {
+        with_temp_home(|| {
+            // 手工放一个 W1-2 时期的明文 JSON
+            std::fs::create_dir_all(app_dir()).unwrap();
+            let json = serde_json::to_vec(&sample()).unwrap();
+            std::fs::write(legacy_json_path(), &json).unwrap();
+            let loaded = load().unwrap().unwrap();
+            assert_eq!(loaded, sample());
+            // 迁移后: .dat 存在, 旧 .json 已删
+            assert!(credential_path().is_file());
+            assert!(!legacy_json_path().exists());
+            // 再读一次走 DPAPI 路径
+            assert_eq!(load().unwrap().unwrap(), sample());
         });
     }
 }
