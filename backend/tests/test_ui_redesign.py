@@ -284,3 +284,38 @@ def test_actionable_command_palette_and_strict_csp() -> Any:  # noqa: ANN401
     # All HTML IDs remain unique
     ids = re.findall(r'\bid="([^"]+)"', html)
     assert len(ids) == len(set(ids)), "duplicate HTML id detected"  # noqa: S101
+
+
+def test_kpi_diff_render_guard() -> Any:  # noqa: ANN401
+    """KPI 卡片 innerHTML 整块重建走 setHtml 签名守卫 (Wave B2-4 最小试点)。."""
+    dom_js = (LIB / "dom.js").read_text(encoding="utf-8")
+    status_js = (VIEWS / "status.js").read_text(encoding="utf-8")
+    api_js = (LIB / "api.js").read_text(encoding="utf-8")
+
+    # 守卫本体: WeakMap 签名缓存 + 导出
+    assert "export function setHtml" in dom_js  # noqa: S101
+    assert "new WeakMap()" in dom_js  # noqa: S101
+
+    # renderKpis 内 6 个 innerHTML 块全走 setHtml, 不再有无守卫的裸写
+    kpis = status_js.split("export function renderKpis()")[1].split("export function renderSidebar()")[0]
+    guarded_blocks = 6
+    assert kpis.count("setHtml(") == guarded_blocks  # noqa: S101
+    assert ".innerHTML" not in kpis  # noqa: S101
+    # 只在 eg / eg-sub 真被重建时重绑复制按钮 (守卫跳过时旧按钮的 onclick 还挂着)
+    assert "if (wroteEg || wroteSub) bindIpCopy" in status_js  # noqa: S101
+    # 延迟迷你折线以 ms 全序列为签名 (均值相同不保证 ms 相同), 不用均值
+    spark = status_js.split("function renderLatSpark(ms)")[1].split("export async function runProbe")[0]
+    assert "_sparkSig" in spark  # noqa: S101
+    assert "JSON.stringify(ms)" in spark  # noqa: S101
+
+    # #dash-state 有两个写入方 (renderKpis 与 markDisconnected), 必须共享同一缓存,
+    # 否则重连后 renderKpis 判「签名相同」跳过写入, 药丸停在「连接中断」。
+    assert re.search(r'import \{[^}]*setHtml[^}]*\} from "\.\./lib/dom\.js"', status_js)  # noqa: S101
+    assert re.search(r'import \{[^}]*setHtml[^}]*\} from "\./dom\.js"', api_js)  # noqa: S101
+    # 切片边界取到下一个顶层 doc 注释 / export, 不受函数体内嵌套块影响;
+    # 显式断言钉住函数体起点, 防切片变空串让下面的否定断言真空通过。
+    mark = re.split(r"\n(?=/\*\*|export\b)", api_js.split("export function markDisconnected")[1])[0]
+    assert 'const st = $("#dash-state")' in mark  # noqa: S101
+    assert "setHtml(st," in mark  # noqa: S101
+    assert "esc(msg" in mark  # noqa: S101
+    assert ".innerHTML" not in mark  # noqa: S101

@@ -5,6 +5,25 @@ export const $ = (s) => document.querySelector(s);
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 export const escAttr = esc;
 
+/* 差分渲染的签名守卫 (Wave B2-4 最小试点)。面板每轮轮询都用 innerHTML 整块重建
+ * KPI 卡片, 内容没变 DOM 树也整个重造 —— 悬停态、CSS 动画、glass.js 的数字滚动
+ * 观察器都会被无谓地打断。setHtml 按元素记录上次写入的 HTML (WeakMap: 元素离开
+ * DOM 即自动回收, 不泄漏), 签名相同就跳过写入并返回 false; 签名不同照旧写入并
+ * 返回 true —— 写入路径与直接 `el.innerHTML = html` 逐字相同。
+ *
+ * 约束: 同一元素的所有写入方都必须走 setHtml, 否则缓存与 DOM 会分歧 ——
+ * textContent 写入同样会造成分歧 (缓存只记 HTML 签名), 守卫元素上不要直接写
+ * textContent。例如 #dash-state 有两个写入方 (status.js renderKpis 与
+ * api.js markDisconnected), 两处都经这里, 重连后药丸才能正确写回「面板运行中」。 */
+const _htmlCache = new WeakMap();
+export function setHtml(el, html) {
+  if (!el) return false;
+  if (_htmlCache.get(el) === html) return false;
+  _htmlCache.set(el, html);
+  el.innerHTML = html;
+  return true;
+}
+
 /** 把模板里的 `data-w` / `data-bg` 落成真实样式 (CSSOM)。
  *
  *  为什么不能直接写 `style="width:42%"`: 面板的 `style-src` 已经不再放行

@@ -48,6 +48,7 @@
 |---|---|---|---|---|
 | 初始化与登录（引导令牌、三输入、会话） | `views/setup.js` | `routes/panel.py`（/api/setup:7、/api/login:214）、`account.py`、`crypto.py`、`config/store.py` | `test_panel.py`、`test_security_upgrades.py`、`test_frontend_behavior.py`（引导令牌 URL 清理:295） | `scripts/auth_ui_check.cjs` |
 | 仪表盘与巡检条 | `views/dashboard.js`、`views/triage.js` | `GET /api/dashboard`（panel.py:739）、triage 零额外 API | `test_ui_redesign.py`（main/dashboard/triage 接线:54,125） | `scripts/browser_check.cjs` |
+| KPI 卡片差分渲染（setHtml 签名守卫） | `lib/dom.js`（setHtml:19）、`views/status.js`（renderKpis:249/renderLatSpark:353） | 纯前端；`lib/api.js` markDisconnected:90 共享同一缓存 | `test_ui_redesign.py`（test_kpi_diff_render_guard） | `scripts/kpi_diff_check.cjs`（MutationObserver 零重建 + 阳性对照） |
 | 节点与协议（Xray/Hysteria2/共享 443） | `views/status.js` | `xray_config.py`、`hysteria_config.py`、`nginx_config.py`、`apply.py`（生成→真校验→重载闭环） | `test_panel.py`、`test_real_kernel_policy.py`、`test_hysteria_congestion.py`、`test_hardening_v540.py`、`test_reality_compatibility.py` | `scripts/verify.py`、`scripts/real_kernel_check.py`、CI 真内核门禁（check.yml:25-34 下载真实二进制） |
 | dae 性能模式 | `views/traffic.js`（系统卡片） | `dae_config.py` | `test_network_performance.py`、`test_audit_fixes.py` | `scripts/router_install_check.py`（四档数据面一致性矩阵） |
 | 订阅与分享（三格式、三档模板、二维码） | `views/traffic.js`、`views/clients.js` | `share_links.py`（模板:91、simulate_match:367、订阅 URL:2143）、`GET /sub/{token}`（panel.py:1357）、`POST /api/routing/preview`（:1253） | `test_routing_preview.py`、`test_client_profiles.py`、`test_leak_protection.py` | `scripts/clients_check.cjs`、`client_profiles_check.cjs` |
@@ -132,7 +133,7 @@ zeroproxy/
 │   ├── tests/               # pytest 35 文件（913 passed + 17 skipped，2026-12-24 实测）
 │   └── requirements*.lock   # 运行时/开发依赖锁（CI 有漂移检查）
 ├── macos/                   # Swift 客户端（5,564 行）+ dist/ 制品
-├── scripts/                 # 24 个：发布(bump/release/gen_sha256sums)、演练(router_install_check/
+├── scripts/                 # 27 个：发布(bump/release/gen_sha256sums)、演练(router_install_check/
 │                            #   upgrade_sim/verify/real_kernel_check)、浏览器验收(*.cjs)、构建(build-*)
 ├── systemd/                 # 服务单元（zeroproxy/hysteria2/xray/wg-userspace）
 └── .github/workflows/check.yml  # CI：python(3.10/3.12+真内核)/lint/router/shell/drill/swift

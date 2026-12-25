@@ -4,7 +4,7 @@
  *  renderSidebar, 拆开就得来回 import。对外只暴露 renderNodes / renderKpis /
  *  renderDashboardBanner / runProbe。
  */
-import { $, esc, escAttr, toast, copyText, applyWidths } from "../lib/dom.js";
+import { $, esc, escAttr, toast, copyText, applyWidths, setHtml } from "../lib/dom.js";
 import {
   fmtBytes, fmtUptime, fmtTime, STATE_TXT, stateClass, nodeStateClass, nodeStateText, PROTO_BADGE, chainHealth, probeMatchesRouting,
 } from "../lib/format.js";
@@ -256,12 +256,12 @@ export function renderKpis() {
 
   const kn = $("#kpi-nodes");
   if (kn) {
-    kn.innerHTML = `${on}<small> / ${nodes.length}</small>`;
-    $("#kpi-nodes-sub").innerHTML = nodes.length
+    setHtml(kn, `${on}<small> / ${nodes.length}</small>`);
+    setHtml($("#kpi-nodes-sub"), nodes.length
       ? nodes.slice(0, 14).map((n) => `<span class="dot ${nodeStateClass(n)}" title="${escAttr(
           n.name + " · " + nodeStateText(n))}"></span>`).join("") +
         (on === nodes.length ? " 全部启用" : ` 已停用 ${nodes.length - on} 个`)
-      : "—";
+      : "—");
   }
   const eg = $("#kpi-egress");
   if (eg) {
@@ -272,7 +272,7 @@ export function renderKpis() {
     // 那才是用户要填进客户端的地址 (以前卡片只显示落地 IP, 本机 IP 无处可查)。
     const pending = ((S.dash.chain || {}).entries || []).find((x) => x.enabled && x.default_out);
     const exitIp = e ? e.ip : pending ? "" : localIp;
-    eg.innerHTML = exitIp ? ipChip(exitIp, "点击复制出口 IP") : pending ? "待验证" : "—";
+    const wroteEg = setHtml(eg, exitIp ? ipChip(exitIp, "点击复制出口 IP") : pending ? "待验证" : "—");
     const sub = [];
     if ((e || pending) && localIp) sub.push(ipChip(localIp, "点击复制本机 IP", "本机 "));
     if (e) sub.push(`链式 · ${esc(e.label)}${e.tcp_ms ? " · 链路 " + Math.round(e.tcp_ms) + "ms" : ""}`);
@@ -284,12 +284,13 @@ export function renderKpis() {
         ? "本机是落地端, 等对方接入"
         : "正在读取本机公网 IP…"
     );
-    $("#kpi-egress-sub").innerHTML = sub.join(" · ");
-    bindIpCopy(eg.parentElement || document);
+    const wroteSub = setHtml($("#kpi-egress-sub"), sub.join(" · "));
+    // 只在 DOM 真被重建时重绑: 守卫跳过写入时旧按钮还在, onclick 也还挂着。
+    if (wroteEg || wroteSub) bindIpCopy(eg.parentElement || document);
   }
   const kl = $("#kpi-lat");
   if (kl) {
-    kl.innerHTML = ms.length ? `${Math.round(ms.reduce((a, b) => a + b, 0) / ms.length)}<small> ms</small>` : "—";
+    setHtml(kl, ms.length ? `${Math.round(ms.reduce((a, b) => a + b, 0) / ms.length)}<small> ms</small>` : "—");
     $("#kpi-lat-sub").textContent = ms.length
       ? `最快 ${Math.min(...ms)} – 最慢 ${Math.max(...ms)}ms · ${ms.length}/${on} 个节点有结果`
       : "点「节点测速」后更新";
@@ -308,8 +309,8 @@ export function renderKpis() {
     const bad = states.filter((s) => ["failed", "inactive"].includes(s)).length;
     const dev = !bad && states.some((s) => s === "dry-run");
     st.className = "pill " + (bad ? "bad" : dev ? "warn" : "ok");
-    st.innerHTML = `<span class="dot ${bad ? "failed" : dev ? "other" : "running"}"></span>` +
-      (bad ? `${bad} 个服务异常` : dev ? "本地开发模式" : "面板运行中");
+    setHtml(st, `<span class="dot ${bad ? "failed" : dev ? "other" : "running"}"></span>` +
+      (bad ? `${bad} 个服务异常` : dev ? "本地开发模式" : "面板运行中"));
   }
   renderSidebar();
   renderField();
@@ -344,10 +345,17 @@ export function renderSidebar() {
 }
 
 /* 延迟迷你折线 (KPI 第 3 格): 每个有结果的节点一个采样点。
- * 用 polyline 而不是曲线, 峰值一眼可读; 只有 1 个点时画一段平线。 */
+ * 用 polyline 而不是曲线, 峰值一眼可读; 只有 1 个点时画一段平线。
+ * 签名守卫 (Wave B2-4): 签名取 JSON.stringify(ms) 全序列 —— 均值相同不保证
+ * ms 相同 ([100,200] 与 [150,150] 均值都是 150, 曲线不同), 不能用均值当签名。
+ * 元素用 WeakMap 钉住: #kpi-lat-spark 只有这一个写入方, 不存在缓存分歧。 */
+const _sparkSig = new WeakMap();
 function renderLatSpark(ms) {
   const svg = $("#kpi-lat-spark");
   if (!svg) return;
+  const sig = JSON.stringify(ms);
+  if (_sparkSig.get(svg) === sig) return;
+  _sparkSig.set(svg, sig);
   if (!ms.length) { svg.innerHTML = ""; return; }
   const W = 120, H = 22, pad = 3;
   const max = Math.max(...ms), min = Math.min(...ms);

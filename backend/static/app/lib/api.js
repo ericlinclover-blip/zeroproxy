@@ -66,7 +66,7 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  *  调用方据此走"重连并核对真实状态"而不是弹错误。凡是 502/504 与 fetch 抛错,
  *  一律带上 `e.dropped = true`; 带 HTTP 状态码 + 中文 error 的才是真失败。
  */
-import { $, show } from "./dom.js";
+import { $, show, setHtml, esc } from "./dom.js";
 import { S, redrawDash } from "./state.js";
 
 /** 面板重启时自己的连接是先断再通的: 轮询 /api/status 直到拿到答复。
@@ -82,12 +82,16 @@ export async function sessionState(tries = 6, delay = 1200) {
   return null;
 }
 
-/** 重连期间的状态提示: 复用顶部那颗状态药丸, 不整页重画 (草稿与按钮状态都还在)。 */
+/** 重连期间的状态提示: 复用顶部那颗状态药丸, 不整页重画 (草稿与按钮状态都还在)。
+ *  走 setHtml 与 renderKpis 共享签名缓存 —— 否则缓存停在断连前的 HTML, 重连后
+ *  renderKpis 判「签名相同」跳过写入, 药丸会永远停在「连接中断」。
+ *  msg 过 esc: 当下 5 个调用方全是字面串, 但守卫元素的内容出口必须与
+ *  renderKpis 同一标准 (模板串唯一转义出口是 dom.js 的 esc/escAttr)。 */
 export function markDisconnected(msg) {
   const st = $("#dash-state");
   if (!st) return;
   st.className = "pill warn";
-  st.innerHTML = `<span class="dot other"></span>${msg || "连接中断, 正在重连…"}`;
+  setHtml(st, `<span class="dot other"></span>${esc(msg || "连接中断, 正在重连…")}`);
 }
 
 /** Reconnect and refresh observations. Only an operation-specific predicate
