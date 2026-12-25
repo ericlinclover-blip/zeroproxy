@@ -54,12 +54,6 @@ bb6ded59342efa5c73ab3d5226272f8f22bacf14b606cf77fa4e5cb2c7dd3a08  backend/zeropr
 5bc65948b272cffa206b38466520bf6c4bc502d1bd8d12b1fa837a7e739a2308  backend/zeroproxy/cidrs.py
 e01dac9ae1e6ced0f13e638a5117d0a73112b09347961520caa03985cb241353  backend/zeroproxy/cli.py
 2a80be47215f03a4b2d8397120bbf38a4597dc2be8ee8222284e33741abe8782  backend/zeroproxy/client/agent/dist/SHA256SUMS
-9fa72b9ce5ae7ca6ce77050a6046b5a3b5b1a0d2cdc0a107cf3a2cac35e87c29  backend/zeroproxy/client/agent/dist/zpcore-amd64-1.4.4.gz
-170bbef5a84aa8a1092a40ff24065301580f0ab3094691790db5580e0e876c04  backend/zeroproxy/client/agent/dist/zpcore-arm64-1.4.4.gz
-0009e123c64a0a726d444aaa9662c7d53638baa48cf9426ecccb2d47e3fa6cb3  backend/zeroproxy/client/agent/dist/zpcore-armv6-1.4.4.gz
-16397297e5da4923f26b747901f9d05ca4d2a4869352d830e9967442adbf6d37  backend/zeroproxy/client/agent/dist/zpcore-armv7-1.4.4.gz
-54a3deed2bc151c152d49dc3dfb80ca4ef5bc37c7f273d31d8b7480b39f4822d  backend/zeroproxy/client/agent/dist/zpcore-mips-1.4.4.gz
-41dcb4c3d4e34d8df15fabc7a337047170d58f73b77c0b7a62f23ab8bd76138f  backend/zeroproxy/client/agent/dist/zpcore-mipsle-1.4.4.gz
 07a98806fb2ae508fcd6c51d7fc546afcb331a7cd05e78592c493f34bd741d33  backend/zeroproxy/client/agent/exchange.go
 fa15cfbddc4d93dce9bcc9eb745e6f70654095a87ede49887c709a196cae5c22  backend/zeroproxy/client/agent/exchange_test.go
 c48a637b2326f6571f88715663b4d4454dc772b24fc4d5d7c04adf05dad93f2b  backend/zeroproxy/client/agent/go.mod

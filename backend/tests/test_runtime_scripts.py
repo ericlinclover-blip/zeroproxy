@@ -749,8 +749,13 @@ def test_agent_sha256_matches_dist_sumfile() -> Any:  # noqa: ANN401
         if name not in entries:
             continue  # mips64/mips64le 是"不发"的档 (路由器会退回固件界面)
         assert rc.agent_sha256(arch) == entries[name], name  # noqa: S101
+        disk = os.path.join(DIST, name)  # noqa: PTH118
+        if not os.path.isfile(disk):  # noqa: PTH113
+            # 制品出 git (方案 A) 之后, 新克隆 / CI 磁盘上没有 .gz —— 摘要与
+            # 文件的一致性只能在构建过的机器 (开发机 / 跑过 build-agent) 上核。
+            continue
         digest = hashlib.sha256()
-        with open(os.path.join(DIST, name), "rb") as fh:  # noqa: PTH118, PTH123
+        with open(disk, "rb") as fh:  # noqa: PTH123
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 digest.update(chunk)
         assert digest.hexdigest() == entries[name], f"{name} 的 SHA256SUMS 与文件不一致"  # noqa: S101
@@ -772,13 +777,17 @@ _SHIPPED_ARCHES = ("amd64", "arm64", "armv6", "armv7", "mips", "mipsle")
 
 
 def test_dist_tracked_set_is_pinned() -> None:
-    """防增长: dist/ 的**入库文件集合**必须恰好是六架构制品 + SHA256SUMS。."""
-    # 根因 (Wave B2 第 1 项): .git 已 325MB, 几乎全部来自 client/agent/dist/ —— 14 个
-    # agent 版本各 6 份 .gz, 旧版本永不删除, 每版再净增约 18MB。制品出 git 的迁移方案
-    # 待拍板 (tarball 链会断, 见 outputs/ZeroProxy-WaveB2 执行记录), 拍板前这条测试钉住
-    # 「入库集合」: `git add -A` 带进第 7/8 档 (all 模式)、第二个版本或临时产物都会红。
-    # 工作区侧的「旧版本不留存」由 test_agent_sha256_matches_dist_sumfile 把守, 两者
-    # 合起来 = 工作区与 git 两个维度都不许悄悄长。
+    """防增长: dist/ 的**入库文件集合**必须恰好是 SHA256SUMS (信任锚)。.
+
+    根因 (Wave B2 第 1 项): .git 曾 325MB, 几乎全部来自 client/agent/dist/ ——
+    14 个 agent 版本各 6 份 .gz, 旧版本永不删除, 每版再净增约 18MB。方案 A
+    (2026-12-25 拍板) 已让制品出 git: .gz 走 GitHub Release 资产 (release.py
+    step_assets 上传, 面板惰性拉取), dist/ 入库的只剩 SHA256SUMS —— 拉下来的
+    制品拿它验摘要, 它是留在 git 里的信任锚。本测试钉住「入库集合」: 任何
+    .gz 想通过 `git add -A` 偷偷回归 (或第 7/8 档、临时产物混进来) 都会红。
+    工作区侧的「旧版本不留存」由 test_agent_sha256_matches_dist_sumfile 把守,
+    两者合起来 = 工作区与 git 两个维度都不许悄悄长。
+    """
     dist_rel = os.path.join("backend", "zeroproxy", "client", "agent", "dist")  # noqa: PTH118
     try:
         res = subprocess.run(  # noqa: S603
@@ -792,13 +801,12 @@ def test_dist_tracked_set_is_pinned() -> None:
     # 比对**去前缀后的相对路径**而不是 basename: 子目录里的同名副本 (如
     # dist/backup/zpcore-amd64-….gz) 也要被钉出来。
     tracked = {os.path.relpath(p, dist_rel) for p in res.stdout.splitlines() if p.strip()}
-    from zeroproxy import router_client as rc  # noqa: PLC0415
 
-    expected = {"SHA256SUMS"} | {f"zpcore-{a}-{rc.AGENT_VERSION}.gz" for a in _SHIPPED_ARCHES}
+    expected = {"SHA256SUMS"}
     assert tracked == expected, (  # noqa: S101
-        f"dist 入库集合漂移 (当前 AGENT_VERSION={rc.AGENT_VERSION}, 每版 +18MB 的来源): "
+        f"dist 入库集合漂移 (方案 A 之后只该有信任锚 SHA256SUMS): "
         f"多出={sorted(tracked - expected)} 缺少={sorted(expected - tracked)} —— "
-        "重跑 scripts/build-agent.sh 并把新的 dist/ 集合 git add 进来"
+        ".gz 制品走 Release 资产, 不该再进 git (见 scripts/release.py step_assets)"
     )
 
 

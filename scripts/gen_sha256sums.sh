@@ -40,14 +40,18 @@ sha256_file() {
 #:   * 以 root 执行的脚本 (install / upgrade / uninstall / dev)
 #:   * 面板 Python 代码与前端静态资源 (面板以 root 跑)
 #:   * 依赖清单、systemd 单元
-#:   * 路由器侧整套分发物 (router-install.sh / runtime / luci / agent 制品)
+#:   * 路由器侧整套分发物 (router-install.sh / runtime / luci / agent 摘要清单)
+#: 注意: agent 制品 (dist/*.gz) 自方案 A (2026-12-25 拍板) 起**不入清单** ——
+#: 它们走 GitHub Release 资产, 面板惰性拉取; 清单仍钉住 dist/SHA256SUMS
+#: (信任锚: 拉下来的制品拿它验摘要)。排除规则只剔 dist 下的 .gz, 其它 .gz
+#: (如 client/geo 若有) 照旧入清单。
 #: 顺序统一由 LC_ALL=C sort 决定, 保证同一棵树每次生成的结果完全一样。
 list_files() {
   printf '%s\n' install.sh upgrade.sh uninstall.sh dev.sh backend/requirements.txt backend/requirements-runtime.lock
   find systemd -maxdepth 1 -type f -name '*.service' 2>/dev/null || true
   find backend/zeroproxy -type f -name '*.py' ! -path '*/__pycache__/*' 2>/dev/null || true
   find backend/static -type f 2>/dev/null || true
-  find backend/zeroproxy/client -type f 2>/dev/null || true
+  find backend/zeroproxy/client -type f ! -path '*/dist/*.gz' 2>/dev/null || true
 }
 
 TMP="$OUT.tmp.$$"

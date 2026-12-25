@@ -97,7 +97,7 @@ config.write_bootstrap_token("sim-token")
 with TestClient(create_app()) as client:
     resp = client.post(
         "/api/setup",
-        json={"domain": "proxy.example.com", "username": "admin", "password": "s3cretpass", "token": "sim-token"},
+        json={"domain": "proxy.example.com", "username": "admin", "password": "s3cretpass-2026", "token": "sim-token"},
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["ok"] is True, resp.text
@@ -127,6 +127,18 @@ cp "$ROOT/upgrade.sh" "$ROOT/install.sh" "$NEW_SRC/"
 [ -f "$ROOT/dev.sh" ] && cp "$ROOT/dev.sh" "$NEW_SRC/"
 [ -f "$ROOT/uninstall.sh" ] && cp "$ROOT/uninstall.sh" "$NEW_SRC/"
 rm -rf "$NEW_SRC/backend/zeroproxy/__pycache__" "$NEW_SRC/backend/zeroproxy"/*/__pycache__
+# 保真 codeload 语义: tarball 只含 git 索引里的文件。制品出 git 之后 (方案 A),
+# dist/ 只剩 SHA256SUMS —— 演练 tarball 必须同形, 否则与真实升级路径走样
+# (真 tarball 没有 .gz, 演练却有), 「升级后面板惰性拉取制品」就永远测不到。
+DIST_REL="backend/zeroproxy/client/agent/dist"
+TRACKED_DIST="$(git -C "$ROOT" ls-files -- "$DIST_REL" 2>/dev/null || true)"
+while IFS= read -r f; do
+  rel="${f#"$NEW_SRC"/}"
+  case $'\n'"$TRACKED_DIST"$'\n' in
+    *$'\n'"$rel"$'\n'*) ;;
+    *) rm -f "$f" ;;
+  esac
+done < <(find "$NEW_SRC/$DIST_REL" -type f 2>/dev/null)
 # 发布清单: 由仓库脚本按同一份"待发代码树"生成, 并放进 tarball。
 # upgrade.sh 会再从原始 raw 地址取一份 (演练里由桩 curl 提供) 做交叉比对 + 逐文件校验。
 bash "$ROOT/scripts/gen_sha256sums.sh" "$NEW_SRC" "$SIM/new.SHA256SUMS" >/dev/null

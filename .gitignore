@@ -33,6 +33,10 @@ backend/zeroproxy/client/agent/zpcore
 # 方案待拍板 —— 见工作区 outputs/ZeroProxy-WaveB2 执行记录第 1 项)。防御性三行:
 # 现状构建只产 .gz 与 SHA256SUMS, 这里挡的是将来可能落进 dist/ 的临时件;
 # 入库集合由 test_dist_tracked_set_is_pinned 钉住。
+# 方案 A (2026-12-25 拍板): 制品出 git —— .gz 不再入库, 走 GitHub Release 资产
+# (scripts/release.py step_assets 上传, 面板惰性拉取); dist/ 入库的只剩
+# SHA256SUMS (信任锚)。git rm --cached 的六份 1.4.4 .gz 由这条挡住回归。
+backend/zeroproxy/client/agent/dist/*.gz
 backend/zeroproxy/client/agent/dist/*.tmp
 backend/zeroproxy/client/agent/dist/*.new
 backend/zeroproxy/client/agent/dist/*.partial

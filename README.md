@@ -162,7 +162,7 @@ zeroproxy/
 │       ├── client/router-install.sh  # 路由器端安装脚本 (架构探测 / 配对 / 落文件 / 自检)
 │       ├── client/agent/          # zpcore: 路由器本地控制面 (Go, 自带 HTTP 服务 + CLI 透传)
 │       │   ├── *.go               #   源码; scripts/build-agent.sh 构建到下面的 dist/
-│       │   └── dist/              #   面板分发的制品 (zpcore-<架构>-<版本>.gz, 跟着仓库走)
+│       │   └── dist/              #   构建产物 (zpcore-<架构>-<版本>.gz + SHA256SUMS); 制品出 git, 走 Release 资产 + 面板惰性拉取 (dist 只留 SHA256SUMS 信任锚)
 │       ├── client/luci/           # 路由器管理界面 (页面 + cgi; zpcore 复用同一套页面)
 │       ├── geodata.py             # GeoIP/GeoSite 下载与校验 + 分流规则 (硬前置: 数据缺失不下发) + 启动前自愈 CLI
 │       ├── nginx_config.py        # Nginx 生成 (ACME + 443 面板/WS + 伪装主页 + 8899 兼容 TLS)
