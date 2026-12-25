@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 
-from . import config, device_credentials, geodata
+from . import cidrs, config, device_credentials, geodata
 from .config import WS_PATH, XHTTP_PATH, paths
 
 
@@ -220,14 +220,9 @@ def geo_rules(state: dict) -> list[dict]:
     rules: list[dict] = []
 
     if geo.get("block_private", True):
-        private = ["geoip:private"] if usable else [
-            "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
-            "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
-            "224.0.0.0/4", "240.0.0.0/4", "::/128", "::1/128",
-            # Xray normalizes IPv4-mapped addresses to IPv4 before CIDR parsing.
-            # The IPv4 ranges above cover mapped private destinations as well.
-            "fc00::/7", "fe80::/10", "ff00::/8",
-        ]
+        # 回退名单 = cidrs.XRAY_PRIVATE_FALLBACK (单一来源; 为什么是这 14 条、
+        # 与 preview 名单的集合关系, 见 cidrs 模块 docstring)。
+        private = ["geoip:private"] if usable else list(cidrs.XRAY_PRIVATE_FALLBACK)
         rules.append({"type": "field", "outboundTag": "block", "ip": private})
 
     # 广告防误杀白名单优先直连放行 (早于任何广告与黑洞拦截)  # noqa: ERA001

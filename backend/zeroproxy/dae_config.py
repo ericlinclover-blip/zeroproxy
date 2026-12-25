@@ -30,7 +30,7 @@ import ipaddress
 import re
 from urllib.parse import urlsplit
 
-from . import share_links
+from . import cidrs, share_links
 
 #: dae 认不了的节点 (按 node id)。目前只有 XHTTP 那一个。
 UNSUPPORTED = frozenset({"vless-xhttp"})
@@ -254,10 +254,9 @@ def render(  # noqa: C901, PLR0912, PLR0915
     if geo:
         add("    dip(geoip:private) -> direct")
     else:
-        add(
-            "    dip(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, "
-            "169.254.0.0/16, 'fc00::/7', 'fe80::/10') -> direct",
-        )
+        # dae 语法里 v6 网段要加引号; 名单本体 = cidrs.DAE_DIP_FALLBACK (单一来源)。
+        dips = ", ".join(f"'{c}'" if ":" in c else c for c in cidrs.DAE_DIP_FALLBACK)
+        add(f"    dip({dips}) -> direct")
     # 广告防误杀白名单 (优先级高于任何广告拦截规则)  # noqa: ERA001
     allowlist = share_links.ad_allowlist_of(state)
     for w in allowlist:

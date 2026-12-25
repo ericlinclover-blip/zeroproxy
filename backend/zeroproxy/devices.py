@@ -34,6 +34,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import device_diagnostics, device_installation
+from .cidrs import PREVIEW_LOCAL_NETS
 
 #: 配对码有效期 (30 分钟)。安装命令会出现在终端回滚、聊天记录、截图里, 所以它必须是
 #: 一次性的; 有效期只是给"复制命令 → 去路由器粘贴"这段操作留出余量。
@@ -404,22 +405,11 @@ def online(device: dict, now: int | None = None) -> bool:
 _UI_URL_RE = re.compile(r"^https?://[^\s\"'<>]{1,180}$")
 
 
-#: 允许的管理界面目标网段。刻意列成显式网段而不是用 `ipaddress.is_private`:
-#: 后者按"非 is_global"定义, 连 TEST-NET / 文档保留段 (203.0.113.0/24 等) 也会被
-#: 当成 private —— 那些恰恰是"看起来像内网"的外部地址。
-_UI_LAN_NETWORKS = tuple(
-    ipaddress.ip_network(net)
-    for net in (
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "127.0.0.0/8",
-        "169.254.0.0/16",
-        "::1/128",
-        "fc00::/7",     # IPv6 ULA
-        "fe80::/10",    # IPv6 链路本地
-    )
-)
+#: 允许的管理界面目标网段 —— 与订阅预览的「本地网络」判定同源
+#: (cidrs.PREVIEW_LOCAL_NETS, Wave B2 第 3 项收敛)。刻意列成显式网段而不是
+#: `ipaddress.is_private` 的理由在 cidrs 的 docstring: is_private 按「非 is_global」
+#: 定义, 连 TEST-NET / 文档保留段 (203.0.113.0/24 等) 也会被当成内网。
+_UI_LAN_NETWORKS = PREVIEW_LOCAL_NETS
 
 
 def _is_lan_host(host: str) -> bool:

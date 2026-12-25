@@ -35,6 +35,7 @@ from urllib.parse import quote, urlsplit
 import yaml
 
 from . import config
+from .cidrs import PREVIEW_LOCAL_NETS as _PREVIEW_LOCAL_NETS
 from .config import WS_PATH, XHTTP_PATH
 
 
@@ -356,12 +357,6 @@ def _custom_singbox_rules(custom: dict[str, list[str]]) -> list[dict]:
                 rule_entry["outbound"] = group
             rules.append(rule_entry)
     return rules
-
-
-_PREVIEW_LOCAL_NETS = tuple(map(ipaddress.ip_network, (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
-    "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10",
-)))
 
 
 def simulate_match(target: str, state: dict, override_template: str | None = None,  # noqa: C901, PLR0912, PLR0913
