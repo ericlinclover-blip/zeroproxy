@@ -331,15 +331,9 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)) -> Any:  
             f"恢复后的配置校验未通过 ({detail}), 已回滚到恢复前状态", 500,
         )
 
-    with config.locked():
-        fresh = load_state()
-        fresh["steps"] = steps
-        save_state(fresh)
+    fresh = config.mutate_state(lambda st: st.update(steps=steps))
     body = _dashboard_body(fresh, request)
     body["steps"] = steps
     response = JSONResponse(body)
-    with config.locked():
-        fresh = load_state()
-        _issue_session(fresh, request, response)
-        save_state(fresh)
+    config.mutate_state(lambda st: _issue_session(st, request, response))
     return response

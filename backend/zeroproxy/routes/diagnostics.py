@@ -260,12 +260,9 @@ def diagnose(request: Request) -> Any:  # noqa: ANN401
     checks = _diagnose(state)
     result = _diagnose_result(checks)
     # 持久化上次诊断 (P4): 刷新页面后诊断卡回显上次结果与时间, 而不是空白。
-    # 仿 repair() 的先例: fresh = load_state() + save_state —— 不拿上面读到的
-    # 旧 state 直接写, 避免覆盖诊断期间发生的并发写。
-    with config.locked():
-        fresh = load_state()
-        fresh["last_diagnose"] = result
-        save_state(fresh)
+    # 不拿上面读到的旧 state 直接写 —— mutate_state 锁内重读最新 state,
+    # 避免覆盖诊断期间发生的并发写。
+    config.mutate_state(lambda st: st.update(last_diagnose=result))
     return result
 
 @router.get("/api/diagnose/bundle")
@@ -315,13 +312,11 @@ def repair(request: Request) -> Any:  # noqa: ANN401
             state = load_state()
         steps = _reapply(state, request)
         checks = _diagnose(state)
-    with config.locked():
-        fresh = load_state()
-        fresh["steps"] = steps
-        # 复检结果也进缓存 (P4): 修复后刷新页面, 诊断卡回显的是修复后的复检,
-        # 而不是修复前的旧诊断。
-        fresh["last_diagnose"] = _diagnose_result(checks)
-        save_state(fresh)
+    # 复检结果也进缓存 (P4): 修复后刷新页面, 诊断卡回显的是修复后的复检,
+    # 而不是修复前的旧诊断。锁内重读最新 state, 避免覆盖修复期间的并发写。
+    config.mutate_state(
+        lambda st: st.update(steps=steps, last_diagnose=_diagnose_result(checks)),
+    )
     return {"ok": all(c["ok"] for c in checks), "steps": steps, "checks": checks}
 
 @router.get("/api/traffic")
@@ -415,11 +410,8 @@ def probe(request: Request, force: int = 0, deep: int = 0, node: str = "") -> An
     if not node:
         # 持久化面板侧全量探测 (P4): 刷新页面后诊断卡回显上次探测与时间。
         # 单节点复检 (node=...) 不覆盖 —— 局部复查不代表全量状态。
-        # 仿 repair() 先例: fresh = load_state() + save_state, 避免覆盖并发写。
-        with config.locked():
-            fresh = load_state()
-            fresh["last_panel_probe"] = body
-            save_state(fresh)
+        # mutate_state 锁内重读最新 state, 避免覆盖并发写。
+        config.mutate_state(lambda st: st.update(last_panel_probe=body))
     with _PROBE_LOCK:
         _PROBE_CACHE[key] = {"at": time.time(), "body": body}
     return body
@@ -516,8 +508,7 @@ def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:  # noqa:
             ),
             force=force,
         )
-        with config.locked():
-            fresh = load_state()
+        def _merge(fresh: dict) -> None:
             # 下载在锁外跑了好一会儿, 期间用户可能改过开关 —— 只并回下载写过的字段
             geodata.merge_result(fresh, state, ok)
             config.audit(
@@ -526,7 +517,8 @@ def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:  # noqa:
                 detail[:190],
                 actor=actor,
             )
-            save_state(fresh)
+
+        config.mutate_state(_merge)
         if ok:
             with _APPLY_RUN_LOCK:
                 with config.locked():
@@ -541,10 +533,7 @@ def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:  # noqa:
             steps = _geo_steps(detail)
             steps[0]["ok"] = False
             error = detail
-        with config.locked():
-            fresh = load_state()
-            fresh["steps"] = steps
-            save_state(fresh)
+        config.mutate_state(lambda st: st.update(steps=steps))
     except Exception as exc:  # noqa: BLE001 — 后台任务不能把异常吞成"静默失败"
         error = f"{type(exc).__name__}: {exc}"
         steps = steps or [{"name": "核对并更新 GeoIP 数据", "ok": False, "detail": error, "ms": 0}]
@@ -553,13 +542,13 @@ def _run_geo_job(job_id: str, actor: str, force: bool = False) -> None:  # noqa:
         # 用户完全不知道发生了什么。用户的 "OSError: [Errno 18] Invalid
         # cross-device link" 就属于这一类 —— 它没被记进 state, 所以面板上查不到。
         try:
-            with config.locked():
-                broken = load_state()
+            def _record(broken: dict) -> None:
                 geo = broken.setdefault("geodata", {})
                 geo["last_attempt"] = int(time.time())
                 geo["last_error"] = error[:300]
                 config.audit(broken, "geodata_update_failed", error[:190], actor=actor)
-                save_state(broken)
+
+            config.mutate_state(_record)
         except Exception:  # noqa: BLE001, S110 — 连原因都存不下来时, 也不能再炸一次
             pass
     finally:

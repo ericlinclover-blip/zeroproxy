@@ -516,10 +516,7 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
             except Exception as exc:  # noqa: BLE001
                 ok, detail = False, f"原配对参数已恢复，但服务恢复异常: {exc}"  # noqa: RUF001
             result = {"name": "恢复原配对参数", "ok": ok, "detail": detail, "ms": 0}
-            with config.locked():
-                final = load_state()
-                final["steps"] = [*steps, result]
-                save_state(final)
+            config.mutate_state(lambda st: st.update(steps=[*steps, result]))
             return [result]
 
         return _landing_body(state, request, on_result=compensate)

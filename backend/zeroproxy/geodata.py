@@ -447,7 +447,7 @@ def check_remote(*, deadline: float | None = None) -> dict:
 
 
 def record_check(state: dict, report: dict, meta: dict | None = None) -> None:
-    """把一次核对的结果写进 state (纯本地操作, 由调用方负责 save_state)。."""
+    """把一次核对的结果写进 state (纯本地操作, 由调用方负责落盘)。."""
     geo = state.setdefault("geodata", {})
     geo["checked_at"] = int(report.get("checked_at") or time.time())
     geo["up_to_date"] = report.get("up_to_date")
@@ -786,16 +786,13 @@ def _main(argv: list[str]) -> int:
               else "[zeroproxy-geodata] 结论: 上游有新版本, 执行 update 即可")
         return 0
     if cmd == "update":
-        from .config import load_state, locked, save_state  # noqa: PLC0415
+        from .config import load_state, mutate_state  # noqa: PLC0415
 
         state = load_state()
         ok, detail, _status = update(state, force="--force" in argv)
         # 命令行跑完也要落盘 —— 面板读的是 state.json。以前这里只在内存里改,
         # 命令行升级完面板上什么变化都看不到 (失败原因同样会消失)。
-        with locked():
-            fresh = load_state()
-            merge_result(fresh, state, ok)
-            save_state(fresh)
+        mutate_state(lambda st: merge_result(st, state, ok))
         print(f"[zeroproxy-geodata] {'OK' if ok else 'FAIL'}: {detail}")  # noqa: T201
         return 0 if ok else 1
     print("用法: python -m zeroproxy.geodata [guard|check|update [--force]]", file=sys.stderr)  # noqa: T201
@@ -809,12 +806,9 @@ def _persist_check(report: dict, meta: dict | None) -> None:
     .
     """
     try:
-        from .config import load_state, locked, save_state  # noqa: PLC0415
+        from .config import mutate_state  # noqa: PLC0415
 
-        with locked():
-            state = load_state()
-            record_check(state, report, meta)
-            save_state(state)
+        mutate_state(lambda st: record_check(st, report, meta))
     except Exception:  # noqa: BLE001, S110 — 落不了盘不该让一次成功的核对变成失败
         pass
 

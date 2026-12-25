@@ -14,11 +14,15 @@
 from __future__ import annotations  # noqa: I001
 from typing import Any
 
+import ast
 import copy
 import json
 import os
+import pathlib
 import sys
 import threading
+
+import pytest
 
 from zeroproxy import apply, chain_quic, config, routes
 
@@ -213,3 +217,188 @@ def test_running_claims_process_recorded_in_pid_file(home: Any, monkeypatch: Any
     with open(os.path.join(base, "entry-x.pid"), "w", encoding="utf-8") as fh:  # noqa: PTH118, PTH123
         fh.write("0 ")
     assert chain_quic.running("entry-x") is False  # noqa: S101
+
+
+# ---------------------------------------------------------------- 5. mutate_state 事务入口 (Wave B2 第 2 项)
+
+
+def test_mutate_state_round_trip(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """mutate_state 锁内读到最新 state, 改完落盘, 并返回改后的 state。."""
+    config.save_state(config.load_state())  # 先铺一份基线
+    returned = config.mutate_state(lambda st: st.update(domain="via-mutate.example.com"))
+    assert returned["domain"] == "via-mutate.example.com"  # noqa: S101
+    assert config.load_state()["domain"] == "via-mutate.example.com"  # noqa: S101
+    with open(config.paths()["state"], encoding="utf-8") as fh:  # noqa: PTH123
+        assert json.load(fh)["domain"] == "via-mutate.example.com"  # noqa: S101
+
+
+def test_mutate_state_exception_does_not_persist(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """异常路径: fn 抛异常 → 异常原样上抛, 且不落盘 (事务未提交)。."""
+    config.save_state({"domain": "before.example.com"})
+
+    def boom(st: dict) -> None:
+        """boom。."""
+        st["domain"] = "after.example.com"
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        config.mutate_state(boom)
+    assert config.load_state()["domain"] == "before.example.com"  # noqa: S101
+    with open(config.paths()["state"], encoding="utf-8") as fh:  # noqa: PTH123
+        assert json.load(fh)["domain"] == "before.example.com"  # noqa: S101
+
+
+def test_mutate_state_matches_manual_locked_pattern(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """mutate_state(fn) 与手写 `with locked(): load; fn; save` 逐字段等价。."""
+    def mutate(st: dict) -> None:
+        """mutate。."""
+        st["domain"] = "eq.example.com"
+        st["steps"] = [{"name": "eq"}]
+
+    def manual() -> dict:
+        """manual。."""
+        with config.locked():
+            st = config.load_state()
+            mutate(st)
+            config.save_state(st)
+            return st
+
+    config.save_state(config.load_state())
+    baseline = config.load_state()
+
+    via_helper = config.mutate_state(mutate)
+    with open(config.paths()["state"], encoding="utf-8") as fh:  # noqa: PTH123
+        disk_via_helper = json.load(fh)
+
+    config.save_state(copy.deepcopy(baseline))  # 重新保存同一份基线快照, 再跑手写模式
+    via_manual = manual()
+    with open(config.paths()["state"], encoding="utf-8") as fh:  # noqa: PTH123
+        disk_via_manual = json.load(fh)
+
+    assert disk_via_helper == disk_via_manual  # noqa: S101
+    assert via_helper == via_manual  # noqa: S101
+
+
+def test_mutate_state_nested_does_not_deadlock(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """同一线程嵌套 mutate_state 不能死锁 (locked() 可重入, 见第 2 节)。."""
+    config.save_state(config.load_state())
+    done = threading.Event()
+    error: list[BaseException] = []
+
+    def worker() -> None:
+        """worker。."""
+        try:
+            def outer(st: dict) -> None:
+                """outer。."""
+                st["domain"] = "outer.example.com"
+                config.mutate_state(lambda inner: inner.update(steps=[{"name": "inner"}]))
+
+            config.mutate_state(outer)
+        except BaseException as exc:  # noqa: BLE001 - 线程里要如实回报
+            error.append(exc)
+        done.set()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    assert done.wait(10), "嵌套 mutate_state 死锁了"  # noqa: S101
+    assert not error, error  # noqa: S101
+    # 文档化语义: 内层先提交、外层最后整份写回 —— 外层加载早于内层提交,
+    # 内层写进**自己** state 的字段会被外层覆盖 (与两层 `with locked():` 逐行等价)。
+    assert config.load_state()["domain"] == "outer.example.com"  # noqa: S101
+
+
+#: 调用方事务白名单: 这些写入点自己持锁 / 自定落盘时机, mutate_state 不覆盖。
+#: 新增条目必须带理由 (见每条注释) —— 这是防漂移测试的唯一豁免通道。
+_TX_CALLER_TRANSACTION = {
+    # write_hysteria_config: state 必须与 Hysteria 配置文件同批落盘
+    # (build 会现生成 trafficStats 端口/secret); apply.py:286 是调用方事务。
+    ("hysteria_config.py", "write_hysteria_config"),
+    # _reapply_job: 任务前置落盘 —— 后台线程从磁盘读最新 state, 不先存这次
+    # 改动就白改了。同步分支仅 on_result 非 None 时落盘; 异步分支无条件先落盘
+    # 再派任务 —— 两处都是调用方事务, 拆不成 mutate_state。
+    ("routes/common.py", "_reapply_job"),
+    # setup: 两次写跨服务启停, _SETUP_GATE 串行保护, 拆不成两次 mutate_state。
+    ("routes/panel.py", "setup"),
+}
+
+#: load_state / save_state / mutate_state 的实现本身。
+_TX_IMPL_FILES = {"config/store.py"}
+
+
+def _with_is_locked(node: ast.With) -> bool:
+    """该 with 语句的上下文是否 locked() (裸调用或属性访问都算)。."""
+    for item in node.items:
+        ce = item.context_expr
+        if isinstance(ce, ast.Call):
+            func = ce.func
+            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+            if name == "locked":
+                return True
+    return False
+
+
+def _call_name(node: ast.Call) -> str:
+    """调用目标的裸名字 (Name.id 或 Attribute.attr)。."""
+    func = node.func
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+
+
+def _enclosing_function(tree: ast.AST, lineno: int) -> str:
+    """包住行号的最内层函数名 (白名单按 (文件, 函数) 查)。."""
+    best: tuple[int, str] | None = None
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.end_lineno is not None
+            and node.lineno <= lineno <= node.end_lineno
+        ):
+            span = node.end_lineno - node.lineno
+            if best is None or span < best[0]:
+                best = (span, node.name)
+    return best[1] if best is not None else ""
+
+
+def test_state_writes_go_through_a_transaction() -> None:
+    """每个 save_state 调用点必须在 locked() 事务内、白名单里、或 store.py 里。.
+
+    根因 (Wave B2 第 2 项): 读-改-写有三种写法 —— with locked() 包住
+    load/mutate/save、锁外裸 load/save、helper 代存 (调用方事务)。前两种合法,
+    第三种是 lost-update 的漏洞温床: 新增写入点的人只要忘了 `with locked():`,
+    并发端点就会互相覆盖。收敛后常规读-改-写一律走 config.mutate_state,
+    本测试钉住剩下的白名单, 防它悄悄变大。
+
+    已知盲点: lambda 里的 save_state 由最内层**具名函数**兜住
+    (_enclosing_function 沿 FunctionDef 查); 模块级 lambda 里的调用按
+    (文件, "") 计, 白名单没有 "" 条目 —— 照样红。
+    """
+    pkg = pathlib.Path(config.__file__).resolve().parent.parent  # zeroproxy 包根
+    violations: list[str] = []
+    checked = 0
+    for py in sorted(pkg.rglob("*.py")):
+        if "__pycache__" in py.parts:
+            continue
+        rel = str(py.relative_to(pkg))
+        if rel in _TX_IMPL_FILES:
+            continue
+        tree = ast.parse(py.read_text(encoding="utf-8"))
+        locked_ranges = [
+            (node.lineno, node.end_lineno)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.With) and _with_is_locked(node)
+        ]
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _call_name(node) == "save_state":
+                checked += 1
+                if any(a <= node.lineno <= b for a, b in locked_ranges):
+                    continue
+                if (rel, _enclosing_function(tree, node.lineno)) in _TX_CALLER_TRANSACTION:
+                    continue
+                violations.append(f"{rel}:{node.lineno}")
+    assert not violations, (  # noqa: S101
+        "save_state 绕过事务 (不在 locked() 内且不在白名单): " + ", ".join(violations)
+        + " —— 用 config.mutate_state(fn) 包住, 或加进 _TX_CALLER_TRANSACTION 并写明理由"
+    )
+    # 下限 70: 当前实际 73 个 —— 扫描若悄悄失效 (路径错/解析挂) 会掉到 70 以下;
+    # 留 3 个的余量给将来合法删除写入点。
+    assert checked >= 70, f"只看到 {checked} 个 save_state 调用点 —— AST 扫描可能失效了"  # noqa: S101, PLR2004

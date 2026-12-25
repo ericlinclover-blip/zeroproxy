@@ -63,10 +63,7 @@ def _wg_reply(state: dict, request: Request, steps: list[dict]) -> dict:  # noqa
     identity = getattr(request.state, "network_change_id", "")
     if identity:
         change_guard.finish(identity, steps)
-    with config.locked():
-        fresh = load_state()
-        fresh["steps"] = steps
-        save_state(fresh)
+    fresh = config.mutate_state(lambda st: st.update(steps=steps))
     body = _dashboard_body(fresh, request)
     body["steps"] = steps
     return body

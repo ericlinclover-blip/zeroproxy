@@ -94,8 +94,12 @@ def test_diag_card_caches_last_results_and_runs_all() -> Any:  # noqa: ANN401
     assert 'body["last_diagnose"]' in panel_py  # noqa: S101
     assert 'body["last_panel_probe"]' in panel_py  # noqa: S101
     diag_py = (routes / "diagnostics.py").read_text(encoding="utf-8")
-    assert 'fresh["last_diagnose"]' in diag_py  # noqa: S101
-    assert 'fresh["last_panel_probe"]' in diag_py  # noqa: S101
+    # Wave B2 收敛后三处持久化都走 config.mutate_state(st.update(...)) ——
+    # 文本钉跟着换: diagnose 落 last_diagnose, repair 复检落 last_diagnose,
+    # probe 落 last_panel_probe。
+    assert "last_diagnose=result" in diag_py  # noqa: S101
+    assert "last_diagnose=_diagnose_result(checks)" in diag_py  # noqa: S101
+    assert "last_panel_probe=body" in diag_py  # noqa: S101
 
 
 def test_routing_page_unified_save_state_and_preview_filter() -> Any:  # noqa: ANN401

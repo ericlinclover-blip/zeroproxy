@@ -1051,15 +1051,17 @@ def warmup_in_background(state: dict) -> None:
                 ok, detail = False, f"预热异常: {exc}"
             # 留痕失败也不该炸掉线程 (审计是"尽量留痕", 不是主流程)。
             with contextlib.suppress(Exception):
-                from .config import LOCK, audit, load_state, save_state  # noqa: PLC0415
+                from .config import audit, mutate_state  # noqa: PLC0415
 
                 if _paths()["state"] != home_state_path:
                     return
-                # F11: 拿锁再写, 防止与面板的并发写入冲突
-                with LOCK:
-                    fresh = load_state()
-                    audit(fresh, "chain_warmup" if ok else "chain_warmup_failed", detail, actor="system")
-                    save_state(fresh)
+                # F11: 拿锁再写, 防止与面板的并发写入冲突 —— mutate_state 持的是
+                # 与面板写路径同一把锁 (RLock + flock), 连跨进程互斥也一并覆盖。
+                mutate_state(
+                    lambda fresh: audit(
+                        fresh, "chain_warmup" if ok else "chain_warmup_failed", detail, actor="system",
+                    ),
+                )
         finally:
             with _BG_LOCK:
                 if holder:

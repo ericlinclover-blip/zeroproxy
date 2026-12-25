@@ -438,20 +438,13 @@ def _domain_pipeline(new_domain: str, progress: Any=None) -> tuple[list[dict], s
             result = (f"已回滚, 面板仍在 {old_domain}" if all(x["ok"] for x in rolled)
                       else "回滚未完成，请通过原入口或服务器终端检查诊断")  # noqa: RUF001
             return steps, f"{reason} —— {result}"
-        with config.locked():
-            fresh = load_state()
-            fresh["steps"] = steps
-            save_state(fresh)
+        config.mutate_state(lambda st: st.update(steps=steps))
     return steps, ""
 
 def _rollback_domain(old_domain: str, old_cert: dict) -> list[dict]:
     """Restore the domain without holding config.locked() across service operations."""
     with _APPLY_RUN_LOCK:
-        with config.locked():
-            state = load_state()
-            state["domain"] = old_domain
-            state["cert"] = old_cert
-            save_state(state)
+        state = config.mutate_state(lambda st: st.update(domain=old_domain, cert=old_cert))
         try:
             reverted = apply.reapply(state)
             ok = not apply.failures(reverted)

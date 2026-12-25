@@ -1,5 +1,6 @@
 import contextlib  # noqa: D100, I001
 import logging
+from collections.abc import Callable
 
 from .defaults import *  # noqa: F403
 from typing import Any
@@ -245,6 +246,39 @@ def save_state(state: dict) -> None:
                 os.remove(tmp)
         with contextlib.suppress(OSError):
             os.chmod(path, 0o600)
+
+
+def mutate_state(fn: Callable[[dict], Any]) -> dict:
+    """读-改-写的**唯一入口**: 锁内 load → fn(state) → save, 返回改后的 state。.
+
+    为什么要有它 (Wave B2 第 2 项, 结构债 B1): 面板里「读-改-写」有三种写法 ——
+    `with locked():` 包住 load/mutate/save、锁外裸 load/save、以及 helper 代存
+    (调用方事务)。前两种都合法, 第三种是漏洞温床: 新增写入点的人只要忘了
+    `with locked():`, 并发端点就会互相覆盖 (lost update)。mutate_state 把事务
+    收进一个函数: fn 只碰 state, 锁与落盘由入口负责, 调用方没有忘记的余地。
+
+    语义 (与 `with locked(): state = load_state(); fn(state); save_state(state)`
+    逐条等价, 行为不变):
+
+    * fn 就地改 state; 返回任意值会被忽略 —— 本函数返回**改后的 state**,
+      供调用方继续构造回执 (不少端点在锁外用这份 state 画响应)。
+    * fn 抛异常 → 异常原样上抛, **不落盘** (事务未提交), 锁照常释放。
+    * 可嵌套: locked() 是 RLock+flock 双层的可重入锁 (见 locked 的 docstring),
+      嵌套语义与两层 `with locked():` 相同 —— 内层先提交, 外层随后整份写回。
+    * 跨进程: flock 与 install/upgrade 的 state.lock 快照互斥同一把锁
+      (upgrade.sh:151-207), 锁文件独立于 state.json, rename 不会让它失效。
+
+    不在事务里的 save_state 调用点只剩三个「调用方事务」helper (5 个写入点:
+    hysteria_config 的随配置文件同落盘、_reapply_job 的任务前置落盘 ×2、
+    setup 的 _SETUP_GATE 闭环 ×2), 由 test_state_writes_go_through_a_transaction
+    钉住白名单, 防悄悄新增。
+    """
+    with locked():
+        state = load_state()
+        fn(state)
+        save_state(state)
+        return state
+
 
 def atomic_write_text(path: str, text: str, mode: int = 0o600) -> None:
     """原子写一个文本文件 (临时文件 + fsync + rename)。.
