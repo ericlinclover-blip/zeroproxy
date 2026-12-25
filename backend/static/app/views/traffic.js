@@ -337,6 +337,10 @@ export function renderAdvanced(d) {
   if (mptcpEl && mptcpEl.dataset.draft !== "1") {
     mptcpEl.value = d.mptcp ? "on" : "off";
   }
+  const aiEl = $("#adv-ai-core");
+  if (aiEl && aiEl.dataset.draft !== "1") {
+    aiEl.value = (d.ai && d.ai.enabled) ? "on" : "off";
+  }
   // 端口这一格只在"节点集合变了"时重建 DOM: 每 20s 整块重画会把正在输入的数字
   // 连同光标一起冲掉 (草稿保护能救回值, 但没必要每次都重画)
   const portNodes = d.nodes.filter((n) => n.editable_port);
@@ -899,6 +903,11 @@ async function saveAdvanced() {
   if (mptcpEl && (mptcpEl.value === "on") !== curMptcp) {
     payload.mptcp = mptcpEl.value === "on";
   }
+  const aiEl = $("#adv-ai-core");
+  const curAi = Boolean(S.dash.ai && S.dash.ai.enabled);
+  if (aiEl && (aiEl.value === "on") !== curAi) {
+    payload.ai_core_enabled = aiEl.value === "on";
+  }
   if (Object.keys(ports).length) payload.ports = ports;
   if (!Object.keys(payload).length) {
     toast("没有需要修改的内容");
@@ -918,6 +927,7 @@ async function saveAdvanced() {
       ${payload.xhttp_xmux ? `<p>XHTTP XMUX 连接池将切换为「${esc(xXmux.selectedOptions[0].textContent)}」。</p>` : ""}
       ${payload.xhttp_padding !== undefined ? `<p>XHTTP 随机填充将${payload.xhttp_padding ? "开启 (100–1000B)" : "关闭"}。</p>` : ""}
       ${payload.mptcp !== undefined ? `<p>多路径 TCP (MPTCP) 将${payload.mptcp ? "开启" : "关闭"}。</p>` : ""}
+      ${payload.ai_core_enabled !== undefined ? `<p>AI 小核心（神经核心巡检）将${payload.ai_core_enabled ? "开启" : "关闭"}；只读巡检，不重载服务、不影响转发，巡检即刻生效。</p>` : ""}
       <p>应用后请在 90 秒内测试并点击「保留变更」，超时自动回滚。${payload.ports || payload.hysteria_obfs_enabled !== undefined || payload.xhttp_mode || payload.xhttp_xmux || payload.xhttp_padding !== undefined || payload.mptcp !== undefined ? "客户端需要更新订阅才能使用新配置。" : ""}</p>`,
     onOk: () => commitAdvanced(payload),
   });
@@ -936,7 +946,7 @@ async function commitAdvanced(payload) {
       })
     );
     // 提交成功 → 解除草稿保护, 让服务器值 (含后端规范化, 如 SNI 转小写) 正常回灌
-    clearDraft("#adv-sni, #adv-masq, #adv-hy-congestion, #adv-hy-obfs, #adv-chain-failover, #adv-xhttp-mode, #adv-xhttp-xmux, #adv-xhttp-padding, #adv-mptcp, [data-port-node]");
+    clearDraft("#adv-sni, #adv-masq, #adv-hy-congestion, #adv-hy-obfs, #adv-chain-failover, #adv-xhttp-mode, #adv-xhttp-xmux, #adv-xhttp-padding, #adv-mptcp, #adv-ai-core, [data-port-node]");
     const failed = steps.filter((s) => !s.ok);
     toast(failed.length ? `已应用, 但 ${failed.length} 步告警: ${failed[0].name}`
                         : "临时设置已应用，请在顶部倒计时内确认保留");

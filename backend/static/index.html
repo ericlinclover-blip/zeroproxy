@@ -201,6 +201,7 @@
 
     <section class="connection-field" id="connection-field" aria-label="连接检查与路线管理">
       <div class="field-canvas">
+        <canvas id="field-ai-canvas" class="field-ai-canvas" aria-hidden="true"></canvas>
         <div class="field-caption"><span>CONNECTION FIELD</span><span id="field-proof">等待探测</span></div>
         <div class="field-toolbar field-object-switch"><label for="field-object-select">当前检查路线</label><select id="field-object-select"></select></div>
         <h2 id="field-headline">正在读取连接。</h2>
@@ -221,6 +222,13 @@
 
         <dl id="field-facts"></dl>
         <p id="field-evidence" class="field-evidence" role="status"></p>
+        <div class="field-ai-panel hidden" id="field-ai-panel" aria-label="AI 神经核心">
+          <div class="field-ai-label">AI 故障概率 · 未来 15 分钟</div>
+          <div class="field-ai-prob" id="field-ai-prob">攒数据中</div>
+          <div class="field-ai-bar"><i id="field-ai-bar-fill"></i></div>
+          <div class="field-ai-advice" id="field-ai-advice">神经核心巡检中 · 全链路健康</div>
+          <div class="field-ai-shadow" id="field-ai-shadow">影子模式攒数据中</div>
+        </div>
         <div class="field-inspector-actions"><button class="btn primary" id="field-verify">验证连接</button><button class="btn hidden" id="field-apply-route">设为默认出口</button><button class="btn ghost" id="field-manage">管理此对象 ↗</button><a class="btn ghost" href="#diag-card" id="field-diagnose">定位异常 ↗</a></div>
         <p class="field-disclaimer">查看路线不会改变流量。设备端连接需在设备上确认；更改默认出口须确认应用。</p>
       </aside>
@@ -566,6 +574,14 @@
           </select>
           <p class="note mt-1" id="adv-mptcp-note">要求服务端为 Linux 5.15+/6.x 内核；开启后自动写入 Xray 服务端、Clash/Mihomo 与 sing-box 客户端配置。</p>
         </div>
+        <div class="field">
+          <label for="adv-ai-core">AI 小核心（神经核心巡检）</label>
+          <select id="adv-ai-core" data-draft-select aria-describedby="adv-ai-core-note">
+            <option value="on">开启（影子模式，每分钟巡检）</option>
+            <option value="off">关闭（隐藏 AI 连接场与诊断卡）</option>
+          </select>
+          <p class="note mt-1" id="adv-ai-core-note">HealthNet 神经网络在独立库中每分钟聚合遥测并做影子预测；只读巡检，不改服务端配置、不影响转发。关闭后连接场 AI 层与诊断影子卡一并隐藏。</p>
+        </div>
       </div>
       <label class="mt-4">对外端口</label>
       <div class="adv-grid" id="port-grid"></div>
@@ -593,6 +609,8 @@
       <div id="diag-probe-list" aria-live="polite" class="note">未测试</div>
       <div class="tile-head mt-4"><h3>外部设备证据</h3></div>
       <div id="diag-device-list" class="note">到「设备」运行已配对路由器的分阶段诊断。</div>
+      <div class="tile-head mt-4"><h3>AI 影子评估</h3><span class="hint">HealthNet 神经核心 · 只读巡检</span></div>
+      <div id="diag-ai-shadow" class="note" aria-live="polite">AI 小核心未开启或正在攒数据。</div>
       <div class="row mt-3"><button class="btn ghost small" id="btn-export-diag">导出脱敏诊断</button><button class="btn ghost small" id="btn-restore-runtime" disabled>恢复最近成功配置</button></div>
       <div class="row hidden mt-4" id="diag-actions">
         <button class="btn small" id="btn-repair">一键修复 (重新生成 + 重启)</button>

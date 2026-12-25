@@ -549,6 +549,23 @@ export const DICT = Object.freeze({
   "多个网段用逗号分隔；这是客户端侧路由，不是服务端 ACL。": "Separate subnets with commas; this is client-side routing, not a server ACL.",
   "多线高可用": "Multi-line high availability",
   "多路径 TCP (MPTCP)": "Multipath TCP (MPTCP)",
+  "AI 小核心（神经核心巡检）": "AI core (neural-core patrol)",
+  "开启（影子模式，每分钟巡检）": "On (shadow mode, patrol every minute)",
+  "关闭（隐藏 AI 连接场与诊断卡）": "Off (hide AI field & diagnostic card)",
+  "HealthNet 神经网络在独立库中每分钟聚合遥测并做影子预测；只读巡检，不改服务端配置、不影响转发。关闭后连接场 AI 层与诊断影子卡一并隐藏。": "The HealthNet neural network aggregates telemetry and runs shadow predictions every minute in a separate database; a read-only patrol that changes no server config and does not affect forwarding. Turning it off hides both the connection-field AI layer and the diagnostic shadow card.",
+  "AI 故障概率 · 未来 15 分钟": "AI failure probability · next 15 min",
+  "攒数据中": "Accumulating data",
+  "神经核心巡检中 · 全链路健康": "Neural core patrolling · full link healthy",
+  "影子模式攒数据中": "Shadow mode · accumulating data",
+  "AI 神经核心": "AI neural core",
+  "AI 影子评估": "AI shadow evaluation",
+  "HealthNet 神经核心 · 只读巡检": "HealthNet neural core · read-only patrol",
+  "AI 小核心未开启或正在攒数据。": "AI core is off or still accumulating data.",
+  "AI 小核心未开启。到「服务器连接设置 → AI 小核心」开启后开始攒数据。": "The AI core is off. Turn it on under Server connection settings → AI core to start accumulating data.",
+  "AI 影子数据暂时读不到（接口失败或库未就绪）。稍后刷新重试。": "AI shadow data is temporarily unavailable (API failure or database not ready). Refresh later and try again.",
+  "正在读取 AI 影子数据…": "Reading AI shadow data…",
+  "AI 预警：故障概率爬升，神经核心密切监测": "AI alert: failure probability is rising — the neural core is monitoring closely",
+  "神经核心攒数据中 · 暂无预测": "Neural core is accumulating data · no prediction yet",
   "大写锁定已开启": "Caps Lock is on",
   "失败": "Failed",
   "失败 $1": "$1 failed",
@@ -2006,6 +2023,11 @@ export const PATTERNS = Object.freeze([
   // ---- Wave B1 P1: 在线状态白话解释 (导航徽章 title / 离线 pill title 的插值变体) ----
   { "src": "^(.*?)\\ 台在线\\ ·\\ 共\\ (.*?)\\ 台已登记（在线 = 最近有心跳回报）$", "en": "$1 online · $2 registered (online = reported a heartbeat recently)" },
   { "src": "^控制通道已失联（最后心跳\\ (.*?)），代理的当前运行状态待确认——设备可能关机、断网或掉了 Wi-Fi$", "en": "Control channel lost (last heartbeat $1); the proxy's current running state is pending confirmation — the device may be off, offline, or off Wi-Fi." },
+  // ---- AI 连接场 Phase 0: 建议条 / 影子评估 / 诊断卡插值串 ----
+  { "src": "^AI 建议切换到「(.+?)」· 备用节点故障概率更低$", "en": "AI suggests switching to \"$1\" · the backup node has a lower failure probability" },
+  { "src": "^影子评估 · AUC (.+?) · 误报 (.+?) · 样本 (.+?) · (.+)$", "en": "Shadow evaluation · AUC $1 · false alarm $2 · samples $3 · $4" },
+  { "src": "^影子模式攒数据中 · (.+)$", "en": "Shadow mode · accumulating data · $1" },
+  { "src": "^AUC (.+?) · 误报 (.+?) · 召回 (.+?) · 样本 (.+?) · (.+)$", "en": "AUC $1 · false alarm $2 · recall $3 · samples $4 · $5" },
 ]);
 
 /**

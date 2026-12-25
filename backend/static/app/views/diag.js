@@ -132,6 +132,54 @@ export function renderCachedDiag() {
         '<div class="note">还没运行过节点探测。点「运行节点探测」单独测, 或「全部运行」一起测。</div>';
     }
   }
+  renderAiShadow();
+}
+
+/* ---------------- AI 影子评估卡 (#diag-ai-shadow) ----------------
+ * 诚实渲染, 与连接场 AI 层同一数据源 (GET /api/ai/shadow):
+ *   AI 关     → 引导到「服务器连接设置 → AI 小核心」
+ *   接口失败  → 如实说明暂时读不到, 不装懂
+ *   样本=0    → 「攒数据中」(label 15 分钟后回填, Phase 0 常态)
+ *   样本>0    → AUC / 误报 / 召回 / 样本数 / 模型版本
+ * 取数 60s TTL 缓存: 仪表盘每 20s 重绘, 避免每轮都打后端。 */
+let aiShadowCache = null;   // { t, body }
+const AI_SHADOW_TTL = 60000;
+
+async function fetchAiShadow() {
+  const now = Date.now();
+  if (aiShadowCache && now - aiShadowCache.t < AI_SHADOW_TTL) return aiShadowCache.body;
+  try {
+    const body = await api("/api/ai/shadow");
+    aiShadowCache = { t: now, body };
+    return body;
+  } catch {
+    return null;
+  }
+}
+
+export async function renderAiShadow() {
+  const el = $("#diag-ai-shadow");
+  if (!el) return;
+  const dash = S.dash || {};
+  if (!(dash.ai && dash.ai.enabled)) {
+    el.textContent = "AI 小核心未开启。到「服务器连接设置 → AI 小核心」开启后开始攒数据。";
+    return;
+  }
+  if (!aiShadowCache) el.textContent = "正在读取 AI 影子数据…";
+  const body = await fetchAiShadow();
+  if (!el.isConnected) return;   // 等待期间 DOM 被重绘掉
+  if (!body || body.ok === false) {
+    el.textContent = "AI 影子数据暂时读不到（接口失败或库未就绪）。稍后刷新重试。";
+    return;
+  }
+  const fmtNum = (v) => (typeof v === "number" ? v.toFixed(3) : "—");
+  const fmtPct = (v) => (typeof v === "number" ? `${Math.round(v * 100)}%` : "—");
+  if ((body.samples || 0) > 0) {
+    const ver = body.model_version ? `HealthNet ${body.model_version}` : "HealthNet";
+    el.textContent = `AUC ${fmtNum(body.auc)} · 误报 ${fmtPct(body.false_alarm)} · 召回 ${fmtPct(body.recall)} · 样本 ${body.samples} · ${ver}`;
+  } else {
+    el.textContent = "神经核心攒数据中 · 暂无预测";
+  }
 }
 
 /* 「全部运行」: 一键诊断 → 深度节点探测 → 目标端点检测, 按顺序串联。

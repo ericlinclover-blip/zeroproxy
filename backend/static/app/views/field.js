@@ -3,6 +3,7 @@ import { $, esc, escAttr } from "../lib/dom.js";
 import { fmtTime, nodeStateText, chainHealth, probeMatchesRouting } from "../lib/format.js";
 import { S, redrawDash } from "../lib/state.js";
 import { api } from "../lib/api.js";
+import { syncFieldAI } from "./field-ai.js";
 let selection = "", activeHop = "entry", probing = "";
 const checks = new Map();
 const notices = new Map();
@@ -91,6 +92,8 @@ export async function checkFieldRoute() {
 export function renderField() {
   if (!S.dash || !$("#connection-field")) return;
   const m = currentModel(); selection = m.key || "";
+  // AI 神经核心层: 同步当前查看节点 (节点变化才刷新; AI 关/接口失败自动隐藏)
+  syncFieldAI(m.kind === "node" && m.object ? m.object.id : "");
   const root = $("#connection-field"); root.dataset.state = m.state;
   root.setAttribute("aria-busy", String(probing === selection));
   $("#field-device").dataset.state = "unknown";

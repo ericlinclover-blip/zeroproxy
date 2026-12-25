@@ -734,6 +734,7 @@ input, select, textarea {
 }
 .field-canvas {
   position: relative; min-width: 0;
+  isolation: isolate;
   padding: 22px 26px 20px;
   color: var(--field-ink);
   background-color: var(--field);
@@ -1255,4 +1256,47 @@ dialog.modal-mask:not([open]) { display: none; }
 @media (max-width: 600px) {
   .first-device-grid { grid-template-columns: minmax(0, 1fr); }
   .first-device-actions .btn { width: 100%; justify-content: center; }
+}
+
+/* ---------- AI 神经核心层 (连接场 Phase 0, 2026-12-26) ----------
+ * canvas 是 .field-canvas 的背景层: z-index:-1 依赖父级 isolation:isolate,
+ * 只盖在连接场底色之上、现有内容之下 —— AI 关闭/接口失败时整层隐藏
+ * (ai-layer-on 类移除 → opacity 0), 退化为现有连接场, 零回归。
+ * AI 概率面板插在 .field-inspector 内, 隐藏走全局 .hidden 工具类。
+ * 数据绑定契约: outputs/ZeroProxy-AI连接场-数据对接契约-2026-12-26.md */
+.field-ai-canvas {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.6s var(--ease);
+}
+.connection-field.ai-layer-on .field-ai-canvas { opacity: 1; }
+
+.field-ai-panel {
+  display: flex; flex-direction: column; gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card-2);
+  padding: 12px 14px;
+}
+.field-ai-label { font: 600 10px var(--mono); letter-spacing: 0.12em; color: var(--sub); }
+.field-ai-prob {
+  font: 700 30px/1 var(--mono);
+  font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
+  transition: color 0.6s;
+}
+.field-ai-bar { height: 5px; border-radius: var(--radius-pill); background: var(--bg-soft); overflow: hidden; }
+.field-ai-bar > i {
+  display: block; height: 100%; width: 0;
+  border-radius: var(--radius-pill);
+  transition: width 0.7s var(--ease), background 0.7s;
+}
+.field-ai-advice { font-size: 11.5px; color: var(--sub); line-height: 1.45; }
+.field-ai-advice.warn { color: var(--warn); font-weight: 600; }
+.field-ai-shadow {
+  font: 10.5px/1.5 var(--mono); color: var(--sub);
+  border-top: 1px solid var(--border-soft); padding-top: 8px;
+  overflow-wrap: anywhere;
 }
