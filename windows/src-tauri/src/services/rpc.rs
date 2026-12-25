@@ -179,6 +179,12 @@ pub fn verify_request(token: &Hmac<Sha256>, request: &Value) -> bool {
     let Some(sig_hex) = map.get("sig").and_then(Value::as_str) else {
         return false;
     };
+    // 审查 MIN-1: 奇数长度会让 [i..i+2] 切片越界 panic (管道 SDDL 放行任何
+    // 登录用户, 恶意帧可达)。先要求偶数长度; 非法 hex 字符由下方
+    // from_str_radix 的 Err 拒绝。
+    if sig_hex.len() % 2 != 0 {
+        return false;
+    }
     let Ok(sig_bytes) = (0..sig_hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&sig_hex[i..i + 2], 16))
@@ -285,6 +291,26 @@ mod tests {
 
         // 原帧 → 通过
         assert!(verify_request(&token, &req));
+    }
+
+    #[test]
+    fn malformed_signature_fields_rejected() {
+        // 审查 MIN-1 回归: 奇数长度 hex 曾让 [i..i+2] 切片越界 panic
+        // (管道放行任何登录用户, 恶意帧可达) —— 必须返 false 不 panic。
+        let token = derive_token("guid-123", "S-1-5-21-100");
+        let mut req = build_request(1, M_PING, serde_json::json!({}));
+
+        req["sig"] = serde_json::json!("abc"); // 奇数长度
+        assert!(!verify_request(&token, &req));
+
+        req["sig"] = serde_json::json!("0"); // 奇数长度 = 1
+        assert!(!verify_request(&token, &req));
+
+        req["sig"] = serde_json::json!(""); // 空 → verify_slice 空切片失败
+        assert!(!verify_request(&token, &req));
+
+        req["sig"] = serde_json::json!("zz"); // 偶数但非法 hex 字符
+        assert!(!verify_request(&token, &req));
     }
 
     #[test]

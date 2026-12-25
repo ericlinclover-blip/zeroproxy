@@ -11,6 +11,7 @@
 //! 本文件只做参数分派与 exit code 映射。
 
 use zeroproxy_windows_lib::services::service_host;
+use zeroproxy_windows_lib::services::service_host::NOT_INSTALLED;
 
 fn main() {
     let arg = std::env::args().nth(1).unwrap_or_default();
@@ -28,7 +29,7 @@ fn main() {
         Ok(()) => std::process::exit(0),
         Err(e) => {
             // status 的「未安装」不是错误形态, 但不影响 exit code 语义 (非 0)。
-            if e != "not-installed" {
+            if e != NOT_INSTALLED {
                 eprintln!("zeroproxy-service: {e}");
             }
             std::process::exit(1);

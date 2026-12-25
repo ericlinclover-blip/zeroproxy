@@ -21,6 +21,10 @@ pub const SERVICE_DISPLAY_NAME: &str = "ZeroProxy 服务 (TUN 免弹窗)";
 pub const SERVICE_DESCRIPTION: &str =
     "ZeroProxy Windows 客户端常驻服务 —— 以 SYSTEM 身份起停代理内核, TUN 接管无需每次 UAC。";
 
+/// 审查 NIT-4: status 查询「未安装」的判别串 —— 常量化防调用方拼写漂移
+/// (原为魔法字符串, 拼错会静默落入普通错误分支)。
+pub const NOT_INSTALLED: &str = "not-installed";
+
 // ─────────────────────────────────────────────── 公共入口 (跨平台签名)
 
 /// 安装并启动服务。非管理员 → 自提权重跑 `install` (一次 UAC, 用户拒绝则如实报错)。
@@ -116,7 +120,9 @@ pub fn machine_guid() -> Option<String> {
 
 #[cfg(windows)]
 mod windows {
-    use super::{service_work_dir, SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_NAME};
+    use super::{
+        service_work_dir, SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_NAME, NOT_INSTALLED,
+    };
     use crate::services::engine_runner::EngineRunner;
     use std::path::PathBuf;
     use crate::services::engine_runner::locate_service_binary;
@@ -425,7 +431,8 @@ mod windows {
                 return None;
             }
             let sid = token_user_sid_string(token);
-            LocalFree(token as *mut c_void);
+            // 审查 NIT-3: 进程令牌句柄用 CloseHandle (LocalFree 语义是释放堆分配)
+            CloseHandle(token);
             sid
         }
     }
@@ -622,13 +629,21 @@ mod windows {
             c_actions: 1,
             lpsa_actions: &action,
         };
-        unsafe {
+        // 审查 NIT-1: 失败动作 (崩溃 5s 重启) 设置失败时不再静默 —— 如实告警,
+        // 安装继续 (服务本身可用, 只缺重启策略)。
+        if unsafe {
             ChangeServiceConfig2W(
                 svc,
                 SERVICE_CONFIG_FAILURE_ACTIONS,
                 &failures as *const ServiceFailureActions as *mut ServiceFailureActions,
             )
-        };
+        } == 0
+        {
+            println!(
+                "警告: 失败自动重启动作设置失败 (err {}) —— 服务崩溃后不会自动重启。",
+                unsafe { GetLastError() }
+            );
+        }
 
         let started = unsafe { StartServiceW(svc, 0, core::ptr::null_mut()) };
         if started == 0 {
@@ -721,7 +736,7 @@ mod windows {
             unsafe { CloseHandle(scm) };
             return if err == ERROR_SERVICE_DOES_NOT_EXIST {
                 println!("ZeroProxy 服务: 未安装。");
-                Err("not-installed".to_string())
+                Err(NOT_INSTALLED.to_string())
             } else {
                 Err(format!("打开服务失败 (err {err})"))
             };
