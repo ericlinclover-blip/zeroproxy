@@ -72,6 +72,16 @@ body.light {
   user-select: none;
 }
 
+/* hidden 属性必须永远压得住 display: UA 样式表的 [hidden]{display:none} 会被
+ * 任何作者样式 (如 #drop-overlay{display:flex}, ID 选择器) 无条件盖掉 ——
+ * app.js 里的 .hidden 开关随之失效, 拖放遮罩一出现就再也不消失 (2026-12-26
+ * 真机反馈: 重启仍卡死)。!important 保证盖过一切 display 声明; 一条规则
+ * 覆盖全部 hidden 元素: #drop-overlay / #toast / #update-banner / .paste-row /
+ * #connected-capsule / #standby-pill。新增 hidden 元素自动受保护。 */
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   width: 100%;

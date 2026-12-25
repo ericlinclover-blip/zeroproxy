@@ -886,17 +886,36 @@ function bindInteractions() {
 
   // 拖放 .zpconnect (Tauri 内部把 DragDrop 转成 tauri://drag-* JS 事件并放行文件 scope)。
   if (listen) {
+    let lastDragOver = 0;
+    const hideDropOverlay = () => {
+      $("drop-overlay").hidden = true;
+    };
     listen("tauri://drag-enter", () => {
+      lastDragOver = Date.now();
       $("drop-overlay").hidden = false;
     });
-    listen("tauri://drag-leave", () => {
-      $("drop-overlay").hidden = true;
+    // drag-over 在拖拽悬停窗口期间持续触发 → 刷新静默计时 + 保活遮罩
+    // (遮罩被心跳误收后, 下一个 drag-over 立刻把它放回来)。
+    listen("tauri://drag-over", () => {
+      lastDragOver = Date.now();
+      $("drop-overlay").hidden = false;
     });
+    listen("tauri://drag-leave", hideDropOverlay);
     listen("tauri://drag-drop", (ev) => {
-      $("drop-overlay").hidden = true;
+      hideDropOverlay();
       const paths = ev.payload && ev.payload.paths;
       if (paths && paths.length) pairFromPath(paths[0]);
     });
+    // WebView2 (Windows) 的 drag-leave 不保证送达: 拖出窗口外松手、Esc 取消、
+    // 拖拽中窗口失焦, 都可能让遮罩留在屏上 (2026-12-26 真机反馈: 卡死)。
+    // 心跳兜底: 遮罩在场且 drag-over 静默超过 800ms → 视为拖拽结束, 收幕。
+    // WKWebView (macOS 复用本 UI 时) drag-leave 可靠, 心跳对其无害。
+    setInterval(() => {
+      if ($("drop-overlay").hidden === false && Date.now() - lastDragOver > 800) {
+        hideDropOverlay();
+      }
+    }, 300);
+    window.addEventListener("blur", hideDropOverlay);
   }
 }
 
