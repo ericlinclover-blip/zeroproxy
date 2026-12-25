@@ -1310,9 +1310,16 @@ EOF
         _port="$(cat "$ZP_DIR/ui.port" 2>/dev/null)"
         [ -n "$_port" ] && _port=":$_port"
         _ip="$(uci get network.lan.ipaddr 2>/dev/null || echo 192.168.1.1)"
-        echo "http://$_ip$_port/cgi-bin/zeroproxy?k=$(cat "$ZP_DIR/ui.token" 2>/dev/null)"
-        [ -s "$ZP_DIR/ui.token" ] || echo "(令牌文件不见了 —— 重跑一次安装命令会重新生成)"
-        echo "(打开一次即可; 之后同一浏览器不用再带令牌)"
+        _base="http://$_ip$_port/cgi-bin/zeroproxy"
+        # 普通地址优先: 局域网设备直接打开就能用 (页面 GET 种一年期 cookie)。
+        # 令牌地址是后备 —— 代理型固件的写操作、WAN 访问。
+        echo "$_base"
+        echo "(局域网内的设备直接打开即可 —— 首次打开自动完成授权, 之后不用再管)"
+        if [ -s "$ZP_DIR/ui.token" ]; then
+            echo "(若显示「未授权」—— 代理型固件的写操作 / WAN 访问 —— 改用: $_base?k=$(cat "$ZP_DIR/ui.token"))"
+        else
+            echo "(令牌文件不见了 —— 重跑一次安装命令会重新生成)"
+        fi
         ;;
     log)        logread -e zeroproxy | tail -n "${2:-40}" ;;
     proxies)

@@ -2886,6 +2886,17 @@ ui_probe() {
     return 1
 }
 
+# 发出的页面带不带**本次版本**的版本戳 (install_ui 落盘时注入 <!-- zp-ui v… -->)。
+# ui_probe 回答"发出的是不是我们的页面"; 这个回答"发出的是不是当前版本" ——
+# 两者不一致 = 固件的 Web 服务指着旧目录, 发的是陈旧副本。如实报出来,
+# 不让用户对着旧界面猜 (真机见过: 用户截图里的页面与手册描述对不上)。
+ui_stamp_ok() {
+    _t="$(cat "$ZP_DIR/ui.token" 2>/dev/null)"
+    _body="$(http_get "$1?k=$_t" 2>/dev/null | head -c 300)"
+    case "$_body" in *"zp-ui v${ZP_CLIENT_VERSION}"*) return 0 ;; esac
+    return 1
+}
+
 # 界面基地址 (不带令牌)。端口写在 ui.port 里: 空 = 固件自己的 Web 服务 (80),
 # 有值 = 界面由自带的 httpd 发。存端口而不是整个 URL —— LAN 地址换了也得算得对。
 ui_base() {
@@ -3180,6 +3191,16 @@ install_ui() {
             return 0
         fi
     done
+    # 版本戳: 页面第一行带上本次客户端版本 (<!-- zp-ui v… -->), 自检的 ui_stamp_ok
+    # 靠它判断"发出的页面是不是当前版本" —— 只看 <title>ZeroProxy 分不出新旧
+    # (固件的 Web 服务可能指着旧目录, 发的是陈旧副本)。
+    # 幂等: 没有戳才补。"保留本机已有的那份"那条路留下的是旧副本自带的旧戳 ——
+    # 探针正好拿它暴露陈旧, 不能替旧副本盖上新戳。
+    if [ -s "$_stage/zeroproxy/index.html" ] && ! head -c 200 "$_stage/zeroproxy/index.html" 2>/dev/null | grep -q 'zp-ui v'; then
+        { printf '%s\n' "<!-- zp-ui v${ZP_CLIENT_VERSION} -->"; cat "$_stage/zeroproxy/index.html"; } \
+            > "$_stage/zeroproxy/index.html.stmp" \
+            && mv "$_stage/zeroproxy/index.html.stmp" "$_stage/zeroproxy/index.html"
+    fi
     # cgi 脚本: 与 LuCI 那三件套同一个道理 —— 取不到就**别动**已经装好的那一份。以前这里是
     # `http_get … > 目标 || true`, 一次失败的请求会把一个能用的 cgi 换成 0 字节, 于是
     # 页面(iframe 指向 /cgi-bin/zeroproxy)直接空掉 (README 8.79 那次事故的同类)。
@@ -3225,10 +3246,13 @@ install_ui() {
     #   ③ 自带的 busybox httpd —— 只在 ② 发不出来时用。
     # 每一条都要**当场验过**才算数 (8.44 的教训: HTTP 200 也可能是把脚本当文本发出来)。
     : > "$ZP_DIR/ui.port"
+    _ui_serving=""
     if [ -x "$ZP_DIR/zpcore" ] && ui_start_local_server; then
         printf '%s' "$UI_PORT" > "$ZP_DIR/ui.port"
+        _ui_serving="local"
         ok "管理界面已装好 (自带控制面 zpcore · 端口 $UI_PORT — 不依赖固件的 Web 服务器)"
     elif [ -d /www ] && { ui_probe "http://127.0.0.1/cgi-bin/zeroproxy" || ui_probe "http://$(lan_ip)/cgi-bin/zeroproxy"; }; then
+        _ui_serving="firmware"
         if [ "$_luci" = "1" ]; then
             ok "管理界面已装好 (LuCI 菜单: 服务 → ZeroProxy)"
         else
@@ -3241,6 +3265,7 @@ install_ui() {
         fi
     elif ui_start_local_server busybox; then
         printf '%s' "$UI_PORT" > "$ZP_DIR/ui.port"
+        _ui_serving="local"
         ok "管理界面已装好 (这台固件没有把 /cgi-bin/ 交给脚本, 已用自带 httpd 在 $UI_PORT 端口发出)"
     else
         rm -f "$ZP_DIR/ui.port"
@@ -3253,12 +3278,28 @@ install_ui() {
     busybox --list 2>/dev/null | grep -c httpd"
     fi
 
+    # 陈旧部署捕捉: 发出页面的那条路上, 发出的页面应带本次版本戳。对不上 = 固件的
+    # Web 服务可能指着旧目录 (发的是陈旧副本) —— 如实报出来并给出下一步; 不拦安装
+    # (旧页面总比没有页面强, 代理本身一个字节都不受影响)。
+    if [ "$_ui_serving" = "local" ]; then
+        ui_stamp_ok "http://$(lan_ip):$UI_PORT/cgi-bin/zeroproxy" || warn "发出的页面不带本次版本戳 (v${ZP_CLIENT_VERSION}) —— 可能是陈旧副本。
+  页面与手册描述对不上时, 执行 zeroproxy update 更新一次。"
+    elif [ "$_ui_serving" = "firmware" ] \
+        && ! ui_stamp_ok "http://127.0.0.1/cgi-bin/zeroproxy" \
+        && ! ui_stamp_ok "http://$(lan_ip)/cgi-bin/zeroproxy"; then
+        warn "发出的页面不带本次版本戳 (v${ZP_CLIENT_VERSION}) —— 固件的 Web 服务可能指着旧目录, 发的是陈旧副本。
+  执行 zeroproxy update 更新一次, 或重启固件的 Web 服务。"
+    fi
+
     UI_URL="$(ui_base)"
     UI_URL_K="$UI_URL?k=$(cat "$ZP_DIR/ui.token" 2>/dev/null)"
-    # 打印出来的一定是**带令牌**的那条: 不带令牌打开就是一个"读不到状态、开关也点不动"的
-    # 页面 (真机反馈: 用户照着打印的地址打开, 看到开关是关的、点不开, 以为是 bug)。
-    ok "浏览器打开: $UI_URL_K"
-    ok "  (令牌只用来授权这一个页面, 打开一次即可; 忘了就用 zeroproxy ui 再打印)"
+    # 普通地址优先: 局域网设备直接打开就能用 —— 页面 GET 会种下一年期 cookie,
+    # 之后读写无感 (直连型固件 REMOTE_ADDR 是真实局域网地址; 代理型固件 cgi 信
+    # X-Real-IP, 至少只读无感)。令牌地址是后备: 代理型固件的写操作、WAN 访问、
+    # 以及一切"普通地址打开显示未授权"的场合。
+    ok "浏览器打开: $UI_URL"
+    ok "  (局域网内的设备直接打开即可 —— 首次打开自动完成授权, 之后不用再管)"
+    ok "  若显示「未授权」(代理型固件的写操作 / WAN 访问), 改用带令牌的地址: $UI_URL_K"
     ok "  面板「客户端」那张设备卡上也有一键入口 (同一局域网内点它就行)"
 }
 

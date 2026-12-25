@@ -89,12 +89,25 @@ fi
 ok=""
 # ⓪ 局域网来源: **只对只读动作**放行 (见下面 is_ro 处的判定 —— 写动作会以 root 跑 CLI,
 # 不能只凭"来源在局域网"就给任何网页提供跨站 POST 的通道)。
-# 127.* 不算局域网: 走 nginx+fcgiwrap 时 REMOTE_ADDR 是代理自身地址, 不代表客户端在局域网。
+# 127.* 本身不算局域网: 走 nginx+fcgiwrap 时 REMOTE_ADDR 是代理自身地址, 不代表客户端
+# 在局域网 —— 但那种形态下客户端真实地址在 X-Real-IP 里 (nginx proxy_set_header 的
+# 惯例, fcgiwrap 原样转成 CGI 环境), 回环时信它, 只读无感的覆盖面才能扩到代理型固件。
+# XFF 不信: 它可以是链 ("a, b, c"), 首末跳语义不明, 不如单值的 X-Real-IP 干净。
 # 测试里不设 REMOTE_ADDR, 这里 fail closed。
 lanip=""
+lanxff=""
 case "${REMOTE_ADDR:-}" in
     192.168.*|10.*) lanip=1 ;;
     172.1[6-9].*|172.2[0-9].*|172.3[01].*) lanip=1 ;;
+    127.*)
+        # 只在 REMOTE_ADDR 是回环 (即中间真有一个代理) 时信 X-Real-IP, 且**只用于只读
+        # 放行**: 种 cookie 仍要求真实局域网 REMOTE_ADDR (见下面页面分支的判定) ——
+        # WAN 上的攻击者伪造这个头, 最多读到状态类只读接口, 拿不到令牌 cookie,
+        # 写动作照样要令牌 / LuCI 会话 + 跨站三重门禁。
+        case "${HTTP_X_REAL_IP:-}" in
+            192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) lanxff=1 ;;
+        esac
+        ;;
 esac
 if [ -n "$tok" ] && { [ "$qk" = "$tok" ] || [ "$ck" = "$tok" ]; }; then ok=1; fi
 if [ -z "$ok" ]; then
@@ -210,11 +223,12 @@ case "$action" in
 esac
 
 # 鉴权 (与 zpcore serve.go 的 authorized 同一套语义):
-#   ⓪ 只读动作 + 局域网来源 + Host 是本地 IP/名字 → 免令牌 (看状态"无感")
+#   ⓪ 只读动作 + 局域网来源 (lanip; 代理型固件回环时含 X-Real-IP 推出的 lanxff)
+#      + Host 是本地 IP/名字 → 免令牌 (看状态"无感")
 #   ① ?k= 令牌 ② 已种的 zp_ui cookie ③ LuCI root 会话 (上面已算进 ok)
 is_ro=""
 case "$action" in status|log|update-log|proxies|clients|doctor|mode) is_ro=1 ;; esac
-if [ -z "$ok" ] && [ -n "$lanip" ] && [ "$is_ro" = "1" ] && zp_host_ok; then ok=1; fi
+if [ -z "$ok" ] && [ -n "$lanip$lanxff" ] && [ "$is_ro" = "1" ] && zp_host_ok; then ok=1; fi
 [ -n "$ok" ] || fail "未授权 — 在路由器上执行 zeroproxy ui 拿到带令牌的地址"
 
 # 写动作的跨站防护 (纵深防御, 令牌/cookie 已是第一道; 与 zpcore writeGuard 同一组):

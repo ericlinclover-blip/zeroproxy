@@ -2441,16 +2441,19 @@ def test_revert_compares_against_the_install_baseline(tmp_path: Any) -> Any:  # 
     assert "没有装机前的快照" in run()  # noqa: S101
 
 
-def test_install_ui_always_makes_a_token_and_prints_it() -> Any:  # noqa: ANN401
-    """路由器管理界面的地址必须带令牌, 令牌也必须无条件生成。.
+def test_install_summary_prints_plain_first_with_token_fallback() -> Any:  # noqa: ANN401
+    """安装摘要先打印普通地址, 带令牌的地址退居后备; 令牌仍无条件生成。.
 
-    真机反馈: 用户照着安装摘要里的地址打开, 看到的是一个"读不到状态、开关点也点不动"的
-    页面, 第一反应是"这开关坏了"。原因是那个页面只认两样东西 —— 地址里的 ?k=令牌, 或者
-    一个有效的 LuCI 会话 —— 而 GL.iNet 的后台不是 LuCI, 登录它什么都没有。
+    口径演进过两轮真机反馈:
+    - 旧口径打印的一定是带令牌的那条 —— 当时页面只认 ?k= 或 LuCI 会话, 不带令牌打开
+      就是"读不到状态、开关点也点不动" (用户以为是开关坏了)。
+    - 现在: 页面 GET 在局域网打开会种下一年期 zp_ui cookie (之后的写动作以它为凭据),
+      cgi 又在回环时信 X-Real-IP (代理型固件) —— 多数固件上局域网直接打开普通地址
+      就能用。所以普通地址在前, 令牌地址是后备 (代理型固件的写操作 / WAN 访问 /
+      一切"未授权"的场合)。
 
-    所以: (1) 令牌的生成不能挂在"有没有 LuCI"下面 (老版本就是挂着的, 没装 LuCI 的固件上
-    `zeroproxy ui` 会打印一条没有令牌的死地址); (2) 安装摘要里打印的必须是带令牌的那条。.
-    .
+    令牌的生成仍不能挂在"有没有 LuCI"下面 (老版本就是挂着的, 没装 LuCI 的固件上
+    `zeroproxy ui` 会打印一条没有令牌的死地址)。
     """
     text = _client_source()
     # 只在 install_ui 这一段里比顺序: "有没有 LuCI"这个判断现在别处也有 (doctor 里那条
@@ -2460,11 +2463,18 @@ def test_install_ui_always_makes_a_token_and_prints_it() -> Any:  # noqa: ANN401
     token_at = text.index('if [ ! -s "$ZP_DIR/ui.token" ]', ui_at)
     luci_at = text.index("if [ -d /usr/share/luci/menu.d ]", ui_at)
     assert token_at < luci_at, "令牌要在 LuCI 分支之前无条件生成"  # noqa: S101
-    assert 'UI_URL_K="$UI_URL?k=$(cat "$ZP_DIR/ui.token"' in text, "要拼出带令牌的地址"  # noqa: S101
-    assert 'ok "浏览器打开: $UI_URL_K"' in text, "安装摘要要打印带令牌的地址"  # noqa: S101
-    # CLI 的 `zeroproxy ui` 一直就是打印带令牌的地址 —— 别把它改成裸地址
-    # (端口要带上: 固件自己的 Web 服务发不出页面时, 界面在自带 httpd 的那个端口上)
-    assert 'echo "http://$_ip$_port/cgi-bin/zeroproxy?k=$(cat "$ZP_DIR/ui.token"' in text  # noqa: S101
+    assert 'UI_URL_K="$UI_URL?k=$(cat "$ZP_DIR/ui.token"' in text, "要拼出带令牌的后备地址"  # noqa: S101
+    # 打印的第一条是普通地址; 带令牌的地址在其后, 作为"未授权"时的后备。
+    plain_at = text.index('ok "浏览器打开: $UI_URL"\n', ui_at)
+    fb_at = text.index("改用带令牌的地址: $UI_URL_K", plain_at)
+    assert plain_at < fb_at, "普通地址在前, 令牌地址是后备"  # noqa: S101
+    # 旧口径的注释 ("打印出来的一定是带令牌的那条") 不能回来跟新行为打架。
+    assert "打印出来的一定是" not in text, "旧注释与新的打印顺序矛盾"  # noqa: S101
+    # CLI 的 `zeroproxy ui` 同一口径: 普通地址在前, 令牌地址后备 (端口要带上:
+    # 固件自己的 Web 服务发不出页面时, 界面在自带 httpd 的那个端口上)。
+    cli_at = text.index('_base="http://$_ip$_port/cgi-bin/zeroproxy"')
+    assert 'echo "$_base"' in text[cli_at:], "CLI 也要先打印普通地址"  # noqa: S101
+    assert '$_base?k=$(cat "$ZP_DIR/ui.token")' in text[cli_at:], "CLI 的令牌地址仍要在 (后备)"  # noqa: S101
 
 
 def test_install_ui_verifies_and_falls_back_to_its_own_httpd() -> Any:  # noqa: ANN401
@@ -2616,6 +2626,188 @@ def test_ui_probe_checks_content_not_just_the_status_code(tmp_path: Any) -> Any:
     finally:
         static_srv.shutdown()
         page_srv.shutdown()
+
+
+def test_router_ui_cgi_trusts_x_real_ip_only_on_loopback_for_reads(tmp_path: Any) -> Any:  # noqa: ANN401
+    """代理型固件 (nginx+fcgiwrap) 的回环判定: X-Real-IP 只扩只读无感, 不扩信任边界。.
+
+    这种形态下 REMOTE_ADDR 是代理自身地址 (127.*), 客户端真实地址在 X-Real-IP 里
+    (nginx proxy_set_header 的惯例, fcgiwrap 原样转成 CGI 环境)。旧行为: 回环一律
+    不算局域网 → 普通地址打开只有页面、数据接口全"未授权", 用户必须用带令牌的地址。
+    新行为: 回环时信 X-Real-IP, 但**只用于只读放行**; 种 cookie 仍要求真实局域网
+    REMOTE_ADDR —— WAN 上的攻击者伪造这个头, 最多读到状态类只读接口, 拿不到令牌
+    cookie, 写动作照样要令牌 / LuCI 会话 + 跨站三重门禁。
+
+    这里真把那份 cgi 当 cgi 跑 (写死的 /etc/zeroproxy 与 /usr/bin/zeroproxy 换成
+    临时目录), 逐格核鉴权矩阵。
+    """
+    import subprocess  # noqa: PLC0415
+
+    from zeroproxy import router_client  # noqa: PLC0415
+
+    cgi, _media, _name = router_client.ui_file("cgi")
+    page, _m, _n = router_client.ui_file("index.html")
+
+    root = tmp_path / "www"
+    (root / "cgi-bin").mkdir(parents=True)
+    (root / "zeroproxy").mkdir()
+    (root / "cgi-bin" / "zeroproxy").write_text(cgi, encoding="utf-8")
+    (root / "zeroproxy" / "index.html").write_text(page, encoding="utf-8")
+
+    zp_dir = tmp_path / "zp"
+    zp_dir.mkdir()
+    token = "tok-for-test-123"  # noqa: S105
+    (zp_dir / "ui.token").write_text(token + "\n", encoding="utf-8")
+    fake_cli = tmp_path / "cli"
+    fake_cli.write_text("#!/bin/sh\nprintf '{}'\n", encoding="utf-8")
+    fake_cli.chmod(0o755)
+    script = tmp_path / "cgi-run"
+    script.write_text(
+        cgi.replace("/etc/zeroproxy", str(zp_dir)).replace("/usr/bin/zeroproxy", str(fake_cli)),
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+    def run_cgi(query: str = "", method: str = "GET", remote: str = "", real_ip: str = "",  # noqa: PLR0913, PLR0917
+                cookie: str = "", body: str = "") -> str:
+        env = {
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "REQUEST_METHOD": method,
+            "QUERY_STRING": query,
+            "SCRIPT_FILENAME": str(root / "cgi-bin" / "zeroproxy"),
+            "HTTP_HOST": "192.168.8.1:8399",
+        }
+        if remote:
+            env["REMOTE_ADDR"] = remote
+        if real_ip:
+            env["HTTP_X_REAL_IP"] = real_ip
+        if cookie:
+            env["HTTP_COOKIE"] = cookie
+        if method == "POST":
+            env["CONTENT_TYPE"] = "application/json"
+        out = subprocess.run(["sh", str(script)], input=body, capture_output=True,  # noqa: S603, S607
+                             text=True, env=env, check=False)
+        assert out.returncode == 0, out.stderr  # noqa: S101
+        return out.stdout
+
+    # ① 局域网页面 GET: 种 cookie (之后写动作的凭据 —— "无感"的关键)。
+    assert "Set-Cookie: zp_ui=" in run_cgi(remote="192.168.8.5"), "局域网页面 GET 要种 cookie"  # noqa: S101
+
+    # ② 代理型固件页面 GET (回环、无 X-Real-IP): 不种 —— fail closed (旧行为不变)。
+    assert "Set-Cookie" not in run_cgi(remote="127.0.0.1"), "回环且无 X-Real-IP 时页面 GET 不种 cookie"  # noqa: S101
+
+    # ③ X-Real-IP **不种** cookie: 它只扩只读放行, 不让令牌落进 WAN 伪造者的手里。
+    assert "Set-Cookie" not in run_cgi(remote="127.0.0.1", real_ip="192.168.8.5"), \
+        "X-Real-IP 只用于只读放行, 不用于种 cookie"  # noqa: S101
+
+    # ④ 代理型固件 + 局域网 X-Real-IP: 只读动作无感放行 (不再是"未授权")。
+    assert "未授权" not in run_cgi(query="a=status", remote="127.0.0.1", real_ip="192.168.8.5"), \
+        "代理型固件的只读动作要能经 X-Real-IP 无感放行"  # noqa: S101
+
+    # ⑤ X-Real-IP 不是局域网 (WAN 地址): 照旧未授权。
+    assert "未授权" in run_cgi(query="a=status", remote="127.0.0.1", real_ip="1.2.3.4"), \
+        "非局域网的 X-Real-IP 不放行"  # noqa: S101
+
+    # ⑥ 对照: 代理型固件、无 X-Real-IP → 只读也未授权 (旧行为保留)。
+    assert "未授权" in run_cgi(query="a=status", remote="127.0.0.1"), "无 X-Real-IP 时照旧 fail closed"  # noqa: S101
+
+    # ⑦ 局域网来源 + 写动作 + 无凭据 → 未授权 (⓪ 只对只读成立, 旧行为保留)。
+    assert "未授权" in run_cgi(query="a=toggle", method="POST", remote="192.168.8.5",  # noqa: S101
+                               body='{"on":true}'), "局域网来源不放行无凭据的写动作"
+
+    # ⑧ 带种下的 cookie 的写动作 → 放行 (无感不变; 回环来源不妨碍 cookie 凭据)。
+    tg2 = run_cgi(query="a=toggle", method="POST", remote="127.0.0.1",
+                  cookie=f"zp_ui={token}", body='{"on":true}')
+    assert "未授权" not in tg2, "带 cookie 的写动作要放行"  # noqa: S101
+    assert "跨站" not in tg2, "带 cookie 的写动作不该被跨站门禁拦下"  # noqa: S101
+
+
+def test_install_ui_stamps_page_and_stamp_ok_detects_stale_copies(tmp_path: Any) -> Any:  # noqa: ANN401
+    """版本戳: 落盘时注入 <!-- zp-ui v<版本> -->; ui_stamp_ok 靠它暴露陈旧副本。.
+
+    ui_probe 回答"发出的是不是我们的页面"; 戳回答"发出的是不是当前版本" —— 固件的
+    Web 服务可能指着旧目录, 发的是陈旧副本 (真机之谜: 用户截图里的页面与仓库任何
+    版本都对不上)。只看 <title>ZeroProxy 分不出新旧。
+    """
+    import http.server  # noqa: PLC0415
+    import re  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+    import threading  # noqa: PLC0415
+
+    text = _client_source()
+    # 1) 注入段在, 且幂等 (没有戳才补 —— "保留本机已有的那份"的旧副本留着旧戳)。
+    assert "<!-- zp-ui v${ZP_CLIENT_VERSION} -->" in text, "落盘时要给页面注入版本戳"  # noqa: S101
+    assert "grep -q 'zp-ui v'" in text, "戳要幂等 —— 已带戳的文件不重复盖"  # noqa: S101
+    # 2) 陈旧检查接进三条服务路 (_ui_serving 追踪 + ui_stamp_ok 判定)。
+    assert '_ui_serving="local"' in text, "本地服务路要被追踪, 陈旧检查才知道探哪个地址"  # noqa: S101
+    assert '_ui_serving="firmware"' in text, "固件服务路要被追踪"  # noqa: S101
+    assert "ui_stamp_ok" in text, "要有版本戳判定函数"  # noqa: S101
+
+    # 3) 注入段原样跑一遍: 无戳 → 补上; 已带戳 (旧副本) → 一字节不动。
+    blk = re.search(r'if \[ -s "\$_stage/zeroproxy/index\.html" \].*?\n    fi\n', text, re.S)  # noqa: FURB167
+    assert blk, "安装脚本里应当有版本戳注入段"  # noqa: S101
+    stage = tmp_path / "stage"
+    (stage / "zeroproxy").mkdir(parents=True)
+    idx = stage / "zeroproxy" / "index.html"
+    idx.write_text("<title>ZeroProxy · x</title>\n", encoding="utf-8")
+    runner = (
+        f'_stage="{stage}";\n'
+        'ZP_CLIENT_VERSION="9.9.9";\n'
+        + blk.group(0) + blk.group(0) +  # 跑两次: 第二次必须什么都不做 (幂等)
+        'cat "$_stage/zeroproxy/index.html"\n'
+    )
+    done = subprocess.run(["sh", "-c", runner], capture_output=True, text=True, check=False)  # noqa: S603, S607
+    assert done.returncode == 0, done.stderr  # noqa: S101
+    assert done.stdout.count("zp-ui v9.9.9") == 1, "无戳补一个, 已戳不重复盖"  # noqa: S101
+    assert done.stdout.startswith("<!-- zp-ui v9.9.9 -->\n<title>"), "戳注入在第一行"  # noqa: S101
+
+    # 4) ui_stamp_ok 原样跑: 新戳 → 0; 旧戳 / 无戳 → 1 (陈旧副本被如实暴露)。
+    fn = re.search(r"ui_stamp_ok\(\) \{.*?\n\}", text, re.S)  # noqa: FURB167
+    assert fn, "安装脚本里应当有 ui_stamp_ok"  # noqa: S101
+
+    def serve(payload: str) -> tuple[http.server.ThreadingHTTPServer, str]:
+        """serve。."""
+        body = payload.encode()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: ANN202
+                """do_GET。."""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):  # pragma: no cover - 别刷屏  # noqa: ANN002, ANN202
+                """log_message。."""
+                pass  # noqa: PIE790
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv, f"http://127.0.0.1:{srv.server_address[1]}/cgi-bin/zeroproxy"
+
+    (tmp_path / "ui.token").write_text("token-for-test\n", encoding="utf-8")
+    probe = (
+        'HTTP=curl; TLS_OPTS="";\n'
+        'http_get() { curl -fsS -m 5 "$1"; }\n'
+        f'ZP_DIR="{tmp_path}";\n'
+        'ZP_CLIENT_VERSION="9.9.9";\n'
+        + fn.group(0) +
+        '\nui_stamp_ok "$1"\n'
+    )
+    cases = (
+        ("<!-- zp-ui v9.9.9 -->\n<title>ZeroProxy · x</title>\n", True),
+        ("<!-- zp-ui v1.0.0 -->\n<title>ZeroProxy · x</title>\n", False),
+        ("<title>ZeroProxy · x</title>\n", False),
+    )
+    for payload, want in cases:
+        srv, url = serve(payload)
+        try:
+            got = subprocess.run(["sh", "-c", probe, "sh", url],  # noqa: S603, S607
+                                 capture_output=True, text=True, check=False)
+            assert (got.returncode == 0) is want, f"戳形态 {payload.splitlines()[0][:24]!r} 应返回 {want}"  # noqa: S101
+        finally:
+            srv.shutdown()
 
 
 def test_local_httpd_init_script_only_binds_the_lan_address(tmp_path: Any) -> Any:  # noqa: ANN401
