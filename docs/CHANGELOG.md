@@ -5996,3 +5996,17 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - `i18n-dict.js` 补全全部 RouteNet 分组名与遥测归因、AI 决策账本与回滚/探活详情、路由器状态行（含多段 `·` 与 `已过期` 尾缀）、服务检查名（`Xray 服务` / `Hysteria 2 服务` / `Nginx 服务`），并逐条修正设备页与维护页跨 `<b>`/`<code>` 英文拼接空格与语法（`panel.js` / `traffic.js` / `clients.js` / `update.js`）。
 - **Windows 安装包下载失败可见提示** (`views/clients.js`, `lib/i18n-dict.js`): `#btn-win-download` / `#btn-mac-download` 改为受控下载，服务端返回非 200 或 JSON 错误时弹出持久错误 Toast（不再静默失败或误存 JSON 文本），随 v5.4.13 Release 补齐 `ZeroProxy-windows-x64.exe` 资产。
 - **版本**: 面板 5.4.12 → **5.4.13**；Mac **1.3.10** / Windows **1.0.1** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.12 线见 §8.222。
+
+### 8.224 v5.4.14: Windows 客户端一键唤醒绑定全链路修复与 16 项全方位排查加固 (Windows v1.0.2) (2026-12-26)
+- **背景**: Eric 真机反馈面板「一键连接 Windows」唤起绑定失效；按 `outputs/ZeroProxy-Windows一键唤醒绑定修复派单-2026-12-26.md` 与 `outputs/ZeroProxy-Windows全方位排查提升派单-2026-12-26.md` 对 Windows 客户端及面板侧配对链路开展 16 项全方位深度排查、漏洞清零与体验升级。
+- **一键唤醒绑定 (`zeroproxy://`) 与 `.zpconnect` 全链路修复** (`platform/protocol.rs`, `installer-hooks.nsh`, `lib.rs`, `views/clients.js`, `lib/i18n-dict.js`):
+  - **补齐强制命名值 `"URL Protocol" = ""`**：修复 Windows 注册表 `HKCU\Software\Classes\zeroproxy` 缺失 `"URL Protocol"` 空串命名值导致浏览器与 Shell 拒认协议的根因；同步补齐 `DefaultIcon`、`.zpconnect` 文件关联，并在写入/卸载后调用 `SHChangeNotify(SHCNE_ASSOCCHANGED)` 即时刷新缓存。
+  - **NSIS 安装即注册 / 卸载零残留**：`NSIS_HOOK_POSTINSTALL` 安装阶段即写入协议与 `.zpconnect` 关联；`NSIS_HOOK_PREUNINSTALL` 静默执行 `--cleanup-uninstall` 还原代理、卸载服务并彻底删除 HKCU 协议/关联/自启键。
+  - **双通道参数解析与面板降级引导**：首实例与 `single_instance` 统一识别带引号深链与 `.zpconnect` 双击参数；面板 `connectWindowsApp` 改用隐藏 `<a>` 唤起并监听失焦，未唤起时温和提示用配对码 / `.zpconnect` 兜底；新增端到端深链全链路模拟测试 `tests/deep_link_e2e.rs`。
+- **P0 安全漏洞清零与 SYSTEM 服务 FFI 修复** (`platform/opener.rs`, `tauri.conf.json`, `services/service_host.rs`, `core/pairing.rs`, `platform/credential_store.rs`):
+  - 移除 `opener.rs` 中存在命令注入风险的 `cmd /C start`，改用严格 `http(s)` 白名单校验 + `ShellExecuteW`；收紧 `tauri.conf.json` 严格 CSP（原为 `null`）。
+  - 修复 `service_host.rs` 5 处 Win32 FFI 致命缺陷（`ChangeServiceConfigW` 11 参签名 + `ChangeServiceConfig2W(SERVICE_CONFIG_DESCRIPTION)`、RAII `ScHandle` + `CloseServiceHandle`、`QueryServiceStatusEx` 传入 `&mut bytes_needed`、`ConvertStringSecurityDescriptorToSecurityDescriptorW` 改链 `advapi32`、`read_machine_guid` 剥尾部 `\0`），新增单连接 `ReplayGuard` 防重放与 `sanitize_service_config` 强制钳制 `cache_file.path` 及回环 API；`sing-box` 子进程加 `CREATE_NO_WINDOW` 消除黑框闪烁。
+  - DPAPI `LocalFree` 改链 `kernel32` 并增加明文/解密缓冲 volatile 清零；配对三入口强制校验 `http(s)` 协议。
+- **体验、可靠性与性能全面提升** (`platform/autostart.rs`, `platform/network_watch.rs`, `platform/system_proxy.rs`, `platform/prefs.rs`, `services/panel_client.rs`, `services/connection_controller.rs`, `tray.rs`, `windows/ui/*`):
+  - 新增开机静默自启（`HKCU\...\Run\ZeroProxy --minimized`）、应用内同源 Bearer + PE `MZ` 魔数校验一键下载安装更新、墙钟跳跃（>=15s）同 IP 睡眠唤醒自愈、防自环系统代理快照与卸载清理、分流/接管模式持久化、托盘动态菜单与 tooltip、5 MiB × 3 日志轮转 + 一键打开日志目录、全量中英双语、修复未配对粘贴栏误折叠 Bug、隐藏至托盘暂停 Canvas rAF 与 `reqwest::Client` 连接池复用。
+- **版本**: 面板 5.4.13 → **5.4.14**；Windows 客户端 1.0.1 → **1.0.2**；Mac **1.3.10** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.13 线见 §8.223。
