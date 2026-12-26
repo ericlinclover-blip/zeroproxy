@@ -28,17 +28,23 @@ final class SystemProxyManager {
         "captive.apple.com",
     ]
 
-    private struct ProxyEndpoint: Codable {
+    struct ProxyEndpoint: Codable, Equatable {
         var enabled: Bool
         var server: String
         var port: String
     }
 
-    private struct ServiceSnapshot: Codable {
+    struct AutoProxySnapshot: Codable, Equatable {
+        var enabled: Bool
+        var url: String
+    }
+
+    struct ServiceSnapshot: Codable, Equatable {
         var web: ProxyEndpoint
         var secureWeb: ProxyEndpoint
         var socks: ProxyEndpoint
         var bypass: [String]
+        var autoProxy: AutoProxySnapshot?
     }
 
     /// What we persist: the services we touched + a snapshot of what they looked like
@@ -76,8 +82,10 @@ final class SystemProxyManager {
             // for services we have not already taken over (a hot reload / network shift
             // re-enables what we already own; overwriting the snapshot would record our
             // own 127.0.0.1 proxy as "what the user had before").
+            // P1-25: 同步对捕获快照执行自环 127.0.0.1:<port> 过滤, 防崩溃残余被误当原代理。
             for svc in services where snapshot[svc] == nil {
-                snapshot[svc] = captureSnapshot(for: svc)
+                let rawSnap = captureSnapshot(for: svc)
+                snapshot[svc] = Self.sanitizeSnapshotForLoopback(rawSnap, ownPort: port)
             }
             activeServices = Array(Set(activeServices).union(services)).sorted()
             saveState()
@@ -85,6 +93,8 @@ final class SystemProxyManager {
             let bypass = Array(Set(bypassDomains + extraBypass)).sorted()
             let portStr = String(port)
             for svc in services {
+                // P1-25: 启用静态系统代理期间暂停 PAC, 避免已有 PAC 架空静态代理。
+                _ = runNetworkSetup(["-setautoproxystate", svc, "off"])
                 _ = runNetworkSetup(["-setwebproxy", svc, host, portStr])
                 _ = runNetworkSetup(["-setsecurewebproxy", svc, host, portStr])
                 _ = runNetworkSetup(["-setsocksfirewallproxy", svc, host, portStr])
@@ -113,13 +123,16 @@ final class SystemProxyManager {
                 ok = restore(snap.web, flag: "-setwebproxy", stateFlag: "-setwebproxystate", service: svc) && ok
                 ok = restore(snap.secureWeb, flag: "-setsecurewebproxy", stateFlag: "-setsecurewebproxystate", service: svc) && ok
                 ok = restore(snap.socks, flag: "-setsocksfirewallproxy", stateFlag: "-setsocksfirewallproxystate", service: svc) && ok
-                if !snap.bypass.isEmpty {
-                    ok = runNetworkSetup(["-setproxybypassdomains", svc] + snap.bypass).ok && ok
-                }
+                ok = restoreAutoProxy(snap.autoProxy, service: svc) && ok
+                // P1-25: 原先无绕过域时必须显式传 "Empty" 清空, 否则 *.cn/面板域名永久残留。
+                let bypassArgs = Self.restoreBypassArgs(service: svc, bypass: snap.bypass)
+                ok = runNetworkSetup(bypassArgs).ok && ok
             } else {
                 ok = runNetworkSetup(["-setwebproxystate", svc, "off"]).ok && ok
                 ok = runNetworkSetup(["-setsecurewebproxystate", svc, "off"]).ok && ok
                 ok = runNetworkSetup(["-setsocksfirewallproxystate", svc, "off"]).ok && ok
+                ok = runNetworkSetup(["-setautoproxystate", svc, "off"]).ok && ok
+                ok = runNetworkSetup(["-setproxybypassdomains", svc, "Empty"]).ok && ok
             }
             if !ok {
                 // Keep the record for this service so the next launch retries the cleanup
@@ -145,29 +158,47 @@ final class SystemProxyManager {
         return runNetworkSetup([stateFlag, service, "off"]).ok
     }
 
+    private func restoreAutoProxy(_ pac: AutoProxySnapshot?, service: String) -> Bool {
+        guard let pac else { return true }
+        if pac.enabled && !pac.url.isEmpty {
+            let a = runNetworkSetup(["-setautoproxyurl", service, pac.url]).ok
+            let b = runNetworkSetup(["-setautoproxystate", service, "on"]).ok
+            return a && b
+        }
+        return runNetworkSetup(["-setautoproxystate", service, "off"]).ok
+    }
+
     private func captureSnapshot(for service: String) -> ServiceSnapshot {
         ServiceSnapshot(
             web: readEndpoint(flag: "-getwebproxy", service: service),
             secureWeb: readEndpoint(flag: "-getsecurewebproxy", service: service),
             socks: readEndpoint(flag: "-getsocksfirewallproxy", service: service),
-            bypass: readBypass(service)
+            bypass: readBypass(service),
+            autoProxy: readAutoProxy(service)
         )
     }
 
-    private func readEndpoint(flag: String, service: String) -> ProxyEndpoint {
-        let result = runNetworkSetup([flag, service])
-        guard result.ok else {
-            return ProxyEndpoint(enabled: false, server: "", port: "")
+    /// P0-05: 统一解析 networksetup 的 Enabled 字段 —— macOS 输出 "Yes"/"No" (而非 "1"/"0")。
+    static func parseEnabledValue(_ raw: String) -> Bool {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "yes", "1", "true":
+            return true
+        default:
+            return false
         }
+    }
+
+    /// 解析 `networksetup -getwebproxy / -getsecurewebproxy / -getsocksfirewallproxy` 输出。
+    static func parseEndpointOutput(_ output: String) -> ProxyEndpoint {
         var endpoint = ProxyEndpoint(enabled: false, server: "", port: "")
-        for line in result.output.components(separatedBy: .newlines) {
+        for line in output.components(separatedBy: .newlines) {
             let parts = line.split(separator: ":", maxSplits: 1).map {
                 $0.trimmingCharacters(in: .whitespaces)
             }
             guard parts.count == 2 else { continue }
             switch parts[0].lowercased() {
             case "enabled":
-                endpoint.enabled = parts[1] == "1"
+                endpoint.enabled = parseEnabledValue(parts[1])
             case "server":
                 endpoint.server = parts[1]
             case "port":
@@ -177,6 +208,74 @@ final class SystemProxyManager {
             }
         }
         return endpoint
+    }
+
+    /// 解析 `networksetup -getautoproxyurl` 输出 (URL: ... / Enabled: Yes|No)。
+    static func parseAutoProxyOutput(_ output: String) -> AutoProxySnapshot {
+        var enabled = false
+        var url = ""
+        for line in output.components(separatedBy: .newlines) {
+            let parts = line.split(separator: ":", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespaces)
+            }
+            guard parts.count == 2 else { continue }
+            switch parts[0].lowercased() {
+            case "enabled":
+                enabled = parseEnabledValue(parts[1])
+            case "url":
+                let val = parts[1]
+                url = (val == "(null)" || val.isEmpty) ? "" : val
+            default:
+                break
+            }
+        }
+        return AutoProxySnapshot(enabled: enabled && !url.isEmpty, url: url)
+    }
+
+    /// P1-25: 构造还原 bypass domains 的 networksetup 参数 (空列表显式传 "Empty")。
+    static func restoreBypassArgs(service: String, bypass: [String]) -> [String] {
+        if bypass.isEmpty {
+            return ["-setproxybypassdomains", service, "Empty"]
+        }
+        return ["-setproxybypassdomains", service] + bypass
+    }
+
+    /// P1-25: 自环过滤 —— 若快照里原代理正是 ZeroProxy 自己 (127.0.0.1/localhost:<ownPort>),
+    /// 视为未启用, 防止异常残留被误存为"用户原有代理"导致断连后自环黑洞。
+    static func sanitizeSnapshotForLoopback(_ snap: ServiceSnapshot, ownPort: Int = 2080) -> ServiceSnapshot {
+        let portStr = String(ownPort)
+        func clean(_ ep: ProxyEndpoint) -> ProxyEndpoint {
+            let host = ep.server.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isOwnLoopback = (host == "127.0.0.1" || host == "localhost" || host == "::1")
+                && ep.port.trimmingCharacters(in: .whitespacesAndNewlines) == portStr
+            if isOwnLoopback {
+                return ProxyEndpoint(enabled: false, server: "", port: "")
+            }
+            return ep
+        }
+        return ServiceSnapshot(
+            web: clean(snap.web),
+            secureWeb: clean(snap.secureWeb),
+            socks: clean(snap.socks),
+            bypass: snap.bypass,
+            autoProxy: snap.autoProxy
+        )
+    }
+
+    private func readEndpoint(flag: String, service: String) -> ProxyEndpoint {
+        let result = runNetworkSetup([flag, service])
+        guard result.ok else {
+            return ProxyEndpoint(enabled: false, server: "", port: "")
+        }
+        return Self.parseEndpointOutput(result.output)
+    }
+
+    private func readAutoProxy(_ service: String) -> AutoProxySnapshot {
+        let result = runNetworkSetup(["-getautoproxyurl", service])
+        guard result.ok else {
+            return AutoProxySnapshot(enabled: false, url: "")
+        }
+        return Self.parseAutoProxyOutput(result.output)
     }
 
     private func readBypass(_ service: String) -> [String] {

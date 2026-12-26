@@ -476,7 +476,9 @@ final class ConnectionController: ObservableObject {
     }
 
     func openPanelInBrowser() {
-        guard let raw = credential?.panelURL, let url = URL(string: raw) else { return }
+        guard let raw = credential?.panelURL,
+              PairingTicket.isSafePanelURL(raw),
+              let url = URL(string: raw) else { return }
         NSWorkspace.shared.open(url)
     }
 

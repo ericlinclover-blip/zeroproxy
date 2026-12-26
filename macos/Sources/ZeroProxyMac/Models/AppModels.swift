@@ -156,6 +156,24 @@ struct PairingTicket: Equatable {
         }
     }
 
+    /// P1-31: 仅允许 http:// / https:// 且带合法 host、无控制字符的面板地址,
+    /// 拒绝 file:// / ssh:// / smb:// / javascript: 等危险 scheme 注入。
+    static func isSafePanelURL(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) {
+            return false
+        }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
     static func parse(url: URL) throws -> PairingTicket {
         if url.isFileURL {
             let data = try Data(contentsOf: url)
@@ -169,7 +187,7 @@ struct PairingTicket: Equatable {
         let panel = items.first(where: { $0.name == "panel" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let code = items.first(where: { $0.name == "code" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let insecure = items.first(where: { $0.name == "insecure" })?.value == "1"
-        guard !panel.isEmpty, !code.isEmpty, let host = URL(string: panel)?.host else {
+        guard !panel.isEmpty, !code.isEmpty, isSafePanelURL(panel), let host = URL(string: panel)?.host else {
             throw ParseError.unrecognized
         }
         return PairingTicket(panelURL: normalizeBaseURL(panel), code: code, insecureTLS: insecure, domain: host)
@@ -188,6 +206,14 @@ struct PairingTicket: Equatable {
         guard parts.count == 3, parts[0] == "ZPM1" else {
             throw ParseError.unrecognized
         }
+        // P1-31: 校验段须至少 6 位且全部为合法十六进制, 杜绝 ZPM1~<b64>~ 空校验绕过。
+        let checksum = parts[2].lowercased()
+        guard checksum.count >= 6,
+              checksum.unicodeScalars.allSatisfy({
+                  ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x61 && $0.value <= 0x66)
+              }) else {
+            throw ParseError.invalidChecksum
+        }
         var b64 = parts[1]
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
@@ -197,7 +223,7 @@ struct PairingTicket: Equatable {
             throw ParseError.invalidChecksum
         }
         let digest = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
-        guard digest.hasPrefix(parts[2].lowercased()) else {
+        guard digest.hasPrefix(checksum) else {
             throw ParseError.invalidChecksum
         }
         struct WirePayload: Decodable {
@@ -213,6 +239,11 @@ struct PairingTicket: Equatable {
             decoded = try JSONDecoder().decode(WirePayload.self, from: raw)
         } catch {
             throw ParseError.invalidChecksum
+        }
+        guard !decoded.p.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !decoded.c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              isSafePanelURL(decoded.p) else {
+            throw ParseError.unrecognized
         }
         let host = decoded.d?.isEmpty == false ? decoded.d! : (URL(string: decoded.p)?.host ?? decoded.p)
         return PairingTicket(
@@ -233,7 +264,9 @@ struct PairingTicket: Equatable {
             let expires_at: Int?
         }
         guard let file = try? JSONDecoder().decode(ProfileFile.self, from: data),
-              !file.panel.isEmpty, !file.code.isEmpty else {
+              !file.panel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !file.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              isSafePanelURL(file.panel) else {
             throw ParseError.unrecognized
         }
         if let exp = file.expires_at, exp > 0, Int(Date().timeIntervalSince1970) > exp {
