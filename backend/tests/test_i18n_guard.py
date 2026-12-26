@@ -922,8 +922,17 @@ class _AuditSiteCollector(ast.NodeVisitor):
                         self.unresolved.append(f"{node.lineno}: **{name or '?'} 无法静态解析")
                         continue
                     for k, v in zip(val.keys, val.values, strict=True):
-                        kc = self._const_strs(k) if k is not None else None
-                        if not kc:
+                        if k is None:
+                            # 嵌套 ** 展开: 键集不可静态确定, 记盲点而非静默跳过。
+                            self.unresolved.append(
+                                f"{node.lineno}: **{name or '?'} 内嵌套 ** 展开",
+                            )
+                            continue
+                        kc = self._const_strs(k)
+                        if kc is None:
+                            self.unresolved.append(
+                                f"{node.lineno}: **{name or '?'} 的键非字面量",
+                            )
                             continue
                         if kc[0] == "detail_code":
                             cs = self._const_strs(v)
