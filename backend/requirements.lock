@@ -69,10 +69,8 @@ pygments==2.21.1
 pytest==9.2.0
     # via -r backend/requirements-dev.txt
 pyyaml==6.0.5
-    # via
-    #   -r backend/requirements-dev.txt
-    #   -r backend/requirements.txt
-qrcode==8.3.1
+    # via -r backend/requirements.txt
+    qrcode==8.3.1
     # via -r backend/requirements.txt
 starlette==1.7.0 ; python_full_version < '3.11'
     # via fastapi
