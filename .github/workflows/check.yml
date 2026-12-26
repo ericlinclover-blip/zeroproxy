@@ -4,12 +4,22 @@ on: [push, pull_request, workflow_dispatch]
 
 # 门禁语义 (2026-12-26 发版链路加速批):
 # - push / pull_request —— 全量门禁, 但各 job 由 paths-filter 门控: changes job
-#   计算分区输出, 相关路径有变更的 job 才跑。发版语义不变: skipped 不把 run 弄红,
-#   发版制品取全绿 run; 发版 HEAD (版本号+清单+CHANGELOG) 必命中 python/lint 区,
-#   workflow 自改动命中 ci 锚 → 全 job 跑。
+#   计算分区输出, 相关路径有变更的 job 才跑。发版语义: skipped 不把 run 弄红,
+#   release.py step_ci 按 run 级 conclusion==success 收口 (已核 release.py:204 ——
+#   无关 job 被门控跳过时发布仍成立); 发版 HEAD (版本号+清单+CHANGELOG) 必命中
+#   python/lint 区, workflow 自改动命中 ci 锚 → 全 job 跑。
 # - workflow_dispatch —— Windows 迭代通道: 只跑 windows-test / windows-package,
 #   其余 job 跳过 (changes job 也不跑)。内测出包不等全绿: 两个 windows job 无
 #   needs 依赖并行跑, package 不被 test 红灯挡住, test 红灯如实显示不掩盖。
+#   两 windows job 的 if 以 !cancelled() 前置:
+#   needs 的 changes 被 skip 时 GitHub 默认把 skip 传染下游 (官方 needs 文档:
+#   "If a job fails or is skipped, all jobs that need it are skipped unless the jobs
+#   use a conditional expression that causes the job to continue"), !cancelled() 是
+#   expressions 文档对 always() 的推荐替代 ("run regardless of its success or failure")
+#   —— review-fix 第一轮, 文档出处 2026-12-26 实核。
+# - changes job 的 checkout 无需 fetch-depth: 0 —— paths-filter@v3 自带浅克隆自愈
+#   (git.ts: merge-base 不可达时按 SHA fetch origin base head, 渐进 deepen, 兜底全量;
+#   源码实核 2026-12-26)。
 # - swift 排队降级规则 (留痕; 实测证据: WaveA run 51598972548 与 WaveB1 两个 run ——
 #   annotation「The job was not acquired by Runner of type hosted even after multiple
 #   attempts」/「macOS arm64 capacity constraints」, 排队 ~15 分钟后 cancelled,
@@ -24,6 +34,13 @@ on: [push, pull_request, workflow_dispatch]
 
 permissions:
   contents: read
+
+# 同 ref 连续 push 只保留最新 run (发版链路加速: 省 macOS/Windows runner 排队时间)。
+# 与 release.py step_ci 的交互已核: step_ci 按 headSha 匹配最新 run 且要求
+# conclusion==success —— 同 commit 重推会留下 cancelled run 时发布如实失败 (不静默)。
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   changes:
@@ -54,6 +71,12 @@ jobs:
               - 'backend/tests/**'
               - 'backend/requirements*'
               - 'SHA256SUMS'
+              # review-fix: ruff/mypy 配置承载体; 版本单源 (test_version_sources);
+              # dist/SHA256SUMS 信任锚 (test_dist_tracked_set_is_pinned 在 backend/tests,
+              # 但只重 build 制品不动 .py 的提交会漏掉 python 门禁)。
+              - 'pyproject.toml'
+              - 'version.json'
+              - 'backend/zeroproxy/client/agent/dist/**'
             lint:
               - *py
               - 'scripts/bump_version.py'
@@ -275,14 +298,17 @@ jobs:
 
   windows-test:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
+    # !cancelled() 前置: needs 的 changes 在 dispatch 下被 skip 时, GitHub 默认把 skip
+    # 传染给下游 (显式 if 为 true 也救不回) —— !cancelled() 覆盖传染, 两种语义下都正确;
+    # push 下 changes 正常跑, 仍由 outputs.windows 门控。
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       # Rust 构建缓存 (cargo registry + target): 迭代轮次免全量重编译。
-      # 与 windows-package 同 workspaces → 同缓存键, 后跑者直接命中。
+      # 两 job 并行跑同 workspaces → 同缓存键, 谁先完成谁存, 后者命中。
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: windows/src-tauri
@@ -303,7 +329,8 @@ jobs:
 
   windows-package:
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
+    # !cancelled() 前置理由同 windows-test (skip 传染覆盖)。
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -325,6 +352,8 @@ jobs:
           ls -la windows/src-tauri/binaries/
       # tauri-cli 缓存: cargo install 从源码编译 ~5-10 分钟。缓存装好的二进制,
       # 精确键命中跳过安装; ^2 区间内缓存版本均有效 (键随 Cargo.lock 变化重取)。
+      # ~ 路径为 actions/cache 官方支持 (README 示例 ~/.m2 同款; Windows runner 展开
+      # 为 %USERPROFILE%, 与 cargo install 落点一致); 最坏情况 = 永不命中 (慢而不坏)。
       - name: Cache tauri-cli binary
         uses: actions/cache@v4
         id: tauri-cli
