@@ -1,18 +1,14 @@
-//! rpc —— 客户端 ↔ 常驻服务的命名管道协议 (纯逻辑, 跨平台可测)。
+//! rpc —— 客户端 ↔ 常驻服务的命名管道协议 (纯逻辑 + Win32 Overlapped 管道 I/O 原语)。
 //!
 //! 帧格式: `[u32 LE 长度][UTF-8 JSON]`, 长度不含前缀本身。JSON 消息三形态:
 //! - 请求  `{"id": u64, "method": str, "args": obj, "sig": hex}`   (客户端 → 服务)
 //! - 应答  `{"id": u64, "ok": bool, "result"?: obj, "error"?: str}` (服务 → 客户端)
 //! - 事件  `{"event": str, "data": obj}`                            (服务 → 客户端推送)
 //!
-//! 鉴权 (服务化授权的核心): 每用户令牌 = HMAC-SHA256(key = MachineGuid,
-//! msg = 用户 SID 字符串)。MachineGuid 两侧都能从注册表读到, SID 经管道模拟
-//! 得到 —— **无需分发任何秘密文件**, 服务只认「持有本机 MachineGuid 且令牌
-//! 与自己 SID 派生一致」的调用方。每个请求帧再带 sig = HMAC(令牌, 规范化请求),
-//! 防伪造与篡改。
-//!
-//! 规范化签名输入: 递归把对象键排序 (BTreeMap) 后序列化 —— 不依赖
-//! serde_json 是否开 preserve_order, 跨进程确定性成立。
+//! 鉴权 (P0-02): 安装时为目标用户 SID 生成 32 字节密码学随机密钥, 落盘至
+//! `%PROGRAMDATA%\ZeroProxy\rpc-auth\<SID>.key` (ACL 仅 SYSTEM/Administrators/该用户 SID 可读),
+//! 退役全局可读的 MachineGuid 派生。每个请求帧带 sig = HMAC-SHA256(32B 密钥, 规范化请求)。
+//! 密钥值绝不写入日志或错误文案。
 
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -24,6 +20,9 @@ pub const PIPE_NAME: &str = r"\\.\pipe\zeroproxy-rpc";
 
 /// 协议版本 —— 握手 ping 应答携带, 版本不符时客户端降级子进程模式。
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// 每用户随机鉴权密钥字节长度 (256-bit)。
+pub const RPC_KEY_LEN: usize = 32;
 
 /// 服务方法名。
 pub const M_PING: &str = "ping";
@@ -80,7 +79,6 @@ impl FrameReader {
             let body: Vec<u8> = self.buf.drain(..4 + len).skip(4).collect();
             match serde_json::from_slice::<Value>(&body) {
                 Ok(v) => return Some(v),
-                // 坏帧: 跳过继续 (下一帧边界由对端写序保证, 这里只丢这一帧)。
                 Err(_) => continue,
             }
         }
@@ -89,7 +87,6 @@ impl FrameReader {
 
 // ─────────────────────────────────────────────── 消息构造
 
-/// 构造请求 (未签名)。
 pub fn build_request(id: u64, method: &str, args: Value) -> Value {
     serde_json::json!({
         "id": id,
@@ -98,33 +95,61 @@ pub fn build_request(id: u64, method: &str, args: Value) -> Value {
     })
 }
 
-/// 构造成功应答。
 pub fn build_response_ok(id: u64, result: Value) -> Value {
     serde_json::json!({"id": id, "ok": true, "result": result})
 }
 
-/// 构造失败应答。
 pub fn build_response_err(id: u64, error: &str) -> Value {
     serde_json::json!({"id": id, "ok": false, "error": error})
 }
 
-/// 构造服务端推送事件。
 pub fn build_event(event: &str, data: Value) -> Value {
     serde_json::json!({"event": event, "data": data})
 }
 
-// ─────────────────────────────────────────────── 签名与令牌
+// ─────────────────────────────────────────────── 签名与随机密钥令牌 (P0-02)
 
 /// 每用户令牌类型别名 (服务宿主与客户端桥共用)。
 pub type HmacSha256Alias = Hmac<Sha256>;
 
-/// 每用户令牌: HMAC-SHA256(key = MachineGuid, msg = SID 字符串)。
-/// 纯函数 —— MachineGuid/SID 由调用方 (Windows FFI 侧) 取来喂入, 便于本机测试。
-pub fn derive_token(machine_guid: &str, sid_string: &str) -> Hmac<Sha256> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(machine_guid.as_bytes())
-        .expect("SHA256 key 长度恒合法");
-    mac.update(sid_string.as_bytes());
-    mac
+/// 校验 Windows SID 字符串格式 (`S-1-<digits>-...`), 杜绝路径穿越或 SDDL 注入。
+pub fn is_valid_sid(sid: &str) -> bool {
+    let Some(rest) = sid.strip_prefix("S-1-") else {
+        return false;
+    };
+    if rest.is_empty() || rest.len() > 128 {
+        return false;
+    }
+    rest.split('-')
+        .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// 由 32 字节随机密钥构造每用户 HMAC-SHA256 令牌 (P0-02: 退役 MachineGuid 派生)。
+pub fn token_from_secret(secret: &[u8]) -> Result<Hmac<Sha256>, String> {
+    if secret.len() < RPC_KEY_LEN {
+        return Err("RPC 鉴权密钥长度不足".to_string());
+    }
+    Hmac::<Sha256>::new_from_slice(secret).map_err(|_| "RPC 鉴权密钥初始化失败".to_string())
+}
+
+/// 编码 32 字节密钥为 64 字符小写 hex (供落盘写文件, 绝不打印到日志)。
+pub fn encode_key_hex(secret: &[u8; RPC_KEY_LEN]) -> String {
+    to_hex(secret)
+}
+
+/// 解析 64 字符 hex 密钥文件为 32 字节数组。
+pub fn decode_key_hex(raw: &str) -> Result<[u8; RPC_KEY_LEN], String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != RPC_KEY_LEN * 2 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("RPC 鉴权密钥格式无效".to_string());
+    }
+    let mut out = [0u8; RPC_KEY_LEN];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let pos = idx * 2;
+        *slot = u8::from_str_radix(&trimmed[pos..pos + 2], 16)
+            .map_err(|_| "RPC 鉴权密钥解析失败".to_string())?;
+    }
+    Ok(out)
 }
 
 /// 递归键排序 —— 签名输入的确定性规范化 (不依赖 serde_json 特性)。
@@ -144,7 +169,6 @@ fn canonicalize(value: &Value) -> Value {
     }
 }
 
-/// 签名输入 = 请求去掉 sig 字段后的规范化 JSON 字节。
 fn signing_input(request: &Value) -> Vec<u8> {
     let mut clone = request.clone();
     if let Value::Object(map) = &mut clone {
@@ -167,7 +191,10 @@ pub fn sign_request(token: &Hmac<Sha256>, request: &mut Value) {
     let mut mac = token.clone();
     mac.update(&input);
     if let Value::Object(map) = request {
-        map.insert("sig".to_string(), Value::String(to_hex(&mac.finalize().into_bytes())));
+        map.insert(
+            "sig".to_string(),
+            Value::String(to_hex(&mac.finalize().into_bytes())),
+        );
     }
 }
 
@@ -179,9 +206,6 @@ pub fn verify_request(token: &Hmac<Sha256>, request: &Value) -> bool {
     let Some(sig_hex) = map.get("sig").and_then(Value::as_str) else {
         return false;
     };
-    // 审查 MIN-1: 奇数长度会让 [i..i+2] 切片越界 panic (管道 SDDL 放行任何
-    // 登录用户, 恶意帧可达)。先要求偶数长度; 非法 hex 字符由下方
-    // from_str_radix 的 Err 拒绝。
     if sig_hex.len() % 2 != 0 {
         return false;
     }
@@ -200,21 +224,215 @@ pub fn verify_request(token: &Hmac<Sha256>, request: &Value) -> bool {
 
 // ─────────────────────────────────────────────── 载荷编码
 
-/// 配置字节 → base64 (JSON 内传输; 配置数百 KB, base64 膨胀 33% 可接受)。
 pub fn encode_config_b64(config: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(config)
 }
 
-/// base64 → 配置字节。
 pub fn decode_config_b64(s: &str) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD
         .decode(s)
         .map_err(|e| format!("配置 base64 解码失败: {e}"))
 }
 
+// ─────────────────────────────────────────────── Win32 Overlapped 管道 I/O 原语 (P0-04 + P1-21)
+
+/// 服务端与客户端共享的异步 (FILE_FLAG_OVERLAPPED) 命名管道原语:
+/// 每次 ReadFile / WriteFile / ConnectNamedPipe 使用独立的 OVERLAPPED + 手动重置 Event,
+/// 彻底消除同步句柄上双线程并发 ReadFile + WriteFile 引发的 Windows 内核排他锁死锁 (P0-04);
+/// 并把 ConnectNamedPipe 的 ERROR_PIPE_CONNECTED (535) 正确视为成功连接 (P1-21)。
+#[cfg(windows)]
+pub mod win_pipe {
+    use core::ffi::c_void;
+
+    pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    pub const ERROR_PIPE_CONNECTED: u32 = 535;
+    pub const ERROR_IO_PENDING: u32 = 997;
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct Overlapped {
+        pub internal: usize,
+        pub internal_high: usize,
+        pub offset: u32,
+        pub offset_high: u32,
+        pub h_event: isize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateEventW(
+            lp_event_attributes: *const c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> isize;
+        fn ReadFile(
+            h_file: isize,
+            lp_buffer: *mut u8,
+            n_number_of_bytes_to_read: u32,
+            lp_number_of_bytes_read: *mut u32,
+            lp_overlapped: *mut Overlapped,
+        ) -> i32;
+        fn WriteFile(
+            h_file: isize,
+            lp_buffer: *const u8,
+            n_number_of_bytes_to_write: u32,
+            lp_number_of_bytes_written: *mut u32,
+            lp_overlapped: *mut Overlapped,
+        ) -> i32;
+        fn ConnectNamedPipe(h_named_pipe: isize, lp_overlapped: *mut Overlapped) -> i32;
+        fn GetOverlappedResult(
+            h_file: isize,
+            lp_overlapped: *mut Overlapped,
+            lp_number_of_bytes_transferred: *mut u32,
+            b_wait: i32,
+        ) -> i32;
+        fn CancelIoEx(h_file: isize, lp_overlapped: *const Overlapped) -> i32;
+        fn CloseHandle(h_object: isize) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    struct EventGuard(isize);
+
+    impl EventGuard {
+        fn create() -> Result<Self, u32> {
+            let h = unsafe { CreateEventW(core::ptr::null(), 1, 0, core::ptr::null()) };
+            if h == 0 || h == -1 {
+                return Err(unsafe { GetLastError() });
+            }
+            Ok(Self(h))
+        }
+        fn raw(&self) -> isize {
+            self.0
+        }
+    }
+
+    impl Drop for EventGuard {
+        fn drop(&mut self) {
+            if self.0 != 0 && self.0 != -1 {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// 取消句柄上所有挂起的 Overlapped I/O (关闭句柄前调用, 立刻唤醒阻塞的 read_loop)。
+    pub fn cancel_io_ex(handle: isize) {
+        if handle != 0 && handle != -1 {
+            unsafe {
+                CancelIoEx(handle, core::ptr::null());
+            }
+        }
+    }
+
+    /// Overlapped ConnectNamedPipe: 正确处理 ERROR_PIPE_CONNECTED (535) 与 ERROR_IO_PENDING (997)。
+    pub fn overlapped_connect_named_pipe(pipe: isize) -> Result<(), u32> {
+        let ev = EventGuard::create()?;
+        let mut ov = Overlapped {
+            h_event: ev.raw(),
+            ..Overlapped::default()
+        };
+        let ok = unsafe { ConnectNamedPipe(pipe, &mut ov) };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = unsafe { GetLastError() };
+        if err == ERROR_PIPE_CONNECTED {
+            return Ok(());
+        }
+        if err == ERROR_IO_PENDING {
+            let mut transferred = 0u32;
+            let res = unsafe { GetOverlappedResult(pipe, &mut ov, &mut transferred, 1) };
+            if res != 0 {
+                return Ok(());
+            }
+            return Err(unsafe { GetLastError() });
+        }
+        Err(err)
+    }
+
+    /// Overlapped ReadFile: 与同句柄上的 WriteFile 完全并行无死锁。
+    pub fn overlapped_read(handle: isize, buf: &mut [u8]) -> Result<usize, u32> {
+        let ev = EventGuard::create()?;
+        let mut ov = Overlapped {
+            h_event: ev.raw(),
+            ..Overlapped::default()
+        };
+        let mut transferred = 0u32;
+        let ok = unsafe {
+            ReadFile(
+                handle,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                &mut transferred,
+                &mut ov,
+            )
+        };
+        if ok != 0 {
+            return Ok(transferred as usize);
+        }
+        let err = unsafe { GetLastError() };
+        if err == ERROR_IO_PENDING {
+            let res = unsafe { GetOverlappedResult(handle, &mut ov, &mut transferred, 1) };
+            if res != 0 {
+                return Ok(transferred as usize);
+            }
+            return Err(unsafe { GetLastError() });
+        }
+        Err(err)
+    }
+
+    /// Overlapped WriteFile 循环写满整帧: 与同句柄上的 ReadFile 完全并行无死锁。
+    pub fn overlapped_write_all(handle: isize, data: &[u8]) -> Result<(), u32> {
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let ev = EventGuard::create()?;
+            let mut ov = Overlapped {
+                h_event: ev.raw(),
+                ..Overlapped::default()
+            };
+            let chunk = &data[offset..];
+            let mut written = 0u32;
+            let ok = unsafe {
+                WriteFile(
+                    handle,
+                    chunk.as_ptr(),
+                    chunk.len() as u32,
+                    &mut written,
+                    &mut ov,
+                )
+            };
+            if ok != 0 {
+                if written == 0 {
+                    return Err(unsafe { GetLastError() });
+                }
+                offset += written as usize;
+                continue;
+            }
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                let res = unsafe { GetOverlappedResult(handle, &mut ov, &mut written, 1) };
+                if res == 0 || written == 0 {
+                    return Err(unsafe { GetLastError() });
+                }
+                offset += written as usize;
+                continue;
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_token(seed: u8) -> Hmac<Sha256> {
+        let secret = [seed; RPC_KEY_LEN];
+        token_from_secret(&secret).unwrap()
+    }
 
     #[test]
     fn frame_round_trip() {
@@ -232,7 +450,6 @@ mod tests {
         let b = serde_json::json!({"event": E_ENGINE_EXITED, "data": {"code": 3}});
         let mut stream = encode_frame(&a);
         stream.extend_from_slice(&encode_frame(&b));
-        // 逐字节喂入 —— 任意切分都必须还原出同样两条帧
         let mut reader = FrameReader::new();
         let mut got = Vec::new();
         for &byte in &stream {
@@ -247,7 +464,6 @@ mod tests {
     #[test]
     fn frame_oversize_resyncs() {
         let mut reader = FrameReader::new();
-        // 伪长度 0xFFFFFFFF > 64MiB → 清缓冲
         reader.push(&0xFFFF_FFFFu32.to_le_bytes());
         reader.push(b"garbage");
         assert_eq!(reader.next_frame(), None);
@@ -256,9 +472,17 @@ mod tests {
 
     #[test]
     fn signature_is_key_order_independent() {
-        let token = derive_token("guid-123", "S-1-5-21-100");
-        let mut a = build_request(1, M_START_ENGINE, serde_json::json!({"api_secret": "s", "config_b64": "YQ=="}));
-        let mut b = build_request(1, M_START_ENGINE, serde_json::json!({"config_b64": "YQ==", "api_secret": "s"}));
+        let token = test_token(0x42);
+        let mut a = build_request(
+            1,
+            M_START_ENGINE,
+            serde_json::json!({"api_secret": "s", "config_b64": "YQ=="}),
+        );
+        let mut b = build_request(
+            1,
+            M_START_ENGINE,
+            serde_json::json!({"config_b64": "YQ==", "api_secret": "s"}),
+        );
         sign_request(&token, &mut a);
         sign_request(&token, &mut b);
         assert_eq!(a["sig"], b["sig"], "键序不同签名必须一致");
@@ -267,69 +491,54 @@ mod tests {
     }
 
     #[test]
-    fn signature_detects_tamper_and_wrong_token() {
-        let token = derive_token("guid-123", "S-1-5-21-100");
+    fn signature_detects_tamper_and_wrong_secret() {
+        let token = test_token(0x11);
         let mut req = build_request(1, M_STOP_ENGINE, serde_json::json!({}));
         sign_request(&token, &mut req);
 
-        // 篡改 args → 验签失败
         let mut tampered = req.clone();
         tampered["args"] = serde_json::json!({"injected": true});
         assert!(!verify_request(&token, &tampered));
 
-        // 别的用户令牌 (SID 不同) → 验签失败
-        let other = derive_token("guid-123", "S-1-5-21-200");
+        let other = test_token(0x22);
         assert!(!verify_request(&other, &req));
 
-        // 别的机器 (MachineGuid 不同) → 验签失败
-        let other_machine = derive_token("guid-999", "S-1-5-21-100");
-        assert!(!verify_request(&other_machine, &req));
-
-        // 无 sig 字段 → 失败
         let no_sig = build_request(1, M_PING, serde_json::json!({}));
         assert!(!verify_request(&token, &no_sig));
 
-        // 原帧 → 通过
         assert!(verify_request(&token, &req));
     }
 
     #[test]
     fn malformed_signature_fields_rejected() {
-        // 审查 MIN-1 回归: 奇数长度 hex 曾让 [i..i+2] 切片越界 panic
-        // (管道放行任何登录用户, 恶意帧可达) —— 必须返 false 不 panic。
-        let token = derive_token("guid-123", "S-1-5-21-100");
+        let token = test_token(0x33);
         let mut req = build_request(1, M_PING, serde_json::json!({}));
 
-        req["sig"] = serde_json::json!("abc"); // 奇数长度
+        req["sig"] = serde_json::json!("abc");
         assert!(!verify_request(&token, &req));
-
-        req["sig"] = serde_json::json!("0"); // 奇数长度 = 1
+        req["sig"] = serde_json::json!("0");
         assert!(!verify_request(&token, &req));
-
-        req["sig"] = serde_json::json!(""); // 空 → verify_slice 空切片失败
+        req["sig"] = serde_json::json!("");
         assert!(!verify_request(&token, &req));
-
-        req["sig"] = serde_json::json!("zz"); // 偶数但非法 hex 字符
+        req["sig"] = serde_json::json!("zz");
         assert!(!verify_request(&token, &req));
     }
 
     #[test]
-    fn derive_token_deterministic_and_salted() {
-        let t1 = derive_token("g", "S-1");
-        let t2 = derive_token("g", "S-1");
-        let t3 = derive_token("g", "S-2");
-        let msg = b"probe";
-        let mut m1 = t1.clone();
-        m1.update(msg);
-        let mut m2 = t2.clone();
-        m2.update(msg);
-        let mut m3 = t3.clone();
-        m3.update(msg);
-        let o1 = m1.finalize().into_bytes();
-        let o2 = m2.finalize().into_bytes();
-        let o3 = m3.finalize().into_bytes();
-        assert_eq!(o1, o2);
-        assert_ne!(o1, o3);
+    fn key_hex_roundtrip_and_sid_validation() {
+        let raw = [0xABu8; RPC_KEY_LEN];
+        let hex = encode_key_hex(&raw);
+        assert_eq!(hex.len(), 64);
+        assert_eq!(decode_key_hex(&format!("  {hex}\n")).unwrap(), raw);
+        assert!(decode_key_hex("short").is_err());
+        assert!(decode_key_hex(&"z".repeat(64)).is_err());
+        assert!(token_from_secret(&[0u8; 16]).is_err());
+
+        assert!(is_valid_sid("S-1-5-21-3623811015-3361044348-30300820-1013"));
+        assert!(is_valid_sid("S-1-5-18"));
+        assert!(!is_valid_sid("../evil"));
+        assert!(!is_valid_sid("S-1-5-21;injected"));
+        assert!(!is_valid_sid(""));
     }
 
     #[test]

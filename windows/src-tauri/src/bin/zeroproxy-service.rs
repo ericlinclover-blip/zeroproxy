@@ -14,9 +14,14 @@ use zeroproxy_windows_lib::services::service_host;
 use zeroproxy_windows_lib::services::service_host::NOT_INSTALLED;
 
 fn main() {
-    let arg = std::env::args().nth(1).unwrap_or_default();
-    let result = match arg.as_str() {
-        "install" => service_host::install_current(),
+    let args: Vec<String> = std::env::args().collect();
+    let arg = args.get(1).map(String::as_str).unwrap_or("");
+    let user_sid = args
+        .windows(2)
+        .find(|w| w[0] == "--user-sid")
+        .map(|w| w[1].as_str());
+    let result = match arg {
+        "install" => service_host::install_current_for_sid(user_sid),
         "uninstall" => service_host::uninstall_current(),
         "status" => service_host::print_status(),
         "" | "service" => service_host::run_service_main(),

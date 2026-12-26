@@ -111,7 +111,7 @@ impl PairingTicket {
         };
         let mut panel = String::new();
         let mut code = String::new();
-        let mut insecure = false;
+        let mut insecure: Option<bool> = None;
         for pair in query.split('&') {
             if pair.is_empty() {
                 continue;
@@ -122,7 +122,8 @@ impl PairingTicket {
             match name.as_str() {
                 "panel" if panel.is_empty() => panel = value.trim().to_string(),
                 "code" if code.is_empty() => code = value.trim().to_string(),
-                "insecure" if !insecure => insecure = value == "1",
+                // P1-31: 同名 insecure 参数只认首个, 防止 ?insecure=0&insecure=1 降级 TLS。
+                "insecure" if insecure.is_none() => insecure = Some(value == "1"),
                 _ => {}
             }
         }
@@ -133,7 +134,7 @@ impl PairingTicket {
         Ok(PairingTicket {
             panel_url: normalize_base_url(&panel),
             code,
-            insecure_tls: insecure,
+            insecure_tls: insecure.unwrap_or(false),
             domain,
         })
     }
@@ -190,6 +191,11 @@ impl PairingTicket {
         if parts.len() != 3 || parts[0] != "ZPM1" {
             return Err(PairError::Unrecognized);
         }
+        // P1-31: 校验段须至少 6 位且全部为合法十六进制, 杜绝 ZPM1~<b64>~ 空校验绕过。
+        let checksum = parts[2].to_ascii_lowercase();
+        if checksum.len() < 6 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PairError::InvalidChecksum);
+        }
         // base64url → base64: -→+ _→/ 按 %4 补 =
         let mut b64: String = parts[1]
             .chars()
@@ -206,9 +212,9 @@ impl PairingTicket {
         let raw = base64::engine::general_purpose::STANDARD
             .decode(b64.as_bytes())
             .map_err(|_| PairError::InvalidChecksum)?;
-        // 校验和 = SHA256(raw) 小写 hex 的**前缀匹配** (Mac: digest.hasPrefix(parts[2].lowercased()))
+        // 校验和 = SHA256(raw) 小写 hex 的**前缀匹配** (Mac: digest.hasPrefix(checksum))
         let digest = sha256_hex(&raw);
-        if !digest.starts_with(&parts[2].to_lowercase()) {
+        if !digest.starts_with(&checksum) {
             return Err(PairError::InvalidChecksum);
         }
         #[derive(Deserialize)]
@@ -507,16 +513,22 @@ mod tests {
 
     #[test]
     fn zpm1_checksum_prefix_match_semantics() {
-        // 校验和是前缀匹配: 给更短的前缀 (3 位) 也应通过 (Mac hasPrefix 语义)
+        // P1-31: 校验和前缀匹配要求至少 6 位且纯 hex (3 位短前缀须拒收, 6 位与 12 位前缀通过)
         let raw = br#"{"p":"https://p.example.com","c":"c","i":0}"#;
         let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
         let checksum = sha256_hex(raw);
-        let t = PairingTicket::parse_text(
-            &format!("ZPM1~{encoded}~{}", &checksum[..3]),
-            now(),
-        )
-        .unwrap();
-        assert_eq!(t.code, "c");
+        assert_eq!(
+            PairingTicket::parse_text(&format!("ZPM1~{encoded}~{}", &checksum[..3]), now()),
+            Err(PairError::InvalidChecksum)
+        );
+        for prefix_len in [6usize, 12usize] {
+            let t = PairingTicket::parse_text(
+                &format!("ZPM1~{encoded}~{}", &checksum[..prefix_len]),
+                now(),
+            )
+            .unwrap();
+            assert_eq!(t.code, "c");
+        }
     }
 
     // ───────────────────────────────────────────── 深链 (对齐 5 例)
@@ -733,5 +745,34 @@ mod tests {
         assert_eq!(percent_decode("https%3A%2F%2Fa.com"), "https://a.com");
         assert_eq!(percent_decode("plain"), "plain");
         assert_eq!(percent_decode("%E4%B8%AD"), "中");
+    }
+
+    #[test]
+    fn p1_31_rejects_empty_short_nonhex_zpm1_checksum_and_duplicate_insecure() {
+        let now = SystemTime::now();
+        let raw = br#"{"v":1,"p":"https://panel.example.com","c":"abc123","i":0,"d":"panel.example.com"}"#;
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+        let digest = sha256_hex(raw);
+
+        assert_eq!(
+            PairingTicket::parse_text(&format!("ZPM1~{b64}~"), now),
+            Err(PairError::InvalidChecksum)
+        );
+        assert_eq!(
+            PairingTicket::parse_text(&format!("ZPM1~{b64}~{}", &digest[..5]), now),
+            Err(PairError::InvalidChecksum)
+        );
+        assert_eq!(
+            PairingTicket::parse_text(&format!("ZPM1~{b64}~zzzzzz"), now),
+            Err(PairError::InvalidChecksum)
+        );
+        assert!(PairingTicket::parse_text(&format!("ZPM1~{b64}~{}", &digest[..6]), now).is_ok());
+
+        let t = PairingTicket::parse_text(
+            "zeroproxy://pair?panel=https%3A%2F%2Fpanel.example.com&code=abc123&insecure=0&insecure=1",
+            now,
+        )
+        .expect("合法深链应解析成功");
+        assert!(!t.insecure_tls, "重复 insecure=1 不得覆盖首个 insecure=0");
     }
 }

@@ -1,61 +1,300 @@
-//! service_host —— zeroproxy-service.exe 的实现体 (Windows 服务 + 命名管道服务端)。
+//! service_host —— zeroproxy-service.exe 的实现体 (Windows 服务 + Overlapped 命名管道服务端)。
 //!
-//! 职责:
-//! - `install_current`    —— 自举注册服务 (SYSTEM / 自动启动 / 失败自动重启),
-//!                           非管理员时 ShellExecute runas 自提权 (一次 UAC);
-//! - `uninstall_current`  —— 停服 + 删服 (同样自提权);
-//! - `print_status`       —— 查询服务状态 (调试/脚本用);
-//! - `run_service_main`   —— SCM 调度入口: 注册控制处理器 → 起管道服务端 →
-//!                           引擎退出回调向所有客户端推 engine_exited 事件。
-//!
-//! 管道鉴权: DACL 只放行 Authenticated Users (读写) + SYSTEM/Administrators (全控);
-//! 每客户端连接经管道模拟取 SID → 派生每用户令牌 (见 rpc.rs) → 逐帧验签。
-//!
-//! 非 Windows 平台: 全部桩实现 —— 本文件在 macOS 上只编译桩, 真逻辑由
-//! `cargo check --target x86_64-pc-windows-msvc` 编译期验证 (与 W1 同纪律)。
+//! 安全加固 (Wave 2-A P0-01 ~ P0-04 + P1-21):
+//! - P0-01: 提权安装时将 zeroproxy-service.exe / sing-box.exe / wintun.dll / libcronet.dll
+//!   复制至管理员保护目录 `%ProgramFiles%\ZeroProxy\service\` (ACL 仅 SYSTEM/Administrators 可写,
+//!   Users 只读执行), 以该路径注册 LocalSystem 服务 (自动迁移存量 %LOCALAPPDATA% 服务);
+//!   启动 sing-box 前严格校验其位于受保护目录内; 卸载时干净移除服务注册与服务目录。
+//! - P0-02: `sanitize_service_config` 改为严格白名单 (强制覆盖 `log` 禁 `output`, 删 `external_ui*`,
+//!   拒绝非回环 `inbounds` 与 `work_dir` 外本地路径, `route.rule_set(local)` 路径限 `work_dir` 内);
+//!   管道鉴权改由安装时生成 32B 随机密钥落盘 `%ProgramData%\ZeroProxy\rpc-auth\<SID>.key`
+//!   (ACL 仅目标用户 SID + SYSTEM + Administrators 可读), 退役全局可读的 MachineGuid 派生。
+//! - P0-03: `OpenThreadToken(GetCurrentThread(), ...)` (伪句柄 -2, 纠正旧代码误传 -1)。
+//! - P0-04: 管道全链路 `FILE_FLAG_OVERLAPPED` + 独立 OVERLAPPED/Event, 清理前 `CancelIoEx`,
+//!   根治同步句柄并发 ReadFile + WriteFile 内核级永久死锁。
+//! - P1-21: `ConnectNamedPipe` 返回 `ERROR_PIPE_CONNECTED (535)` 正确视为成功连接。
 
-use std::path::{Path, PathBuf};
+use crate::services::rpc;
+use serde_json::{json, Value};
+use std::path::{Component, Path, PathBuf};
 
 /// 服务侧配置体上限 (4 MiB), 防止恶意大包耗尽 SYSTEM 服务内存。
 pub const MAX_SERVICE_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 
-/// 纵深防御 (SYSTEM 权限最小化):
-/// 校验并清洗客户端发来的 sing-box JSON 配置:
-/// 1. 必须是合法 JSON Object 且 <= 4 MiB;
-/// 2. 强制将 `experimental.cache_file.path` 钳死在服务工作目录的 `singbox-cache.db`,
-///    杜绝低权限用户借 SYSTEM 写任意系统路径;
-/// 3. 若声明了 `experimental.clash_api.external_controller`, 仅允许 `127.0.0.1:` 回环地址。
+/// 顶层允许的配置键白名单 (与 config_patch.rs / share_links.py 对齐)。
+const ALLOWED_TOP_LEVEL_KEYS: &[&str] = &[
+    "log",
+    "dns",
+    "inbounds",
+    "outbounds",
+    "route",
+    "experimental",
+    "ntp",
+];
+
+/// 禁止出现或不得指向 work_dir 之外的本地文件系统字段名。
+const FORBIDDEN_FS_KEYS: &[&str] = &[
+    "output",
+    "external_ui",
+    "external_ui_download_url",
+    "external_ui_download_detour",
+    "certificate_path",
+    "key_path",
+    "client_certificate_path",
+    "client_key_path",
+    "private_key_path",
+    "credential_path",
+    "unix_socket",
+    "download_path",
+];
+
+/// 校验逻辑路径是否严格落在 `base_dir` 内部 (拒绝 `..` 穿越与任意绝对越界路径)。
+/// 若路径尚未在磁盘创建, 结合规范化的逻辑段比较; 已存在时优先 canonicalize 防符号链接逃逸。
+pub fn is_path_within_dir(candidate: &Path, base_dir: &Path) -> bool {
+    let raw_str = candidate.to_string_lossy();
+    if raw_str.is_empty() || raw_str.contains('\0') {
+        return false;
+    }
+    // 禁止任何 `..` 父目录穿越段 (含 Windows 反斜杠形态在 Unix 上也做显式拦截)
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+        || raw_str.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return false;
+    }
+    if let (Ok(canon_base), Ok(canon_cand)) =
+        (std::fs::canonicalize(base_dir), std::fs::canonicalize(candidate))
+    {
+        #[cfg(windows)]
+        {
+            let b = canon_base.to_string_lossy().to_ascii_lowercase();
+            let c = canon_cand.to_string_lossy().to_ascii_lowercase();
+            return c == b || c.starts_with(&format!("{b}\\"));
+        }
+        #[cfg(not(windows))]
+        {
+            return canon_cand.starts_with(&canon_base);
+        }
+    }
+    // 目标文件尚未创建 (如 singbox-cache.db / 本地 rule_set): 归一化比较
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        base_dir.join(candidate)
+    };
+    #[cfg(windows)]
+    {
+        let b = base_dir
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        let r = resolved
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        r == b || r.starts_with(&format!("{b}\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        // 非 Windows 上同时拦截 Windows 盘符绝对路径 (如 C:\Windows\...)
+        let first_bytes = raw_str.as_bytes();
+        if first_bytes.len() >= 2 && first_bytes[0].is_ascii_alphabetic() && first_bytes[1] == b':' {
+            return false;
+        }
+        if raw_str.starts_with("\\\\") {
+            return false;
+        }
+        resolved.starts_with(base_dir)
+    }
+}
+
+/// 校验一个已存在的二进制路径严格位于受保护目录内 (P0-01: 必须经 canonicalize 确认)。
+pub fn is_existing_binary_in_protected_dir(binary: &Path, protected_dir: &Path) -> bool {
+    let Ok(canon_dir) = std::fs::canonicalize(protected_dir) else {
+        return false;
+    };
+    let Ok(canon_bin) = std::fs::canonicalize(binary) else {
+        return false;
+    };
+    if !canon_bin.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let d = canon_dir.to_string_lossy().to_ascii_lowercase();
+        let b = canon_bin.to_string_lossy().to_ascii_lowercase();
+        b.starts_with(&format!("{d}\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        canon_bin.starts_with(&canon_dir)
+    }
+}
+
+fn is_valid_loopback_controller(ctrl: &str) -> bool {
+    let Some(port_str) = ctrl.strip_prefix("127.0.0.1:") else {
+        return false;
+    };
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().map(|p| p > 0).unwrap_or(false)
+}
+
+fn check_no_forbidden_fs_fields(value: &Value, context: &str) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if FORBIDDEN_FS_KEYS.contains(&k.as_str()) {
+                    return Err(format!("安全策略拒绝危险本地路径字段: {context}.{k}"));
+                }
+                check_no_forbidden_fs_fields(v, &format!("{context}.{k}"))?;
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                check_no_forbidden_fs_fields(item, &format!("{context}[{i}]"))?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// 纵深防御 (P0-02 SYSTEM 权限最小化 —— 严格白名单清洗):
+/// 1. 必须是合法 JSON Object 且 <= 4 MiB, 顶层键必须在白名单内;
+/// 2. 强制覆盖 `log` 为 `{"level": "warn", "timestamp": true}` (彻底禁止 `log.output` 任意写文件);
+/// 3. `experimental`: 强制 `cache_file.path` 钳死在 `work_dir/singbox-cache.db`;
+///    删除 `clash_api.external_ui*`; 仅允许 `127.0.0.1:<port>` 回环控制端口; 禁止 `v2ray_api`/`debug`;
+/// 4. `inbounds`: 仅允许 `tun` 或监听 `127.0.0.1`/`::1` 的 `mixed`/`http`/`socks`;
+/// 5. `route.rule_set`: `type == "local"` 的 `path` 必须严格落在 `work_dir` 内;
+///    `route.geoip.path` / `route.geosite.path` 若存在也必须落在 `work_dir` 内;
+/// 6. 深度扫描所有段落, 拒绝 `certificate_path` / `key_path` / `output` / `external_ui*` 等危险本地路径字段。
 pub fn sanitize_service_config(raw: &[u8], work_dir: &Path) -> Result<Vec<u8>, String> {
     if raw.is_empty() || raw.len() > MAX_SERVICE_CONFIG_BYTES {
         return Err("配置体大小超出安全限制".to_string());
     }
-    let mut doc: serde_json::Value =
+    let mut doc: Value =
         serde_json::from_slice(raw).map_err(|e| format!("配置不是有效 JSON: {e}"))?;
     let Some(root) = doc.as_object_mut() else {
         return Err("配置顶层必须是 JSON 对象".to_string());
     };
-    if let Some(exp) = root.get_mut("experimental").and_then(serde_json::Value::as_object_mut) {
-        if let Some(cache) = exp
-            .get_mut("cache_file")
-            .and_then(serde_json::Value::as_object_mut)
-        {
+
+    // 1. 顶层键白名单
+    for key in root.keys() {
+        if !ALLOWED_TOP_LEVEL_KEYS.contains(&key.as_str()) {
+            return Err(format!("安全策略拒绝未授权的顶层配置键: {key}"));
+        }
+    }
+
+    // 2. 强制覆盖 log, 彻底禁用 log.output (防 SYSTEM 任意覆写系统文件)
+    root.insert("log".to_string(), json!({"level": "warn", "timestamp": true}));
+
+    // 3. inbounds 白名单校验
+    if let Some(inbounds_val) = root.get("inbounds") {
+        let Some(inbounds) = inbounds_val.as_array() else {
+            return Err("inbounds 必须是数组".to_string());
+        };
+        for (idx, inbound) in inbounds.iter().enumerate() {
+            let Some(obj) = inbound.as_object() else {
+                return Err(format!("inbounds[{idx}] 必须是对象"));
+            };
+            let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+            match kind {
+                "tun" => {}
+                "mixed" | "http" | "socks" => {
+                    let listen = obj.get("listen").and_then(Value::as_str).unwrap_or("");
+                    if listen != "127.0.0.1" && listen != "::1" {
+                        return Err(format!(
+                            "安全策略拒绝非回环入站监听: inbounds[{idx}] ({kind}) listen={listen:?}"
+                        ));
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "安全策略拒绝未授权的入站类型: inbounds[{idx}] type={other:?}"
+                    ));
+                }
+            }
+            check_no_forbidden_fs_fields(inbound, &format!("inbounds[{idx}]"))?;
+        }
+    }
+
+    // 4. experimental 严格清洗
+    if let Some(exp_val) = root.get_mut("experimental") {
+        let Some(exp) = exp_val.as_object_mut() else {
+            return Err("experimental 必须是对象".to_string());
+        };
+        // 仅允许 cache_file 与 clash_api, 移除其他未授权子键 (如 v2ray_api / debug)
+        exp.retain(|k, _| k == "cache_file" || k == "clash_api");
+        if let Some(cache) = exp.get_mut("cache_file").and_then(Value::as_object_mut) {
             let safe_db = work_dir.join("singbox-cache.db");
             cache.insert(
                 "path".to_string(),
-                serde_json::Value::String(safe_db.to_string_lossy().into_owned()),
+                Value::String(safe_db.to_string_lossy().into_owned()),
             );
         }
-        if let Some(clash) = exp
-            .get("clash_api")
-            .and_then(serde_json::Value::as_object)
-        {
-            if let Some(ctrl) = clash.get("external_controller").and_then(serde_json::Value::as_str) {
-                if !ctrl.starts_with("127.0.0.1:") {
+        if let Some(clash) = exp.get_mut("clash_api").and_then(Value::as_object_mut) {
+            // 彻底移除 external_ui* (防止 SYSTEM 下载解压攻击者 ZIP 到任意目录)
+            clash.remove("external_ui");
+            clash.remove("external_ui_download_url");
+            clash.remove("external_ui_download_detour");
+            if let Some(ctrl) = clash.get("external_controller").and_then(Value::as_str) {
+                if !is_valid_loopback_controller(ctrl) {
                     return Err(format!("安全策略拒绝非回环控制端口: {ctrl}"));
                 }
             }
         }
+        check_no_forbidden_fs_fields(exp_val, "experimental")?;
     }
+
+    // 5. route.rule_set (local) 与 geoip/geosite 本地路径钳制在 work_dir 内
+    if let Some(route_val) = root.get("route") {
+        let Some(route) = route_val.as_object() else {
+            return Err("route 必须是对象".to_string());
+        };
+        if let Some(rule_sets) = route.get("rule_set") {
+            let Some(arr) = rule_sets.as_array() else {
+                return Err("route.rule_set 必须是数组".to_string());
+            };
+            for (idx, rs) in arr.iter().enumerate() {
+                let Some(rs_obj) = rs.as_object() else {
+                    return Err(format!("route.rule_set[{idx}] 必须是对象"));
+                };
+                if rs_obj.get("type").and_then(Value::as_str) == Some("local") {
+                    let Some(p) = rs_obj.get("path").and_then(Value::as_str) else {
+                        return Err(format!("route.rule_set[{idx}] 缺少本地路径"));
+                    };
+                    if !is_path_within_dir(Path::new(p), work_dir) {
+                        return Err(format!(
+                            "安全策略拒绝越界的本地 rule_set 路径: route.rule_set[{idx}]"
+                        ));
+                    }
+                }
+            }
+        }
+        for geo_key in ["geoip", "geosite"] {
+            if let Some(geo) = route.get(geo_key).and_then(Value::as_object) {
+                if let Some(p) = geo.get("path").and_then(Value::as_str) {
+                    if !is_path_within_dir(Path::new(p), work_dir) {
+                        return Err(format!(
+                            "安全策略拒绝越界的本地 {geo_key}.path"
+                        ));
+                    }
+                }
+            }
+        }
+        check_no_forbidden_fs_fields(route_val, "route")?;
+    }
+
+    // 6. 深度扫描其余段落 (dns / outbounds / ntp) 杜绝任意本地路径注入
+    for section in ["dns", "outbounds", "ntp"] {
+        if let Some(val) = root.get(section) {
+            check_no_forbidden_fs_fields(val, section)?;
+        }
+    }
+
     serde_json::to_vec(&doc).map_err(|e| format!("序列化清洗后配置失败: {e}"))
 }
 
@@ -80,25 +319,62 @@ pub const SERVICE_DISPLAY_NAME: &str = "ZeroProxy 服务 (TUN 免弹窗)";
 pub const SERVICE_DESCRIPTION: &str =
     "ZeroProxy Windows 客户端常驻服务 —— 以 SYSTEM 身份起停代理内核, TUN 接管无需每次 UAC。";
 
-/// 审查 NIT-4: status 查询「未安装」的判别串 —— 常量化防调用方拼写漂移
-/// (原为魔法字符串, 拼错会静默落入普通错误分支)。
 pub const NOT_INSTALLED: &str = "not-installed";
 
-// ─────────────────────────────────────────────── 公共入口 (跨平台签名)
-
-/// 安装并启动服务。非管理员 → 自提权重跑 `install` (一次 UAC, 用户拒绝则如实报错)。
-pub fn install_current() -> Result<(), String> {
+/// P0-01: 管理员保护服务目录 (`%ProgramFiles%\ZeroProxy\service\`)。
+/// ACL 仅 SYSTEM / Administrators 可写, Built-in Users 只读执行。
+pub fn protected_service_dir() -> PathBuf {
     #[cfg(windows)]
     {
-        windows::install_current()
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            if !pf.trim().is_empty() {
+                return PathBuf::from(pf).join("ZeroProxy").join("service");
+            }
+        }
+        PathBuf::from(r"C:\Program Files\ZeroProxy\service")
     }
     #[cfg(not(windows))]
     {
+        service_work_dir().join("service")
+    }
+}
+
+/// P0-02: 每用户随机 RPC 鉴权密钥文件路径 (`%ProgramData%\ZeroProxy\rpc-auth\<SID>.key`)。
+pub fn rpc_auth_key_path(work_dir: &Path, sid: &str) -> Result<PathBuf, String> {
+    if !rpc::is_valid_sid(sid) {
+        return Err("无效的用户 SID".to_string());
+    }
+    Ok(work_dir.join("rpc-auth").join(format!("{sid}.key")))
+}
+
+/// 从磁盘读取指定 SID 的 32 字节 RPC 随机密钥 (绝不打印密钥内容)。
+pub fn load_rpc_key_for_sid(work_dir: &Path, sid: &str) -> Result<[u8; rpc::RPC_KEY_LEN], String> {
+    let path = rpc_auth_key_path(work_dir, sid)?;
+    let text = std::fs::read_to_string(&path).map_err(|_| "读取 RPC 鉴权密钥失败".to_string())?;
+    rpc::decode_key_hex(&text)
+}
+
+// ─────────────────────────────────────────────── 公共入口 (跨平台签名)
+
+/// 安装并启动服务 (以当前用户 SID 生成/加固 RPC 密钥)。
+pub fn install_current() -> Result<(), String> {
+    install_current_for_sid(None)
+}
+
+/// 安装并启动服务 (支持 UAC 提权前透传原登录用户 SID)。
+pub fn install_current_for_sid(target_user_sid: Option<&str>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::install_current_for_sid(target_user_sid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target_user_sid;
         Err("常驻服务仅 Windows 支持。".to_string())
     }
 }
 
-/// 停止并删除服务。
+/// 停止并删除服务, 同步清理受保护服务目录与 RPC 密钥。
 pub fn uninstall_current() -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -110,8 +386,6 @@ pub fn uninstall_current() -> Result<(), String> {
     }
 }
 
-/// 打印服务状态。返回 Ok = 已安装, Err(NotInstalled) 形态由调用方处理 ——
-/// 这里用 Result<(), String> 足够 (bin 入口据返回值定 exit code)。
 pub fn print_status() -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -124,7 +398,6 @@ pub fn print_status() -> Result<(), String> {
     }
 }
 
-/// SCM 服务主入口 (zeroproxy-service.exe 无参/`service` 参数时进入)。
 pub fn run_service_main() -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -136,7 +409,7 @@ pub fn run_service_main() -> Result<(), String> {
     }
 }
 
-/// 服务侧工作目录 (%PROGRAMDATA%\ZeroProxy —— SYSTEM 可写, 客户端配置/缓存/日志落这里)。
+/// 服务侧工作目录 (`%PROGRAMDATA%\ZeroProxy`)。
 pub fn service_work_dir() -> PathBuf {
     #[cfg(windows)]
     {
@@ -151,7 +424,7 @@ pub fn service_work_dir() -> PathBuf {
     }
 }
 
-/// 当前进程用户的 SID 字符串 (客户端派生令牌用)。非 Windows → None。
+/// 当前进程用户的 SID 字符串。非 Windows → None。
 pub fn current_user_sid_string() -> Option<String> {
     #[cfg(windows)]
     {
@@ -163,16 +436,16 @@ pub fn current_user_sid_string() -> Option<String> {
     }
 }
 
-/// 机器 GUID (HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid) —— 令牌派生的 key。
-pub fn machine_guid() -> Option<String> {
-    #[cfg(windows)]
-    {
-        windows::read_machine_guid()
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
+/// 暴露给 Windows E2E 命名管道测试: 模拟命名管道客户端并经 `OpenThreadToken(GetCurrentThread())` 取 SID。
+#[cfg(windows)]
+pub fn impersonate_pipe_client_sid(pipe: isize) -> Option<String> {
+    windows::impersonate_pipe_client_sid(pipe)
+}
+
+/// 暴露给 Windows E2E 测试: 生成随机 32 字节密钥 (BCryptGenRandom)。
+#[cfg(windows)]
+pub fn generate_random_rpc_key() -> Result<[u8; rpc::RPC_KEY_LEN], String> {
+    windows::generate_random_rpc_key()
 }
 
 // ─────────────────────────────────────────────── Windows 实现
@@ -180,18 +453,18 @@ pub fn machine_guid() -> Option<String> {
 #[cfg(windows)]
 mod windows {
     use super::{
-        service_work_dir, SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_NAME, NOT_INSTALLED,
+        is_existing_binary_in_protected_dir, load_rpc_key_for_sid, protected_service_dir,
+        rpc_auth_key_path, service_work_dir, NOT_INSTALLED, SERVICE_DESCRIPTION,
+        SERVICE_DISPLAY_NAME, SERVICE_NAME,
     };
-    use crate::services::engine_runner::EngineRunner;
-    use std::path::PathBuf;
-    use crate::services::engine_runner::locate_service_binary;
-    use crate::services::rpc::{self, HmacSha256Alias};
+    use crate::services::engine_runner::{locate_service_binary, EngineRunner};
+    use crate::services::rpc::{self, win_pipe, HmacSha256Alias};
     use core::ffi::c_void;
     use serde_json::{json, Value};
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
-    // ── 常量 ────────────────────────────────────────────────────────
     const SC_MANAGER_CONNECT: u32 = 0x0001;
     const SC_MANAGER_CREATE_SERVICE: u32 = 0x0002;
     const SERVICE_QUERY_STATUS: u32 = 0x0004;
@@ -201,17 +474,11 @@ mod windows {
     const SERVICE_STOP_PENDING: u32 = 0x00000003;
     const SERVICE_RUNNING: u32 = 0x00000004;
     const SERVICE_CONTROL_STOP: u32 = 0x00000001;
-    // 终审 MAJ: 四常量曾抄错 (SHUTDOWN 误 4=INTERROGATE, POWEREVENT 误 14=
-    // SESSIONCHANGE, ACCEPT_SHUTDOWN 误 0x10=NETBINDCHANGE, ACCEPT_POWEREVENT
-    // 误 0x200)。权威值取自 windows-sys (Win32 元数据生成): 5 / 13 / 4 / 64。
-    // 锁值测试见 service_control_constants_locked_to_verified_values。
     const SERVICE_CONTROL_SHUTDOWN: u32 = 0x00000005;
     const SERVICE_CONTROL_POWEREVENT: u32 = 0x0000000D;
     const SERVICE_ACCEPT_STOP: u32 = 0x00000001;
     const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x00000004;
     const SERVICE_ACCEPT_POWEREVENT: u32 = 0x00000040;
-    // 电源广播通知 (winnt.h pbt.h, ReactOS sdk/include/psdk/pbt.h 核对):
-    // 挂起类 4/5, 恢复类 6/7/8
     const PBT_APMSUSPEND: u32 = 4;
     const PBT_APMSTANDBY: u32 = 5;
     const PBT_APMRESUMECRITICAL: u32 = 6;
@@ -222,46 +489,53 @@ mod windows {
     const SERVICE_CONFIG_DESCRIPTION: u32 = 0x00000001;
     const SERVICE_CONFIG_FAILURE_ACTIONS: u32 = 0x00000002;
     const SC_ACTION_RESTART: u32 = 0x00000001;
-    const ERROR_SUCCESS: u32 = 0;
-    const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 0x00000424; // 1060
-    const ERROR_SERVICE_EXISTS: u32 = 0x00000431; // 1073
-    const ERROR_SERVICE_ALREADY_RUNNING: u32 = 0x00000420; // 1056
-    const ERROR_FAILED_SERVICE_CONTROLLER_CONNECT: u32 = 0x00000427; // 1063
-    const ERROR_BROKEN_PIPE: u32 = 0x0000006D; // 109
+    const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 0x00000424;
+    const ERROR_SERVICE_EXISTS: u32 = 0x00000431;
+    const ERROR_SERVICE_ALREADY_RUNNING: u32 = 0x00000420;
+    const ERROR_FAILED_SERVICE_CONTROLLER_CONNECT: u32 = 0x00000427;
+    const ERROR_BROKEN_PIPE: u32 = 0x0000006D;
     const PIPE_ACCESS_DUPLEX: u32 = 0x00000003;
     const PIPE_TYPE_BYTE: u32 = 0x00000000;
     const PIPE_WAIT: u32 = 0x00000000;
     const TOKEN_QUERY: u32 = 0x0008;
     const TOKEN_USER: u32 = 1;
-    const RRF_RT_REG_SZ: u32 = 0x00000002;
     const INVALID_HANDLE: isize = -1;
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+    const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
 
-    /// 终审 MAJ 回归: 控制码/接受位锁死经 windows-sys (Win32 元数据生成) 与
-    /// ReactOS 头文件复核的字面量值, 防再抄错。注意: 本测试只锁字面量,
-    /// 并非编译期联动 windows-sys (项目全手写 FFI, 无该依赖) —— 值若被改动,
-    /// 此处先红。仅在 Windows 上编译运行 (cfg(windows) 模块) —— CI
-    /// windows-latest 的 cargo test 覆盖。
+    /// SDDL: 命名管道允许 Authenticated Users 读写 (具体权限由每用户 32B 随机密钥把关)。
+    const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+    /// P0-01 SDDL: `%ProgramFiles%\ZeroProxy\service\` 仅 SYSTEM/Administrators 全控, Users 只读执行。
+    const SERVICE_DIR_SDDL: &str = "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GRGX;;;BU)";
+    /// P0-02 SDDL: `%ProgramData%\ZeroProxy\rpc-auth\` 目录仅 SYSTEM/Administrators 可列举与写入。
+    const RPC_AUTH_DIR_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
+
+    /// 服务运行所需的核心二进制与 DLL 清单 (P0-01)。
+    const SERVICE_BINARIES: &[(&str, bool)] = &[
+        ("zeroproxy-service.exe", true),
+        ("sing-box.exe", false),
+        ("wintun.dll", false),
+        ("libcronet.dll", false),
+    ];
+
     #[cfg(test)]
     #[test]
     fn service_control_constants_locked_to_verified_values() {
         assert_eq!(SERVICE_CONTROL_STOP, 1);
-        assert_eq!(SERVICE_CONTROL_SHUTDOWN, 5); // 不是 4 (INTERROGATE)
-        assert_eq!(SERVICE_CONTROL_POWEREVENT, 13); // 不是 14 (SESSIONCHANGE)
+        assert_eq!(SERVICE_CONTROL_SHUTDOWN, 5);
+        assert_eq!(SERVICE_CONTROL_POWEREVENT, 13);
         assert_eq!(SERVICE_ACCEPT_STOP, 1);
-        assert_eq!(SERVICE_ACCEPT_SHUTDOWN, 4); // 不是 0x10 (NETBINDCHANGE)
-        assert_eq!(SERVICE_ACCEPT_POWEREVENT, 64); // 不是 0x200
-        // 电源广播通知 (pbt.h, ReactOS 核对)
+        assert_eq!(SERVICE_ACCEPT_SHUTDOWN, 4);
+        assert_eq!(SERVICE_ACCEPT_POWEREVENT, 64);
         assert_eq!(PBT_APMSUSPEND, 4);
         assert_eq!(PBT_APMSTANDBY, 5);
         assert_eq!(PBT_APMRESUMECRITICAL, 6);
         assert_eq!(PBT_APMRESUMESUSPEND, 7);
         assert_eq!(PBT_APMRESUMESTANDBY, 8);
     }
-    /// SDDL: SYSTEM 全控 + Administrators 全控 + Authenticated Users 读写。
-    /// GRGW = GENERIC_READ|GENERIC_WRITE (含 SYNCHRONIZE/READ_CONTROL 的展开位)。
-    const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
 
-    // ── FFI ─────────────────────────────────────────────────────────
     #[repr(C)]
     #[derive(Default)]
     struct ServiceStatus {
@@ -314,8 +588,6 @@ mod windows {
         lp_description: *mut u16,
     }
 
-    /// RAII 封装 SC_HANDLE —— 统一调用 advapi32::CloseServiceHandle 释放,
-    /// 彻底修复误用 CloseHandle 与早退路径句柄泄漏。
     struct ScHandle(isize);
 
     impl ScHandle {
@@ -376,11 +648,22 @@ mod windows {
             lp_service_start_name: *const u16,
             lp_password: *const u16,
         ) -> isize;
-        fn OpenServiceW(h_scm: isize, lp_service_name: *const u16, dw_desired_access: u32)
-            -> isize;
+        fn OpenServiceW(
+            h_scm: isize,
+            lp_service_name: *const u16,
+            dw_desired_access: u32,
+        ) -> isize;
         fn DeleteService(h_service: isize) -> i32;
-        fn StartServiceW(h_service: isize, dw_num_service_args: u32, lp_service_arg_vectors: *mut *mut u16) -> i32;
-        fn ControlService(h_service: isize, dw_control: u32, lp_service_status: *mut ServiceStatus) -> i32;
+        fn StartServiceW(
+            h_service: isize,
+            dw_num_service_args: u32,
+            lp_service_arg_vectors: *mut *mut u16,
+        ) -> i32;
+        fn ControlService(
+            h_service: isize,
+            dw_control: u32,
+            lp_service_status: *mut ServiceStatus,
+        ) -> i32;
         fn QueryServiceStatusEx(
             h_service: isize,
             info_class: u32,
@@ -413,6 +696,21 @@ mod windows {
             security_descriptor: *mut *mut c_void,
             p_security_descriptor_length: *mut u32,
         ) -> i32;
+        fn GetSecurityDescriptorDacl(
+            p_security_descriptor: *mut c_void,
+            lpb_dacl_present: *mut i32,
+            p_dacl: *mut *mut c_void,
+            lpb_dacl_defaulted: *mut i32,
+        ) -> i32;
+        fn SetNamedSecurityInfoW(
+            p_object_name: *const u16,
+            object_type: u32,
+            security_info: u32,
+            psid_owner: *mut c_void,
+            psid_group: *mut c_void,
+            p_dacl: *mut c_void,
+            p_sacl: *mut c_void,
+        ) -> u32;
         fn StartServiceCtrlDispatcherW(lp_service_table: *const ServiceTableEntryW) -> i32;
         fn RegisterServiceCtrlHandlerExW(
             lp_service_name: *const u16,
@@ -420,21 +718,17 @@ mod windows {
             lp_context: *mut c_void,
         ) -> isize;
         fn SetServiceStatus(h_service_status: isize, lp_service_status: *const ServiceStatus) -> i32;
-        fn RegGetValueW(
-            h_key: *const c_void,
-            lp_sub_key: *const u16,
-            lp_value: *const u16,
-            dw_flags: u32,
-            pdw_type: *mut u32,
-            pv_data: *mut u16,
-            cb_data: *mut u32,
-        ) -> i32;
         fn ImpersonateNamedPipeClient(h_named_pipe: isize) -> i32;
         fn RevertToSelf() -> i32;
         fn OpenThreadToken(
             thread_handle: isize,
             desired_access: u32,
             open_as_self: i32,
+            token_handle: *mut isize,
+        ) -> i32;
+        fn OpenProcessToken(
+            process_handle: isize,
+            desired_access: u32,
             token_handle: *mut isize,
         ) -> i32;
         fn GetTokenInformation(
@@ -459,23 +753,10 @@ mod windows {
             n_default_time_out: u32,
             lp_security_attributes: *const SecurityAttributes,
         ) -> isize;
-        fn ConnectNamedPipe(h_named_pipe: isize, lp_overlapped: *mut c_void) -> i32;
         fn DisconnectNamedPipe(h_named_pipe: isize) -> i32;
-        fn ReadFile(
-            h_file: isize,
-            lp_buffer: *mut u8,
-            n_number_of_bytes_to_read: u32,
-            lp_number_of_bytes_read: *mut u32,
-            lp_overlapped: *mut c_void,
-        ) -> i32;
-        fn WriteFile(
-            h_file: isize,
-            lp_buffer: *const u8,
-            n_number_of_bytes_to_write: u32,
-            lp_number_of_bytes_written: *mut u32,
-            lp_overlapped: *mut c_void,
-        ) -> i32;
         fn CloseHandle(h_object: isize) -> i32;
+        fn GetCurrentProcess() -> isize;
+        fn GetCurrentThread() -> isize;
         fn GetModuleFileNameW(h_module: isize, lp_filename: *mut u16, n_size: u32) -> u32;
         fn GetLastError() -> u32;
         fn CreateEventW(
@@ -487,6 +768,16 @@ mod windows {
         fn SetEvent(h_event: isize) -> i32;
         fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
         fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
     }
 
     #[link(name = "shell32")]
@@ -502,8 +793,6 @@ mod windows {
         ) -> isize;
     }
 
-    const HKEY_LOCAL_MACHINE: *const c_void = 0x80000002usize as *const c_void;
-
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -512,75 +801,138 @@ mod windows {
         let mut buf = vec![0u16; 32768];
         let len = unsafe { GetModuleFileNameW(0, buf.as_mut_ptr(), buf.len() as u32) };
         if len == 0 || len as usize >= buf.len() {
-            return Err(format!("GetModuleFileNameW 失败 (err {})", unsafe { GetLastError() }));
+            return Err(format!("GetModuleFileNameW 失败 (err {})", unsafe {
+                GetLastError()
+            }));
         }
-        let s = String::from_utf16_lossy(&buf[..len as usize]);
-        Ok(PathBuf::from(s))
+        Ok(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
     }
 
-    pub fn read_machine_guid() -> Option<String> {
-        let mut buf = vec![0u16; 128];
-        let mut data_type = 0u32;
-        let mut len = (buf.len() * 2) as u32;
-        let sub = wide(r"SOFTWARE\Microsoft\Cryptography");
-        let val = wide("MachineGuid");
+    /// 对文件或目录应用受保护的 SDDL DACL (P0-01 / P0-02)。
+    fn apply_protected_sddl(path: &Path, sddl: &str) -> Result<(), String> {
+        let mut sd: *mut c_void = core::ptr::null_mut();
+        let sddl_w = wide(sddl);
         let ok = unsafe {
-            RegGetValueW(
-                HKEY_LOCAL_MACHINE,
-                sub.as_ptr(),
-                val.as_ptr(),
-                RRF_RT_REG_SZ,
-                &mut data_type,
-                buf.as_mut_ptr(),
-                &mut len,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                1,
+                &mut sd,
+                core::ptr::null_mut(),
             )
         };
-        if ok != ERROR_SUCCESS as i32 {
-            return None;
+        if ok == 0 || sd.is_null() {
+            return Err(format!("构造 ACL 安全描述符失败 (err {})", unsafe {
+                GetLastError()
+            }));
         }
-        let raw = String::from_utf16_lossy(&buf[..(len as usize) / 2]);
-        let s = raw.trim_end_matches('\0').trim().to_string();
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
+        let mut present = 0i32;
+        let mut defaulted = 0i32;
+        let mut dacl: *mut c_void = core::ptr::null_mut();
+        let got = unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+        if got == 0 || present == 0 || dacl.is_null() {
+            unsafe {
+                LocalFree(sd);
+            }
+            return Err("提取 DACL 失败".to_string());
         }
+        let path_w = wide(&path.to_string_lossy());
+        let rc = unsafe {
+            SetNamedSecurityInfoW(
+                path_w.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                dacl,
+                core::ptr::null_mut(),
+            )
+        };
+        unsafe {
+            LocalFree(sd);
+        }
+        if rc != 0 {
+            return Err(format!("设置路径 ACL 失败 (err {rc})"));
+        }
+        Ok(())
+    }
+
+    /// 使用系统 CSPRNG (BCryptGenRandom) 生成 32 字节随机 RPC 密钥。
+    pub fn generate_random_rpc_key() -> Result<[u8; rpc::RPC_KEY_LEN], String> {
+        let mut key = [0u8; rpc::RPC_KEY_LEN];
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                key.as_mut_ptr(),
+                key.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(format!("BCryptGenRandom 生成随机密钥失败 (status {status})"));
+        }
+        Ok(key)
+    }
+
+    /// 为指定用户 SID 创建或刷新 32B 随机密钥文件并施加严格 ACL (仅 SYSTEM/Administrators/该 SID 可读)。
+    fn ensure_user_rpc_key(work_dir: &Path, sid: &str) -> Result<(), String> {
+        if !rpc::is_valid_sid(sid) {
+            return Err("无法安装 RPC 鉴权密钥: 用户 SID 格式非法".to_string());
+        }
+        let auth_dir = work_dir.join("rpc-auth");
+        std::fs::create_dir_all(&auth_dir).map_err(|e| format!("创建 rpc-auth 目录失败: {e}"))?;
+        apply_protected_sddl(&auth_dir, RPC_AUTH_DIR_SDDL)?;
+
+        let key_path = rpc_auth_key_path(work_dir, sid)?;
+        let key = generate_random_rpc_key()?;
+        let hex = rpc::encode_key_hex(&key);
+        let tmp_path = key_path.with_extension("key.tmp");
+        std::fs::write(&tmp_path, hex.as_bytes())
+            .map_err(|e| format!("写入 RPC 鉴权密钥失败: {e}"))?;
+        let key_sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;{sid})");
+        apply_protected_sddl(&tmp_path, &key_sddl)?;
+        if key_path.exists() {
+            let _ = std::fs::remove_file(&key_path);
+        }
+        std::fs::rename(&tmp_path, &key_path).map_err(|e| format!("落盘 RPC 鉴权密钥失败: {e}"))?;
+        apply_protected_sddl(&key_path, &key_sddl)?;
+        Ok(())
     }
 
     pub fn current_process_sid_string() -> Option<String> {
         unsafe {
-            // 当前进程令牌 (客户端侧: 不需要管道模拟)
             let mut token: isize = 0;
-            // OpenProcessToken(GetCurrentProcess(), ...) —— GetCurrentProcess 返回 -1 伪句柄
-            if open_current_process_token(&mut token) == 0 {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
                 return None;
             }
             let sid = token_user_sid_string(token);
-            // 审查 NIT-3: 进程令牌句柄用 CloseHandle (LocalFree 语义是释放堆分配)
             CloseHandle(token);
             sid
         }
     }
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> isize;
+    /// 模拟命名管道客户端并通过 `OpenThreadToken(GetCurrentThread(), ...)` 取客户端 SID (P0-03)。
+    pub fn impersonate_pipe_client_sid(pipe: isize) -> Option<String> {
+        unsafe {
+            if ImpersonateNamedPipeClient(pipe) == 0 {
+                log::warn!("管道模拟失败 (err {})", GetLastError());
+                return None;
+            }
+            let mut token: isize = 0;
+            // P0-03: GetCurrentThread() 返回当前线程伪句柄 (-2), 绝不能传 -1 (GetCurrentProcess)。
+            let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token);
+            if opened == 0 {
+                let err = GetLastError();
+                RevertToSelf();
+                log::warn!("OpenThreadToken(GetCurrentThread) 失败 (err {err})");
+                return None;
+            }
+            let sid = token_user_sid_string(token);
+            CloseHandle(token);
+            RevertToSelf();
+            sid
+        }
     }
 
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn OpenProcessToken(
-            process_handle: isize,
-            desired_access: u32,
-            token_handle: *mut isize,
-        ) -> i32;
-    }
-
-    unsafe fn open_current_process_token(out: *mut isize) -> i32 {
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, out)
-    }
-
-    /// 从令牌句柄取 TokenUser → SID 字符串。
     unsafe fn token_user_sid_string(token: isize) -> Option<String> {
         let mut needed = 0u32;
         GetTokenInformation(token, TOKEN_USER, core::ptr::null_mut(), 0, &mut needed);
@@ -612,13 +964,10 @@ mod windows {
         Some(s)
     }
 
-    // ── install / uninstall / status ────────────────────────────────
-
     fn is_admin() -> bool {
         unsafe { IsUserAnAdmin() != 0 }
     }
 
-    /// 非管理员 → runas 自提权重跑自己 (参数透传)。返回是否已交棒。
     fn relaunch_elevated(arg: &str) -> Result<(), String> {
         let exe = current_exe_path()?;
         let exe_w = wide(&exe.to_string_lossy());
@@ -630,7 +979,7 @@ mod windows {
                 exe_w.as_ptr(),
                 arg_w.as_ptr(),
                 core::ptr::null(),
-                1, // SW_SHOWNORMAL
+                1,
             )
         };
         if ret <= 32 {
@@ -642,22 +991,100 @@ mod windows {
         Ok(())
     }
 
-    pub fn install_current() -> Result<(), String> {
+    /// P0-01: 复制服务二进制与运行库到管理员保护目录 `%ProgramFiles%\ZeroProxy\service\` 并加固 ACL。
+    fn stage_protected_binaries(src_exe: &Path, protected_dir: &Path) -> Result<PathBuf, String> {
+        std::fs::create_dir_all(protected_dir)
+            .map_err(|e| format!("创建受保护服务目录失败: {e}"))?;
+        apply_protected_sddl(protected_dir, SERVICE_DIR_SDDL)?;
+
+        let src_dir = src_exe
+            .parent()
+            .ok_or_else(|| "无法定位源二进制目录".to_string())?;
+        let candidate_dirs = [src_dir.to_path_buf(), src_dir.join("binaries")];
+
+        for (file_name, required) in SERVICE_BINARIES {
+            let src = if *file_name == "zeroproxy-service.exe" {
+                Some(src_exe.to_path_buf())
+            } else {
+                candidate_dirs
+                    .iter()
+                    .map(|d| d.join(file_name))
+                    .find(|p| p.is_file())
+            };
+            let Some(src_path) = src else {
+                if *required {
+                    return Err(format!("缺少必需的服务文件: {file_name}"));
+                }
+                continue;
+            };
+            let dst_path = protected_dir.join(file_name);
+            let same_file = match (std::fs::canonicalize(&src_path), std::fs::canonicalize(&dst_path)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+            if !same_file {
+                std::fs::copy(&src_path, &dst_path)
+                    .map_err(|e| format!("复制 {file_name} 到受保护目录失败: {e}"))?;
+            }
+            apply_protected_sddl(&dst_path, SERVICE_DIR_SDDL)?;
+        }
+        apply_protected_sddl(protected_dir, SERVICE_DIR_SDDL)?;
+        Ok(protected_dir.join("zeroproxy-service.exe"))
+    }
+
+    pub fn install_current_for_sid(target_user_sid: Option<&str>) -> Result<(), String> {
         if !is_admin() {
-            relaunch_elevated("install")?;
+            let arg = match current_process_sid_string() {
+                Some(sid) if rpc::is_valid_sid(&sid) => format!("install --user-sid {sid}"),
+                _ => "install".to_string(),
+            };
+            relaunch_elevated(&arg)?;
             return Ok(());
         }
-        let exe = current_exe_path()?;
-        let bin_path = format!("\"{}\"", exe.to_string_lossy());
-        let bin_path_w = wide(&bin_path);
 
-        let scm_raw = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CREATE_SERVICE) };
+        let src_exe = current_exe_path()?;
+        let protected_dir = protected_service_dir();
+
+        // 若旧服务 (含存量 %LOCALAPPDATA% 注册) 正在运行, 先停服再覆盖受保护目录文件, 避免占用锁。
+        let scm_raw =
+            unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CREATE_SERVICE) };
         if scm_raw == 0 {
-            return Err(format!("打开服务控制管理器失败 (err {})", unsafe { GetLastError() }));
+            return Err(format!("打开服务控制管理器失败 (err {})", unsafe {
+                GetLastError()
+            }));
         }
         let scm = ScHandle(scm_raw);
-
         let name_w = wide(SERVICE_NAME);
+
+        let existing_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), 0x000F01FF) };
+        if existing_raw != 0 {
+            let existing = ScHandle(existing_raw);
+            let mut status = ServiceStatus::default();
+            unsafe { ControlService(existing.raw(), SERVICE_CONTROL_STOP, &mut status) };
+            wait_service_stopped(existing.raw(), 8_000);
+        }
+
+        // P0-01: 复制二进制到 %ProgramFiles%\ZeroProxy\service\ 并设置严格 ACL
+        let staged_exe = stage_protected_binaries(&src_exe, &protected_dir)?;
+        let bin_path = format!("\"{}\"", staged_exe.to_string_lossy());
+        let bin_path_w = wide(&bin_path);
+
+        // P0-02: 为目标用户 SID 生成 32B 随机 RPC 密钥落盘 %ProgramData%\ZeroProxy\rpc-auth\<SID>.key
+        let work_dir = service_work_dir();
+        let sid_owned = target_user_sid
+            .filter(|s| rpc::is_valid_sid(s))
+            .map(str::to_string)
+            .or_else(current_process_sid_string);
+        if let Some(sid) = sid_owned.as_deref() {
+            ensure_user_rpc_key(&work_dir, sid)?;
+        }
+        // 若提权管理员与原用户不同, 同时为当前管理员 SID 补发一份密钥方便调试
+        if let Some(admin_sid) = current_process_sid_string() {
+            if sid_owned.as_deref() != Some(admin_sid.as_str()) {
+                let _ = ensure_user_rpc_key(&work_dir, &admin_sid);
+            }
+        }
+
         let display_w = wide(SERVICE_DISPLAY_NAME);
         let mut desc_w = wide(SERVICE_DESCRIPTION);
         let mut tag_id = 0u32;
@@ -666,15 +1093,15 @@ mod windows {
                 scm.raw(),
                 name_w.as_ptr(),
                 display_w.as_ptr(),
-                0x000F01FF, // SERVICE_ALL_ACCESS
+                0x000F01FF,
                 SERVICE_WIN32_OWN_PROCESS,
                 SERVICE_AUTO_START,
-                0x00000001, // SERVICE_ERROR_NORMAL
+                0x00000001,
                 bin_path_w.as_ptr(),
                 core::ptr::null(),
                 &mut tag_id,
                 core::ptr::null(),
-                core::ptr::null(), // LocalSystem
+                core::ptr::null(),
                 core::ptr::null(),
             )
         };
@@ -684,12 +1111,14 @@ mod windows {
             if err != ERROR_SERVICE_EXISTS {
                 return Err(format!("创建服务失败 (err {err})"));
             }
-            // 已存在 (升级重装): 打开 → 更新 binPath 与显示名 → 停旧起新加载新二进制
-            let existing_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), 0x000F01FF) };
-            if existing_raw == 0 {
-                return Err(format!("服务已存在但打开失败 (err {})", unsafe { GetLastError() }));
+            // 存量用户升级迁移: 更新 binPath 指向 %ProgramFiles%\ZeroProxy\service\zeroproxy-service.exe
+            let open_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), 0x000F01FF) };
+            if open_raw == 0 {
+                return Err(format!("服务已存在但打开失败 (err {})", unsafe {
+                    GetLastError()
+                }));
             }
-            let existing = ScHandle(existing_raw);
+            let existing = ScHandle(open_raw);
             if unsafe {
                 ChangeServiceConfigW(
                     existing.raw(),
@@ -706,21 +1135,15 @@ mod windows {
                 )
             } == 0
             {
-                return Err(format!(
-                    "更新服务配置失败 (err {err})",
-                    err = unsafe { GetLastError() }
-                ));
+                return Err(format!("更新服务配置失败 (err {})", unsafe {
+                    GetLastError()
+                }));
             }
-            // 停旧起新 (尽力而为: 没在跑就跳过停止)
-            let mut status = ServiceStatus::default();
-            unsafe { ControlService(existing.raw(), SERVICE_CONTROL_STOP, &mut status) };
-            wait_service_stopped(existing.raw(), 8_000);
             existing
         } else {
             ScHandle(svc_raw)
         };
 
-        // 服务描述通过 ChangeServiceConfig2W(SERVICE_CONFIG_DESCRIPTION) 写入
         let mut desc = ServiceDescriptionW {
             lp_description: desc_w.as_mut_ptr(),
         };
@@ -732,14 +1155,15 @@ mod windows {
             )
         } == 0
         {
-            return Err(format!(
-                "写入服务描述失败 (err {})",
-                unsafe { GetLastError() }
-            ));
+            return Err(format!("写入服务描述失败 (err {})", unsafe {
+                GetLastError()
+            }));
         }
 
-        // 失败动作: 意外退出 5s 后自动重启 (60s 内累计 3 次则重置计数)
-        let action = ScAction { action_type: SC_ACTION_RESTART, delay: 5_000 };
+        let action = ScAction {
+            action_type: SC_ACTION_RESTART,
+            delay: 5_000,
+        };
         let mut failures = ServiceFailureActions {
             dw_reset_period: 60,
             lp_reboot_msg: core::ptr::null_mut(),
@@ -754,12 +1178,6 @@ mod windows {
                 &mut failures as *mut ServiceFailureActions as *mut c_void,
             )
         } != 0;
-        if !failure_actions_ok {
-            println!(
-                "警告: 失败自动重启动作设置失败 (err {}) —— 服务崩溃后不会自动重启。",
-                unsafe { GetLastError() }
-            );
-        }
 
         let started = unsafe { StartServiceW(svc.raw(), 0, core::ptr::null_mut()) };
         if started == 0 {
@@ -769,9 +1187,9 @@ mod windows {
             }
         }
         if failure_actions_ok {
-            println!("ZeroProxy 常驻服务已安装并启动 (SYSTEM / 自动启动 / 失败自动重启)。");
+            println!("ZeroProxy 常驻服务已安装并启动 (受保护目录 / SYSTEM / 自动重启)。");
         } else {
-            println!("ZeroProxy 常驻服务已安装并启动 (SYSTEM / 自动启动; 失败自动重启未设置, 见上方警告)。");
+            println!("ZeroProxy 常驻服务已安装并启动 (受保护目录 / SYSTEM)。");
         }
         Ok(())
     }
@@ -781,9 +1199,12 @@ mod windows {
             relaunch_elevated("uninstall")?;
             return Ok(());
         }
-        let scm_raw = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
+        let scm_raw =
+            unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
         if scm_raw == 0 {
-            return Err(format!("打开服务控制管理器失败 (err {})", unsafe { GetLastError() }));
+            return Err(format!("打开服务控制管理器失败 (err {})", unsafe {
+                GetLastError()
+            }));
         }
         let scm = ScHandle(scm_raw);
         let name_w = wide(SERVICE_NAME);
@@ -791,42 +1212,52 @@ mod windows {
             OpenServiceW(
                 scm.raw(),
                 name_w.as_ptr(),
-                SERVICE_QUERY_STATUS | SERVICE_STOP | 0x00010000 /* DELETE */,
+                SERVICE_QUERY_STATUS | SERVICE_STOP | 0x00010000,
             )
         };
-        if svc_raw == 0 {
+        if svc_raw != 0 {
+            let svc = ScHandle(svc_raw);
+            let mut status = ServiceStatusProcess::default();
+            let mut bytes_needed = 0u32;
+            if unsafe {
+                QueryServiceStatusEx(
+                    svc.raw(),
+                    0,
+                    &mut status as *mut _ as *mut u8,
+                    std::mem::size_of::<ServiceStatusProcess>() as u32,
+                    &mut bytes_needed,
+                )
+            } != 0
+                && matches!(status.dw_current_state, 2 | 4 | 6 | 7)
+            {
+                let mut ctrl_status = ServiceStatus::default();
+                unsafe { ControlService(svc.raw(), SERVICE_CONTROL_STOP, &mut ctrl_status) };
+                wait_service_stopped(svc.raw(), 10_000);
+            }
+            let deleted = unsafe { DeleteService(svc.raw()) };
+            if deleted == 0 {
+                return Err(format!("删除服务失败 (err {})", unsafe { GetLastError() }));
+            }
+        } else {
             let err = unsafe { GetLastError() };
-            return if err == ERROR_SERVICE_DOES_NOT_EXIST {
-                println!("服务未安装, 无需卸载。");
-                Ok(())
-            } else {
-                Err(format!("打开服务失败 (err {err})"))
-            };
+            if err != ERROR_SERVICE_DOES_NOT_EXIST {
+                return Err(format!("打开服务失败 (err {err})"));
+            }
         }
-        let svc = ScHandle(svc_raw);
-        // 停止 (若在跑): START_PENDING/RUNNING/PAUSE_PENDING/PAUSED 都先发停止
-        let mut status = ServiceStatusProcess::default();
-        let mut bytes_needed = 0u32;
-        if unsafe {
-            QueryServiceStatusEx(
-                svc.raw(),
-                0,
-                &mut status as *mut _ as *mut u8,
-                std::mem::size_of::<ServiceStatusProcess>() as u32,
-                &mut bytes_needed,
-            )
-        } != 0
-            && matches!(status.dw_current_state, 2 | 4 | 6 | 7)
-        {
-            let mut ctrl_status = ServiceStatus::default();
-            unsafe { ControlService(svc.raw(), SERVICE_CONTROL_STOP, &mut ctrl_status) };
-            wait_service_stopped(svc.raw(), 10_000);
+
+        // P0-01 / P0-02: 干净移除受保护服务目录与 RPC 密钥目录
+        let protected_dir = protected_service_dir();
+        if protected_dir.exists() {
+            let _ = std::fs::remove_dir_all(&protected_dir);
+            if let Some(parent) = protected_dir.parent() {
+                let _ = std::fs::remove_dir(parent); // 仅空目录时成功删除
+            }
         }
-        let deleted = unsafe { DeleteService(svc.raw()) };
-        if deleted == 0 {
-            return Err(format!("删除服务失败 (err {})", unsafe { GetLastError() }));
+        let auth_dir = service_work_dir().join("rpc-auth");
+        if auth_dir.exists() {
+            let _ = std::fs::remove_dir_all(&auth_dir);
         }
-        println!("ZeroProxy 常驻服务已停止并删除。");
+        println!("ZeroProxy 常驻服务及受保护目录已清理。");
         Ok(())
     }
 
@@ -852,9 +1283,12 @@ mod windows {
     }
 
     pub fn print_status() -> Result<(), String> {
-        let scm_raw = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
+        let scm_raw =
+            unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
         if scm_raw == 0 {
-            return Err(format!("打开服务控制管理器失败 (err {})", unsafe { GetLastError() }));
+            return Err(format!("打开服务控制管理器失败 (err {})", unsafe {
+                GetLastError()
+            }));
         }
         let scm = ScHandle(scm_raw);
         let name_w = wide(SERVICE_NAME);
@@ -874,7 +1308,7 @@ mod windows {
         let ok = unsafe {
             QueryServiceStatusEx(
                 svc.raw(),
-                0, // SC_STATUS_PROCESS_INFO
+                0,
                 &mut status as *mut _ as *mut u8,
                 std::mem::size_of::<ServiceStatusProcess>() as u32,
                 &mut bytes_needed,
@@ -902,15 +1336,9 @@ mod windows {
     static STATUS_HANDLE: AtomicIsize = AtomicIsize::new(0);
     static STOP_EVENT: AtomicIsize = AtomicIsize::new(0);
     static CONN_SEQ: AtomicU64 = AtomicU64::new(0);
-    /// 停止请求标志 —— CreateEventW 失败时的兜底 (service_entry 轮询它)。
     static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
-    /// CreateNamedPipeW 连续失败计数 (节流日志用)。
     static PIPE_FAIL_SEQ: AtomicU64 = AtomicU64::new(0);
-    /// 引擎运行器 —— ctrl_handler 的 POWEREVENT 分支要起停引擎
-    /// (审查 MIN-A: 挂起停引擎释放 TUN, 唤醒从持久化配置重启)。
     static RUNNER_REG: Mutex<Option<Arc<EngineRunner>>> = Mutex::new(None);
-    /// 挂起前引擎是否在跑 —— 唤醒时只在跑过的情况下重启,
-    /// 防止用户已主动断开后唤醒误启引擎。
     static WAS_RUNNING_BEFORE_SUSPEND: AtomicBool = AtomicBool::new(false);
 
     fn report_status(state: u32, check_point: u32, wait_hint_ms: u32) {
@@ -921,7 +1349,9 @@ mod windows {
         let status = ServiceStatus {
             dw_service_type: SERVICE_WIN32_OWN_PROCESS,
             dw_current_state: state,
-            dw_controls_accepted: SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT,
+            dw_controls_accepted: SERVICE_ACCEPT_STOP
+                | SERVICE_ACCEPT_SHUTDOWN
+                | SERVICE_ACCEPT_POWEREVENT,
             dw_win32_exit_code: 0,
             dw_service_specific_exit_code: 0,
             dw_check_point: check_point,
@@ -930,16 +1360,30 @@ mod windows {
         unsafe { SetServiceStatus(h, &status) };
     }
 
+    /// P0-01: 解析并严格校验 sing-box.exe 必须位于受保护目录 `%ProgramFiles%\ZeroProxy\service\` 内。
+    fn resolve_protected_singbox_binary() -> Result<PathBuf, String> {
+        let protected = protected_service_dir();
+        let exe_dir = current_exe_path()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .unwrap_or_else(|| protected.clone());
+        let Some(binary) = locate_service_binary(&exe_dir) else {
+            return Err("未找到 sing-box.exe —— 请重新安装客户端。".to_string());
+        };
+        if !is_existing_binary_in_protected_dir(&binary, &protected) {
+            return Err(
+                "安全策略拒绝从非受保护目录启动代理内核 —— 请重新运行安装以迁移服务。".to_string(),
+            );
+        }
+        Ok(binary)
+    }
+
     unsafe extern "system" fn ctrl_handler(
         control: u32,
         event_type: u32,
         _event_data: *mut c_void,
         _context: *mut c_void,
     ) -> u32 {
-        // 审查 MIN-A: POWEREVENT 不走主线程退出路径 —— 否则合盖/Modern Standby
-        // 时服务优雅退出 (exit 0 非 failure, 失败动作不触发), 唤醒后进程已不在:
-        // 睡眠即死、唤醒不复生, TUN 失去免 UAC 收益。正确语义: 挂起停引擎
-        // (释放 TUN 设备), 唤醒从持久化配置重启, 服务进程全程存活。
         if control == SERVICE_CONTROL_POWEREVENT {
             let runner = RUNNER_REG
                 .lock()
@@ -949,8 +1393,6 @@ mod windows {
                 PBT_APMSUSPEND | PBT_APMSTANDBY => {
                     if let Some(runner) = runner {
                         WAS_RUNNING_BEFORE_SUSPEND.store(runner.is_running(), Ordering::SeqCst);
-                        // handler 内有界停止 (~1.3s) —— 阻塞 SCM 分发线程可接受;
-                        // runner.stop 置 intentional_stop, 不会向客户端误推 engine_exited。
                         runner.stop();
                     }
                 }
@@ -966,9 +1408,6 @@ mod windows {
             }
             return 0;
         }
-        // 审查 OBS-1: SHUTDOWN 走退出路径 (关机/重启, 进程退出合理)。
-        // 先报 STOP_PENDING (SCM 契约), 再唤醒主线程做清理;
-        // 事件句柄无效时置标志供轮询兜底。
         if control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN {
             STOP_REQUESTED.store(true, Ordering::SeqCst);
             report_status(SERVICE_STOP_PENDING, 0, 5_000);
@@ -977,24 +1416,22 @@ mod windows {
                 SetEvent(ev);
             }
         }
-        0 // NO_ERROR
+        0
     }
 
-    /// 唤醒重启 (审查 MIN-A): 配置已持久化在 work_dir (runtime-config.json),
-    /// 存在才重启 —— 引擎从未启动过 (无配置) 属正常态, 静默跳过。
     fn resume_engine(runner: &Arc<EngineRunner>) {
-        let exe_dir = current_exe_path()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let Some(binary) = locate_service_binary(&exe_dir) else {
-            log::warn!("唤醒重启: 未找到 sing-box.exe —— 跳过");
+        let Ok(binary) = resolve_protected_singbox_binary() else {
+            log::warn!("唤醒重启: sing-box.exe 校验未通过 —— 跳过");
             return;
         };
         let Ok(config) = std::fs::read(runner.config_path()) else {
             return;
         };
-        match runner.start(&binary, &config) {
+        let Ok(clean) = super::sanitize_service_config(&config, &runner.work_dir()) else {
+            log::warn!("唤醒重启: 持久化配置安全清洗未通过 —— 跳过");
+            return;
+        };
+        match runner.start(&binary, &clean) {
             Ok(_) => log::info!("唤醒重启: 引擎已恢复"),
             Err(e) => {
                 log::warn!("唤醒重启失败: {e} —— 客户端自愈链路会接管");
@@ -1028,41 +1465,38 @@ mod windows {
 
     unsafe extern "system" fn service_entry(_argc: u32, _argv: *mut *mut u16) {
         let stop_name = wide("Global\\ZeroProxyServiceStop");
-        let stop_event = unsafe { CreateEventW(core::ptr::null(), 1 /* manual reset */, 0, stop_name.as_ptr()) };
-        // 审查 NIT: 事件创建失败时不能静默 —— STOP 会全被吞且等待立即返回。
-        // 兜底: ctrl_handler 置 STOP_REQUESTED, 下方轮询。
+        let stop_event = unsafe { CreateEventW(core::ptr::null(), 1, 0, stop_name.as_ptr()) };
         if stop_event == 0 || stop_event == INVALID_HANDLE {
-            log::error!("CreateEventW 失败 (err {}) —— 停止信号退化为轮询", unsafe { GetLastError() });
+            log::error!(
+                "CreateEventW 失败 (err {}) —— 停止信号退化为轮询",
+                unsafe { GetLastError() }
+            );
         }
         STOP_EVENT.store(stop_event, Ordering::SeqCst);
 
         let name_w = wide(SERVICE_NAME);
-        let h = RegisterServiceCtrlHandlerExW(name_w.as_ptr(), Some(ctrl_handler), core::ptr::null_mut());
+        let h = RegisterServiceCtrlHandlerExW(
+            name_w.as_ptr(),
+            Some(ctrl_handler),
+            core::ptr::null_mut(),
+        );
         STATUS_HANDLE.store(h, Ordering::SeqCst);
         if h == 0 {
             std::process::exit(1);
         }
         report_status(SERVICE_START_PENDING, 1, 5_000);
 
-        // 共享状态: 机器 GUID + 运行器 + 客户端注册表
-        let machine_guid = read_machine_guid().unwrap_or_else(|| {
-            // 极端兜底: 注册表读不到也要能起服务 (令牌派生退化为空 key)
-            log::warn!("MachineGuid 读取失败 —— 服务令牌派生使用空 key");
-            String::new()
-        });
         let work_dir = service_work_dir();
         let runner = Arc::new(EngineRunner::new(work_dir.clone()));
-        // 审查 MIN-A: 注册给 ctrl_handler 的 POWEREVENT 分支 (挂起停/唤醒重启)。
         *RUNNER_REG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&runner));
 
         let state = Arc::new(ServiceState {
-            machine_guid,
+            work_dir,
             runner: Arc::clone(&runner),
             clients: Arc::new(Mutex::new(Vec::new())),
             session: Mutex::new(None),
         });
 
-        // 引擎意外退出 → 向所有客户端推 engine_exited (带会话 id 供客户端过滤)
         {
             let st = Arc::clone(&state);
             runner.set_exit_callback(Arc::new(move |code| {
@@ -1084,16 +1518,13 @@ mod windows {
             }));
         }
 
-        // 管道服务端 (后台线程; 服务进程退出时随之终结)
         let accept_state = Arc::clone(&state);
         std::thread::spawn(move || accept_loop(accept_state));
 
         report_status(SERVICE_RUNNING, 0, 0);
 
-        // 等 SCM 停止信号 (事件句柄无效时轮询停止请求标志兜底)
         if stop_event != 0 && stop_event != INVALID_HANDLE {
             let w = unsafe { WaitForSingleObject(stop_event, u32::MAX) };
-            // WAIT_OBJECT_0=0 正常; WAIT_FAILED 亦继续清理 (退出路径不依赖它)
             if w != 0 {
                 log::warn!("WaitForSingleObject 返回 {w} —— 继续清理退出");
             }
@@ -1103,21 +1534,15 @@ mod windows {
             }
         }
 
-        // 清理: 停内核 (尽力而为)
         runner.stop();
         report_status(SERVICE_STOPPED, 0, 0);
-        // 显式退出: 管道 accept/客户端线程不是守护线程, 不 exit 进程会滞留
-        // (SCM 已判 STOPPED, 但进程要等所有线程结束 —— 升级重启场景会积僵尸)。
         std::process::exit(0);
     }
 
     struct ServiceState {
-        machine_guid: String,
+        work_dir: PathBuf,
         runner: Arc<EngineRunner>,
-        /// Arc 化: CLIENTS 注册表与 ServiceState 共享同一客户端表。
         clients: Arc<Mutex<Vec<Arc<ClientSlot>>>>,
-        /// 当前引擎会话 id (start_engine 写入) —— engine_exited 事件携带,
-        /// 客户端据此过滤「上一会话的退出事件」(服务跨客户端重启存活, 世代号不通用)。
         session: Mutex<Option<String>>,
     }
 
@@ -1125,9 +1550,6 @@ mod windows {
         conn_id: u64,
         handle: isize,
         write_lock: Arc<Mutex<()>>,
-        /// 审查 MIN-6: 写失败/客户端断开时置位。广播路径只标记不关句柄 ——
-        /// 关闭的唯一所有者是 client_thread 清理路径, 杜绝「句柄值被新
-        /// CreateNamedPipeW 复用后误关新对象」的双关闭竞态。
         dead: AtomicBool,
     }
 
@@ -1138,13 +1560,14 @@ mod windows {
     }
 
     fn broadcast_all(frame: &[u8]) {
-        let Some(clients) = CLIENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(Arc::clone) else {
+        let Some(clients) = CLIENTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(Arc::clone)
+        else {
             return;
         };
-        // 审查 MIN-5: 锁内只 snapshot (clone Arc), WriteFile 在锁外 ——
-        // 否则一个冻结客户端填满 256KB 管道缓冲后, 广播线程持着 clients.lock
-        // 阻塞在 WriteFile, 所有 dispatch 应答写 (也要 clients.lock 找槽) 全卡死,
-        // 整个 RPC 服务被一个坏客户端拖冻。
         let snapshot: Vec<Arc<ClientSlot>> = {
             let guard = clients.lock().unwrap_or_else(|e| e.into_inner());
             guard
@@ -1154,45 +1577,36 @@ mod windows {
                 .collect()
         };
         for slot in snapshot {
-            // 快照后槽可能已被 client_thread 清理 (dead 置位) —— 写前再确认一次。
             if slot.dead.load(Ordering::SeqCst) {
                 continue;
             }
             let _write = slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let mut written = 0u32;
-            let ok = unsafe {
-                WriteFile(
-                    slot.handle,
-                    frame.as_ptr(),
-                    frame.len() as u32,
-                    &mut written,
-                    core::ptr::null_mut(),
-                )
-            };
-            if ok == 0 || written as usize != frame.len() {
-                // 审查 MIN-6: 只标记死, 不关句柄 (关闭归 client_thread)。
-                if !slot.dead.swap(true, Ordering::SeqCst) {
-                    log::warn!("conn#{} 管道写失败 —— 标记 dead, 待 client_thread 清理", slot.conn_id);
-                }
+            // P0-04: Overlapped WriteFile, 与 client_thread 的 Overlapped ReadFile 并行无死锁
+            if win_pipe::overlapped_write_all(slot.handle, frame).is_err()
+                && !slot.dead.swap(true, Ordering::SeqCst)
+            {
+                log::warn!("conn#{} 管道广播写失败 —— 标记 dead", slot.conn_id);
             }
         }
     }
 
     fn accept_loop(state: Arc<ServiceState>) {
         register_clients_registry(Arc::clone(&state.clients));
-        // SDDL → SECURITY_DESCRIPTOR → SECURITY_ATTRIBUTES
         let mut sd: *mut c_void = core::ptr::null_mut();
         let sddl_w = wide(PIPE_SDDL);
         let conv = unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 sddl_w.as_ptr(),
-                1, // SDDL_REVISION_1
+                1,
                 &mut sd,
                 core::ptr::null_mut(),
             )
         };
         if conv == 0 || sd.is_null() {
-            log::error!("管道 SDDL 转换失败 (err {}) —— 服务继续, 客户端将降级子进程模式", unsafe { GetLastError() });
+            log::error!(
+                "管道 SDDL 转换失败 (err {}) —— 服务继续, 客户端将降级子进程模式",
+                unsafe { GetLastError() }
+            );
             return;
         }
         let sa = SecurityAttributes {
@@ -1206,9 +1620,10 @@ mod windows {
             let pipe = unsafe {
                 CreateNamedPipeW(
                     pipe_name_w.as_ptr(),
-                    PIPE_ACCESS_DUPLEX,
+                    // P0-04: 启用 FILE_FLAG_OVERLAPPED, 支持并发读写无死锁
+                    PIPE_ACCESS_DUPLEX | win_pipe::FILE_FLAG_OVERLAPPED,
                     PIPE_TYPE_BYTE | PIPE_WAIT,
-                    4, // 实例数: 主客户端 + 重试余量
+                    4,
                     256 * 1024,
                     256 * 1024,
                     0,
@@ -1216,8 +1631,6 @@ mod windows {
                 )
             };
             if pipe == INVALID_HANDLE || pipe == 0 {
-                // INVALID_HANDLE_VALUE == -1; 0 理论上不出现, 防御。
-                // 审查 NIT: 失败不再静默自旋 —— 节流日志 (每 10 次 ≈ 5s 一条)。
                 let n = PIPE_FAIL_SEQ.fetch_add(1, Ordering::SeqCst);
                 if n % 10 == 0 {
                     log::warn!(
@@ -1228,15 +1641,15 @@ mod windows {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 continue;
             }
-            let connected = unsafe { ConnectNamedPipe(pipe, core::ptr::null_mut()) };
-            if connected == 0 {
-                let err = unsafe { GetLastError() };
-                // 失败原因不区分 (BROKEN_PIPE 等): 一律换新实例重来
+            // P0-04 + P1-21: Overlapped ConnectNamedPipe (正确接受 ERROR_PIPE_CONNECTED == 535)
+            if let Err(err) = win_pipe::overlapped_connect_named_pipe(pipe) {
                 if err != ERROR_BROKEN_PIPE {
                     log::warn!("ConnectNamedPipe 失败 (err {err})");
                 }
-                unsafe { DisconnectNamedPipe(pipe) };
-                unsafe { CloseHandle(pipe) };
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
+                }
                 continue;
             }
             let conn_id = CONN_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1246,32 +1659,30 @@ mod windows {
     }
 
     fn client_thread(state: Arc<ServiceState>, pipe: isize, conn_id: u64) {
-        // 管道模拟 → SID → 每用户令牌
-        let sid = unsafe {
-            if ImpersonateNamedPipeClient(pipe) == 0 {
-                log::warn!("conn#{conn_id} 管道模拟失败 (err {})", GetLastError());
-                None
-            } else {
-                let mut token: isize = 0;
-                // -1 = 当前线程 (GetCurrentThread 伪句柄)
-                if OpenThreadToken(-1, TOKEN_QUERY, 1, &mut token) == 0 {
-                    RevertToSelf();
-                    None
-                } else {
-                    let sid = token_user_sid_string(token);
-                    // 审查 NIT-3 残留: 线程令牌句柄同样用 CloseHandle
-                    CloseHandle(token);
-                    RevertToSelf();
-                    sid
-                }
+        // P0-03: 经 OpenThreadToken(GetCurrentThread()) 取得模拟客户端 SID
+        let Some(sid) = impersonate_pipe_client_sid(pipe) else {
+            unsafe {
+                DisconnectNamedPipe(pipe);
+                CloseHandle(pipe);
             }
-        };
-        let Some(sid) = sid else {
-            unsafe { DisconnectNamedPipe(pipe) };
-            unsafe { CloseHandle(pipe) };
             return;
         };
-        let token = rpc::derive_token(&state.machine_guid, &sid);
+        // P0-02: 读取该 SID 专属的 32B 随机密钥构造 HMAC 令牌 (未授权用户直接拒连)
+        let Ok(secret) = load_rpc_key_for_sid(&state.work_dir, &sid) else {
+            log::warn!("conn#{conn_id} 未找到对应用户的 RPC 鉴权密钥 —— 拒连");
+            unsafe {
+                DisconnectNamedPipe(pipe);
+                CloseHandle(pipe);
+            }
+            return;
+        };
+        let Ok(token) = rpc::token_from_secret(&secret) else {
+            unsafe {
+                DisconnectNamedPipe(pipe);
+                CloseHandle(pipe);
+            }
+            return;
+        };
 
         let my_slot = Arc::new(ClientSlot {
             conn_id,
@@ -1289,47 +1700,35 @@ mod windows {
         let mut replay = super::ReplayGuard::default();
         let mut buf = vec![0u8; 65536];
         loop {
-            let mut read = 0u32;
-            let ok = unsafe {
-                ReadFile(pipe, buf.as_mut_ptr(), buf.len() as u32, &mut read, core::ptr::null_mut())
+            let Ok(read) = win_pipe::overlapped_read(pipe, &mut buf) else {
+                break;
             };
-            if ok == 0 || read == 0 {
-                break; // 客户端断开
+            if read == 0 {
+                break;
             }
-            reader.push(&buf[..read as usize]);
+            reader.push(&buf[..read]);
             while let Some(frame) = reader.next_frame() {
                 let resp = dispatch_frame(&state, &token, &mut replay, frame);
                 let Some(resp) = resp else { continue };
                 let bytes = rpc::encode_frame(&resp);
-                // 审查 MIN-5: 直接用本连接持有的槽 Arc, 不再查注册表
-                // (原路径查槽虽不持锁跨 WriteFile, 但少一次锁竞争更干净)。
                 let _guard = my_slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-                let mut written = 0u32;
-                unsafe {
-                    WriteFile(
-                        pipe,
-                        bytes.as_ptr(),
-                        bytes.len() as u32,
-                        &mut written,
-                        core::ptr::null_mut(),
-                    )
-                };
+                let _ = win_pipe::overlapped_write_all(pipe, &bytes);
             }
         }
 
-        // 清理 (审查 MIN-6: 句柄关闭的唯一所有者是本线程)。
-        // 先标记 dead 让广播停写, 再摘注册表, 最后关句柄。
         my_slot.dead.store(true, Ordering::SeqCst);
         state
             .clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|s| s.conn_id != conn_id);
-        unsafe { DisconnectNamedPipe(pipe) };
-        unsafe { CloseHandle(pipe) };
+        win_pipe::cancel_io_ex(pipe);
+        unsafe {
+            DisconnectNamedPipe(pipe);
+            CloseHandle(pipe);
+        }
     }
 
-    /// 分发一帧。返回 None = 无需应答 (无法识别 id 的坏帧)。
     fn dispatch_frame(
         state: &ServiceState,
         token: &HmacSha256Alias,
@@ -1338,7 +1737,10 @@ mod windows {
     ) -> Option<Value> {
         let id = frame.get("id").and_then(Value::as_u64)?;
         if !rpc::verify_request(token, &frame) {
-            return Some(rpc::build_response_err(id, "请求签名校验失败 —— 令牌与调用方身份不一致。"));
+            return Some(rpc::build_response_err(
+                id,
+                "请求签名校验失败 —— 令牌与调用方身份不一致。",
+            ));
         }
         if !replay.check_and_advance(id) {
             return Some(rpc::build_response_err(id, "请求序号非法或重放，已拒绝。"));
@@ -1359,26 +1761,21 @@ mod windows {
                     Ok(c) => c,
                     Err(e) => return Some(rpc::build_response_err(id, &e)),
                 };
-                let config = match super::sanitize_service_config(&raw_config, &state.runner.work_dir()) {
-                    Ok(c) => c,
-                    Err(e) => return Some(rpc::build_response_err(id, &e)),
-                };
-                // 会话 id: 随 engine_exited 事件回显 —— 客户端过滤旧会话的退出事件
+                let config =
+                    match super::sanitize_service_config(&raw_config, &state.runner.work_dir()) {
+                        Ok(c) => c,
+                        Err(e) => return Some(rpc::build_response_err(id, &e)),
+                    };
                 let session = args
                     .get("session")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
                 *state.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
-                let exe_dir = current_exe_path()
-                    .ok()
-                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                    .unwrap_or_else(|| std::path::PathBuf::from("."));
-                let Some(binary) = locate_service_binary(&exe_dir) else {
-                    return Some(rpc::build_response_err(
-                        id,
-                        "未找到 sing-box.exe —— 服务二进制与内核不同目录, 请重装客户端。",
-                    ));
+                // P0-01: 启动前强制校验 sing-box.exe 位于受保护目录
+                let binary = match resolve_protected_singbox_binary() {
+                    Ok(b) => b,
+                    Err(e) => return Some(rpc::build_response_err(id, &e)),
                 };
                 match state.runner.start(&binary, &config) {
                     Ok(generation) => Ok(json!({ "generation": generation })),
@@ -1407,28 +1804,128 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_config_clamps_cache_path_and_blocks_non_loopback_api() {
-        let work = PathBuf::from("/tmp/zp-service-test");
-        let input = serde_json::json!({
+    fn sanitize_config_clamps_cache_strips_log_output_and_external_ui() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+        let input = json!({
+            "log": { "level": "debug", "output": "C:\\Windows\\System32\\pwn.dll" },
+            "inbounds": [
+                { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080 },
+                { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"] }
+            ],
+            "outbounds": [
+                { "type": "direct", "tag": "direct" }
+            ],
+            "route": {
+                "rules": [{ "action": "sniff" }],
+                "rule_set": [
+                    { "type": "local", "tag": "cn", "path": work.join("cn.srs").to_string_lossy() }
+                ]
+            },
             "experimental": {
                 "cache_file": { "enabled": true, "path": "C:\\Windows\\System32\\evil.db" },
-                "clash_api": { "external_controller": "127.0.0.1:19095" }
+                "clash_api": {
+                    "external_controller": "127.0.0.1:19095",
+                    "secret": "abc",
+                    "external_ui": "C:\\Windows\\Temp\\ui",
+                    "external_ui_download_url": "https://evil.example/payload.zip"
+                },
+                "v2ray_api": { "listen": "0.0.0.0:10085" }
             }
         });
-        let out = sanitize_service_config(&serde_json::to_vec(&input).unwrap(), &work).unwrap();
-        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let out = sanitize_service_config(&serde_json::to_vec(&input).unwrap(), work).unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        // log 被强制覆盖且不含 output
+        assert_eq!(parsed["log"], json!({"level": "warn", "timestamp": true}));
+        assert!(parsed["log"].get("output").is_none());
+        // cache_file.path 被钳死在 work_dir
         assert_eq!(
             parsed["experimental"]["cache_file"]["path"].as_str().unwrap(),
             work.join("singbox-cache.db").to_string_lossy()
         );
+        // external_ui* 与 v2ray_api 被彻底清除
+        assert!(parsed["experimental"]["clash_api"].get("external_ui").is_none());
+        assert!(parsed["experimental"]["clash_api"]
+            .get("external_ui_download_url")
+            .is_none());
+        assert!(parsed["experimental"].get("v2ray_api").is_none());
+    }
 
-        let exposed = serde_json::json!({
-            "experimental": {
-                "clash_api": { "external_controller": "0.0.0.0:19095" }
+    #[test]
+    fn sanitize_config_rejects_non_loopback_inbounds_escaped_paths_and_unknown_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path();
+
+        // 1) 非回环 clash_api
+        let exposed_api = json!({
+            "experimental": { "clash_api": { "external_controller": "0.0.0.0:19095" } }
+        });
+        assert!(sanitize_service_config(&serde_json::to_vec(&exposed_api).unwrap(), work).is_err());
+
+        // 2) 非回环 inbound
+        let exposed_in = json!({
+            "inbounds": [{ "type": "mixed", "listen": "0.0.0.0", "listen_port": 2080 }]
+        });
+        assert!(sanitize_service_config(&serde_json::to_vec(&exposed_in).unwrap(), work).is_err());
+
+        // 3) 未授权 inbound 类型
+        let bad_type = json!({
+            "inbounds": [{ "type": "shadowsocks", "listen": "127.0.0.1", "listen_port": 8388 }]
+        });
+        assert!(sanitize_service_config(&serde_json::to_vec(&bad_type).unwrap(), work).is_err());
+
+        // 4) work_dir 外本地 rule_set 路径与 .. 穿越
+        let escaped_rs = json!({
+            "route": { "rule_set": [{ "type": "local", "tag": "x", "path": "/etc/passwd" }] }
+        });
+        assert!(sanitize_service_config(&serde_json::to_vec(&escaped_rs).unwrap(), work).is_err());
+
+        let traversal_rs = json!({
+            "route": {
+                "rule_set": [{
+                    "type": "local",
+                    "tag": "x",
+                    "path": format!("{}/../evil.srs", work.display())
+                }]
             }
         });
-        assert!(sanitize_service_config(&serde_json::to_vec(&exposed).unwrap(), &work).is_err());
-        assert!(sanitize_service_config(b"not-json", &work).is_err());
+        assert!(sanitize_service_config(&serde_json::to_vec(&traversal_rs).unwrap(), work).is_err());
+
+        // 5) 危险本地证书路径字段
+        let cert_path = json!({
+            "outbounds": [{ "type": "vless", "tls": { "certificate_path": "C:\\Windows\\win.ini" } }]
+        });
+        assert!(sanitize_service_config(&serde_json::to_vec(&cert_path).unwrap(), work).is_err());
+
+        // 6) 未授权顶层键
+        let unknown_top = json!({ "services": [] });
+        assert!(sanitize_service_config(&serde_json::to_vec(&unknown_top).unwrap(), work).is_err());
+
+        // 7) 非 JSON
+        assert!(sanitize_service_config(b"not-json", work).is_err());
+    }
+
+    #[test]
+    fn protected_dir_and_rpc_key_path_guards() {
+        let protected = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside_bin = protected.path().join("sing-box");
+        let outside_bin = outside.path().join("sing-box");
+        std::fs::write(&inside_bin, b"bin").unwrap();
+        std::fs::write(&outside_bin, b"bin").unwrap();
+
+        assert!(is_existing_binary_in_protected_dir(&inside_bin, protected.path()));
+        assert!(!is_existing_binary_in_protected_dir(&outside_bin, protected.path()));
+
+        // RPC key 读写往返与 SID 注入拒绝
+        let work = tempfile::tempdir().unwrap();
+        let sid = "S-1-5-21-1000-2000-3000-1001";
+        let key_path = rpc_auth_key_path(work.path(), sid).unwrap();
+        std::fs::create_dir_all(key_path.parent().unwrap()).unwrap();
+        let secret = [0x5Au8; rpc::RPC_KEY_LEN];
+        std::fs::write(&key_path, rpc::encode_key_hex(&secret)).unwrap();
+        assert_eq!(load_rpc_key_for_sid(work.path(), sid).unwrap(), secret);
+        assert!(rpc_auth_key_path(work.path(), "../evil").is_err());
     }
 
     #[test]
