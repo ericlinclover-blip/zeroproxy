@@ -2,21 +2,25 @@
 
 口径是 lib/i18n.js lookup 的忠实 Python 移植:
 DICT 精确键 → PATTERNS 顺序首条真翻译 (恒等式不算) → FRAGMENTS 词级兜底。
-扫描对象: static/app/**/*.js (词典 i18n-dict.js 与 // 、/* */ 注释豁免),
-外加 index.html 的中文文本节点与 placeholder/title/aria-label/alt 属性值。
+扫描对象: static/app/**/*.js (i18n-dict.js 词典本体豁免; 扫描器字符级跳过
+// 与 /* */ 注释), 外加 index.html 的中文文本节点与 placeholder/title/
+aria-label/alt 属性值。
 模板插口 ${...} 以 "3" 占位呈现 (与 W4 审计扫描器同口径), 因此词典必须
 同时覆盖插槽伪影形态 (如「隧道网段3」) —— 这是已知口径, 不是漏洞。
 
-五道闸门:
-1. 词典不变量: 规模下限、全 ^...$ 锚定、$n 引用不越捕获组、en 非空、DICT 无空值。
+六道闸门:
+1. 词典不变量: 规模下限、全 ^...$ 锚定、$n 引用不越捕获组、en 非空、
+   DICT 无空值; DETAIL_TEMPLATES 键 ≤48 / 唯一 / zh·en 占位符集合相等。
 2. 前端严格口径: 每个中文单元翻译后零 CJK 残留 (ALLOWLIST 逐条豁免)。
 3. ALLOWLIST 活性: 豁免条目从扫描结果消失 = 词表腐烂, 红。
 4. FRAGMENTS-only 棘轮: 词级兜底只许缩不许涨, 新增须升级为 DICT/PATTERNS。
 5. 后端精选串回归: 后端下发的 UI 可达中文串全部可译净。
+6. audit 调用点交叉核对: detail_code ↔ DETAIL_TEMPLATES 双射、模板占位符全部有实参。
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 from functools import cache
@@ -856,3 +860,107 @@ def test_backend_curated_strings_translated() -> None:  # noqa: D103
         if r is None or CJK.search(r[1]):
             bad.append(f"{s!r} → {(r[1] if r else None)!r}")
     assert not bad, f"{len(bad)} 条后端串未译净:\n" + "\n".join(bad[:40])  # noqa: S101
+class _AuditSiteCollector(ast.NodeVisitor):
+    """audit() 结构化调用点收集器: code 字面量/三元、params 实参键; ** 展开经同文件 Name→dict 赋值归并。."""
+
+    def __init__(self) -> None:
+        self.sites: list[tuple[int, str, set[str] | None]] = []
+        self.unresolved: list[str] = []
+        self.assigns: dict[str, ast.expr] = {}
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for t in node.targets:
+            if isinstance(t, ast.Name):
+                self.assigns[t.id] = node.value
+        self.generic_visit(node)
+    def _const_strs(self, node: ast.expr) -> list[str] | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return [node.value]
+        if isinstance(node, ast.IfExp):
+            a = self._const_strs(node.body)
+            b = self._const_strs(node.orelse)
+            if a is not None and b is not None:
+                return a + b
+        return None
+    def _dict_keys(self, node: ast.expr) -> set[str] | None:
+        if not isinstance(node, ast.Dict):
+            return None
+        out: set[str] = set()
+        for k in node.keys:
+            if k is None:
+                return None
+            cs = self._const_strs(k)
+            if cs is None:
+                return None
+            out.update(cs)
+        return out
+    def visit_Call(self, node: ast.Call) -> None:  # noqa: C901, PLR0912
+        fn = node.func
+        if (isinstance(fn, ast.Attribute) and fn.attr == "audit") or (
+            isinstance(fn, ast.Name) and fn.id == "audit"
+        ):
+            codes: list[str] = []
+            params: set[str] | None = None
+            for kw in node.keywords:
+                if kw.arg == "detail_code":
+                    cs = self._const_strs(kw.value)
+                    if cs is None:
+                        self.unresolved.append(f"{node.lineno}: detail_code 非字面量")
+                    else:
+                        codes.extend(cs)
+                elif kw.arg == "detail_params":
+                    params = self._dict_keys(kw.value)
+                    if params is None and isinstance(kw.value, ast.Name):
+                        val = self.assigns.get(kw.value.id)
+                        if isinstance(val, ast.Dict):
+                            params = self._dict_keys(val)
+                    if params is None:
+                        self.unresolved.append(f"{node.lineno}: detail_params 非字面量")
+                elif kw.arg is None:
+                    name = kw.value.id if isinstance(kw.value, ast.Name) else None
+                    val = self.assigns.get(name) if name else None
+                    if not isinstance(val, ast.Dict):
+                        self.unresolved.append(f"{node.lineno}: **{name or '?'} 无法静态解析")
+                        continue
+                    for k, v in zip(val.keys, val.values, strict=True):
+                        kc = self._const_strs(k) if k is not None else None
+                        if not kc:
+                            continue
+                        if kc[0] == "detail_code":
+                            cs = self._const_strs(v)
+                            if cs is None:
+                                self.unresolved.append(f"{node.lineno}: spread detail_code 非字面量")
+                            else:
+                                codes.extend(cs)
+                        elif kc[0] == "detail_params":
+                            pk = self._dict_keys(v)
+                            if pk is not None:
+                                params = pk if params is None else params | pk
+            for c in codes:
+                self.sites.append((node.lineno, c, params))
+        self.generic_visit(node)
+def test_audit_codes_match_detail_templates() -> None:  # noqa: D103
+    tpl_ph: dict[str, set[str]] = {}
+    for key, zh, en in _load_detail_templates():
+        tpl_ph[key] = set(re.findall(r"\{(\w+)\}", zh)) | set(re.findall(r"\{(\w+)\}", en))
+    codes: set[str] = set()
+    sites: list[tuple[str, int, str, set[str] | None]] = []
+    unresolved: list[str] = []
+    for f in sorted((BACKEND / "zeroproxy").rglob("*.py")):
+        collector = _AuditSiteCollector()
+        collector.visit(ast.parse(f.read_text(encoding="utf-8"), filename=str(f)))
+        for line, code, params in collector.sites:
+            sites.append((f.name, line, code, params))
+        unresolved.extend(f"{f.name}: {u}" for u in collector.unresolved)
+        codes.update(code for _l, code, _p in collector.sites)
+    # 双射: 孤儿 code = 无模板裸 code (前端回退中文); 孤儿模板键 = 死模板。
+    assert codes == set(tpl_ph), (  # noqa: S101
+        f"孤儿 code={sorted(codes - set(tpl_ph))} 孤儿模板={sorted(set(tpl_ph) - codes)}"
+    )
+    # 缺参 = UI 渲染出字面量 {x}; 未解析 = 静态分析盲点 (新调用形态须登记)。
+    missing = [
+        f"{rel}:{line} {code} 缺 {sorted(tpl_ph[code] - (params or set()))}"
+        for rel, line, code, params in sites
+        if tpl_ph.get(code, set()) - (params or set())
+    ]
+    assert not missing, "模板占位符无实参 (UI 渲染出字面量 {x}):\n" + "\n".join(missing)  # noqa: S101
+    assert not unresolved, "静态解析盲点 (新调用形态须登记):\n" + "\n".join(unresolved)  # noqa: S101

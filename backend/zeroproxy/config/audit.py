@@ -140,7 +140,9 @@ def audit(  # noqa: PLR0913
     now = int(time.time())
     detail = detail[:200]
     actor = actor[:64]
-    code = detail_code[:48]
+    # 与 params 同类降级: **kwargs 展开路径不受 mypy 约束, 非 str detail_code
+    # (如 None) 同样不可信 —— 结构化信息存疑时整体走 detail 中文回退。
+    code = detail_code[:48] if isinstance(detail_code, str) else ""
     params: dict[str, str] = {}
     if code:
         if isinstance(detail_params, dict):
