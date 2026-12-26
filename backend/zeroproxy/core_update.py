@@ -48,11 +48,11 @@ def _asset_names(core: str) -> tuple[str, ...]:
     return ()
 
 
-#: 与 upgrade.sh 的 GH_MIRRORS 同一顺序: 自建反代、直连、gh-proxy、hk.gh-proxy。
-#: 只套在 github.com 的发行页和下载地址上。api.github.com 反代不接, 只直连。
+#: 直连 github.com 排首位 (P0-08 供应链加固): 摘要只信官方直连源, 第三方反代
+#: 仅在已拿到官方独立 SHA-256 锚点后作大文件下载加速。api.github.com 只直连。
 _GITHUB_PREFIXES = (
-    "https://github.i3.pub/",
     "",
+    "https://github.i3.pub/",
     "https://gh-proxy.com/",
     "https://hk.gh-proxy.com/",
 )
@@ -85,7 +85,7 @@ def _release_from_api(core: str, version: str, release: dict) -> dict:
         digest = asset.get("digest") or ""
         size = asset.get("size") or 0
         if re.fullmatch(r"sha256:[a-f0-9]{64}", digest) and isinstance(size, int) and 0 < size <= MAX_ASSET:
-            return {"version": latest, "digest": digest[7:], "size": size,
+            return {"version": latest, "digest": digest[7:], "size": size, "digest_source": "api",
                     "url": f"https://github.com/{repo}/releases/download/{tag}/{name}"}
     msg = "上游未提供与本机架构匹配且带 SHA-256 的发行包"
     raise ValueError(msg)
@@ -109,18 +109,6 @@ def _redirect_location(url: str, timeout: int) -> str:
         # 响应头被截断: 当作"没读到跳转", 让调用方换下一个镜像, 而不是炸穿。
         return ""
     return ""
-
-
-def _read_mirrored(url: str, timeout: int, limit: int) -> bytes:
-    last: Exception | None = None
-    for candidate in _candidates(url):
-        try:
-            with _request(candidate, timeout) as response:
-                return response.read(limit)
-        except (OSError, http.client.HTTPException) as exc:  # noqa: PERF203
-            last = exc
-    msg = "镜像与直连都读不到发行文件"
-    raise OSError(msg) from last
 
 
 def _content_length(url: str) -> int:
@@ -153,19 +141,30 @@ def _latest_tag(repo: str) -> str:
     raise OSError(msg) from last
 
 
+def _read_direct(url: str, timeout: int, limit: int) -> bytes:
+    """只直连官方源读取校验摘要文件 (绝不经第三方反代取摘要, P0-08 fail-closed)。."""
+    with _request(url, timeout) as response:
+        return response.read(limit)
+
+
 def _digest_for(core: str, repo: str, tag: str, asset: str) -> str:
+    """从官方 github.com 直连获取 SHA-256 摘要; 直连失败即 fail-closed 拒绝安装。."""
     base = f"https://github.com/{repo}/releases/download/{tag}"
-    if core == "xray":
-        text = _read_mirrored(f"{base}/{asset}.dgst", 8, 4096).decode("utf-8", "replace")
-        match = re.search(r"SHA2-256=\s*([0-9a-fA-F]{64})", text)
-        if match:
-            return match.group(1).lower()
-    else:
-        text = _read_mirrored(f"{base}/hashes.txt", 8, 1024 * 1024).decode("utf-8", "replace")
-        for line in text.splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and parts[1].endswith("/" + asset) and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):  # noqa: PLR2004
-                return parts[0].lower()
+    try:
+        if core == "xray":
+            text = _read_direct(f"{base}/{asset}.dgst", 8, 4096).decode("utf-8", "replace")
+            match = re.search(r"SHA2-256=\s*([0-9a-fA-F]{64})", text)
+            if match:
+                return match.group(1).lower()
+        else:
+            text = _read_direct(f"{base}/hashes.txt", 8, 1024 * 1024).decode("utf-8", "replace")
+            for line in text.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].endswith("/" + asset) and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):  # noqa: PLR2004
+                    return parts[0].lower()
+    except (OSError, http.client.HTTPException) as exc:
+        msg = "无法直连 GitHub 官方源获取 SHA-256 摘要，为防供应链篡改已拒绝仅凭第三方镜像自动安装"  # noqa: RUF001
+        raise ValueError(msg) from exc
     msg = "上游未提供与本机架构匹配且带 SHA-256 的发行包"
     raise ValueError(msg)
 
@@ -190,7 +189,9 @@ def _release_from_github(core: str, version: str) -> dict:
         except (OSError, ValueError) as exc:
             last = exc
             continue
-        return {"version": latest, "digest": digest, "size": size, "url": url}
+        return {"version": latest, "digest": digest, "size": size, "digest_source": "direct", "url": url}
+    if isinstance(last, ValueError) and "第三方镜像" in str(last):
+        raise last
     msg = "上游未提供与本机架构匹配且带 SHA-256 的发行包"
     raise ValueError(msg) from last
 
@@ -394,6 +395,11 @@ def run(core: str, version: str, job_id: str) -> bool:  # noqa: C901, PLR0912, P
         step(0)
         Path(config.paths()["update_log"]).write_text("", encoding="utf-8")
         release = _release(core, version)
+        if release.get("digest_source") not in {"api", "direct"} or not re.fullmatch(
+            r"[0-9a-f]{64}", str(release.get("digest") or ""),
+        ):
+            msg = "缺少来自 GitHub 官方源的独立 SHA-256 锚点，已拒绝自动安装核心"  # noqa: RUF001
+            raise ValueError(msg)  # noqa: TRY301
         with tempfile.TemporaryDirectory(prefix=".zp-core-", dir=binary.parent) as workspace:
             asset = Path(workspace) / "asset"
             candidate = Path(workspace) / binary.name

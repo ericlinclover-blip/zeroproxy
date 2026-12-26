@@ -155,12 +155,140 @@ async def _raw_request_body(request: Request) -> bytes:
     """
     return await request.body()
 
-def _restore_validate(state: dict) -> str:  # noqa: C901, PLR0911
-    """恢复前把会直接进生成器的字段重新校验一遍 (P2-3)。.
+_RESTORE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_RESTORE_KEY_RE = re.compile(r"^[A-Za-z0-9+/_-]{16,128}={0,2}$")
+_RESTORE_SHORT_ID_RE = re.compile(r"^[0-9a-fA-F]{0,16}$")
+_RESTORE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~/%-]{1,128}$")
+
+
+def _valid_host_token(host: str) -> bool:
+    if not host or _RESTORE_CTRL_RE.search(host):
+        return False
+    cleaned = host.strip().lower()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    return bool(_DOMAIN_RE.match(cleaned) or _is_ip(cleaned))
+
+
+def _restore_validate_reality(state: dict) -> str:  # noqa: PLR0911
+    reality = state.get("reality") or {}
+    if not isinstance(reality, dict):
+        return "备份里的 reality 应为对象"
+    sni = str(reality.get("server_name") or "").strip().lower()
+    if sni and (_RESTORE_CTRL_RE.search(sni) or not _SNI_RE.match(sni)):
+        return f"备份里的 reality.server_name 不合法: {sni[:60]!r}"
+    dest = str(reality.get("dest") or "").strip()
+    if dest:
+        if _RESTORE_CTRL_RE.search(dest) or ":" not in dest:
+            return f"备份里的 reality.dest 不合法: {dest[:60]!r}"
+        d_host, _, d_port = dest.rpartition(":")
+        if not _valid_host_token(d_host) or not d_port.isdigit() or not 1 <= int(d_port) <= 65535:  # noqa: PLR2004
+            return f"备份里的 reality.dest 不合法: {dest[:60]!r}"
+    short_id = str(reality.get("short_id") or "")
+    if _RESTORE_CTRL_RE.search(short_id) or not _RESTORE_SHORT_ID_RE.fullmatch(short_id):
+        return "备份里的 reality.short_id 不合法 (须为 0-16 位十六进制)"
+    for key_field in ("private_key", "public_key"):
+        val = str(reality.get(key_field) or "")
+        if val and (_RESTORE_CTRL_RE.search(val) or not _RESTORE_KEY_RE.fullmatch(val)):
+            return f"备份里的 reality.{key_field} 含非法字符"
+    return ""
+
+
+def _restore_validate_masquerade_xhttp(state: dict) -> str:  # noqa: PLR0911
+    masq = state.get("hysteria_masquerade")
+    if masq is not None:
+        if not isinstance(masq, dict):
+            return "备份里的 hysteria_masquerade 应为对象"
+        url = str(masq.get("url") or "").strip()
+        if url and (_RESTORE_CTRL_RE.search(url) or not _URL_RE.match(url)):
+            return f"备份里的 hysteria_masquerade.url 不合法: {url[:80]!r}"
+
+    xcfg = state.get("xhttp")
+    if xcfg is not None:
+        if not isinstance(xcfg, dict):
+            return "备份里的 xhttp 应为对象"
+        mode = str(xcfg.get("mode") or "auto").strip()
+        if mode and mode not in xray_config.XHTTP_MODES:
+            return f"备份里的 xhttp.mode 不合法: {mode[:40]!r}"
+        xmux = str(xcfg.get("xmux") or "off").strip()
+        if xmux and xmux not in xray_config.XHTTP_XMUX_PROFILES:
+            return f"备份里的 xhttp.xmux 不合法: {xmux[:40]!r}"
+        xpath = str(xcfg.get("path") or "").strip()
+        if xpath and (_RESTORE_CTRL_RE.search(xpath) or not _RESTORE_PATH_RE.fullmatch(xpath)):
+            return f"备份里的 xhttp.path 不合法: {xpath[:60]!r}"
+        xhost = str(xcfg.get("host") or "").strip()
+        if xhost and not _valid_host_token(xhost):
+            return f"备份里的 xhttp.host 不合法: {xhost[:60]!r}"
+    return ""
+
+
+def _restore_validate_chain(state: dict) -> str:  # noqa: C901, PLR0911, PLR0912
+    chain_cfg = state.get("chain")
+    if chain_cfg is None:
+        return ""
+    if not isinstance(chain_cfg, dict):
+        return "备份里的 chain 应为对象"
+    exit_cfg = chain_cfg.get("exit")
+    if exit_cfg is not None:
+        if not isinstance(exit_cfg, dict):
+            return "备份里的 chain.exit 应为对象"
+        for port_key in ("port", "hy_port"):
+            raw_port = exit_cfg.get(port_key)
+            if raw_port in (None, "", 0):
+                continue
+            try:
+                p_val = int(raw_port)
+            except (TypeError, ValueError):
+                return f"备份里的 chain.exit.{port_key} 不是整数"
+            if not 1 <= p_val <= 65535:  # noqa: PLR2004
+                return f"备份里的 chain.exit.{port_key} 超出范围"
+        for host_key in ("sni", "hy_sni"):
+            val = str(exit_cfg.get(host_key) or "").strip()
+            if val and not _valid_host_token(val):
+                return f"备份里的 chain.exit.{host_key} 不合法"
+        for sec_key in ("uuid", "hy_pw", "private_key", "public_key", "short_id"):
+            val = str(exit_cfg.get(sec_key) or "")
+            if val and _RESTORE_CTRL_RE.search(val):
+                return f"备份里的 chain.exit.{sec_key} 含非法控制字符"
+    entries = chain_cfg.get("entries") or []
+    if not isinstance(entries, list):
+        return "备份里的 chain.entries 应为列表"
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            return f"备份里的 chain.entries[{idx}] 应为对象"
+        host = str(entry.get("host") or "").strip()
+        if host and not _valid_host_token(host):
+            return f"备份里的 chain.entries[{idx}].host 不合法: {host[:60]!r}"
+        for port_key in ("port", "local_port", "hy_port", "hy_socks_port"):
+            raw_port = entry.get(port_key)
+            if raw_port in (None, "", 0):
+                continue
+            try:
+                p_val = int(raw_port)
+            except (TypeError, ValueError):
+                return f"备份里的 chain.entries[{idx}].{port_key} 不是整数"
+            if not 1 <= p_val <= 65535:  # noqa: PLR2004
+                return f"备份里的 chain.entries[{idx}].{port_key} 超出范围"
+        for host_key in ("sni", "hy_sni", "ws_host"):
+            val = str(entry.get(host_key) or "").strip()
+            if val and not _valid_host_token(val):
+                return f"备份里的 chain.entries[{idx}].{host_key} 不合法"
+        ws_path = str(entry.get("ws_path") or "").strip()
+        if ws_path and (_RESTORE_CTRL_RE.search(ws_path) or not _RESTORE_PATH_RE.fullmatch(ws_path)):
+            return f"备份里的 chain.entries[{idx}].ws_path 不合法"
+        for text_key in ("id", "name", "transport", "uuid", "public_key", "short_id", "hy_pw", "hy_cert_sha256"):
+            raw_val = entry.get(text_key)
+            if raw_val is not None and (not isinstance(raw_val, str) or _RESTORE_CTRL_RE.search(raw_val)):
+                return f"备份里的 chain.entries[{idx}].{text_key} 含非法控制字符"
+    return ""
+
+
+def _restore_validate(state: dict) -> str:  # noqa: C901, PLR0911, PLR0912
+    """恢复前把会直接进生成器的字段重新校验一遍 (P2-3 / P0-06)。.
 
     备份是外部输入: "校验和过了"只能说明文件完整 (校验和算法是公开的, 不是签名)。
-    这些字段会被原样拼进 nginx / Xray / Hysteria 配置, 所以恢复路径上必须和
-    手工改设置走同一套门槛。.
+    这些字段会被原样拼进 nginx / Xray / Hysteria / WireGuard 配置, 所以恢复路径上
+    必须和手工改设置走同一套门槛。.
     .
     """
     domain = str(state.get("domain") or "").strip().lower()
@@ -197,6 +325,16 @@ def _restore_validate(state: dict) -> str:  # noqa: C901, PLR0911
         resolved = os.path.abspath(value)
         if not resolved.startswith(allowed_roots):
             return f"备份里的证书路径 {key} 不在允许目录内: {resolved[:80]!r}"
+
+    for validator in (
+        wireguard.validate_state,
+        _restore_validate_reality,
+        _restore_validate_masquerade_xhttp,
+        _restore_validate_chain,
+    ):
+        problem = validator(state)
+        if problem:
+            return problem
     return ""
 
 @router.post("/api/restore")

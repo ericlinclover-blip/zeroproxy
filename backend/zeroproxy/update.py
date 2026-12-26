@@ -53,7 +53,7 @@ _MIRRORS = (
     "https://fastly.jsdelivr.net/gh/{repo}@{ref}/backend/zeroproxy/__init__.py",
 )
 
-_VERSION_RE = re.compile(r"""__version__\s*=\s*["']([0-9][^"']*)["']""")
+_VERSION_RE = re.compile(r"""__version__\s*=\s*["'](\d+\.\d+\.\d+(?:[._-][0-9A-Za-z._-]{1,24})?)["']""")
 
 #: 版本检查结果缓存 (避免每次打开面板都出网)
 CHECK_TTL = 600

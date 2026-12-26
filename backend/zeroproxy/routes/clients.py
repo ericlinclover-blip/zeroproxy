@@ -959,36 +959,65 @@ def client_core_binary(arch: str, request: Request) -> Any:  # noqa: ANN401, ARG
     )
 
 @router.get("/c/agent/bin/{arch}")
-def client_agent_binary(arch: str, request: Request) -> Any:  # noqa: ANN401, ARG001
-    """本地控制面二进制 (zpcore, .gz)。匿名可达 —— 与内核同一条路。.
+def client_agent_binary(arch: str, request: Request) -> Any:  # noqa: ANN401, ARG001, PLR0911
+    """本地控制面二进制 (zpcore, .gz)。匿名可达 —— 与内核同一条路 (P0-07 非阻塞异步拉取)。.
 
-    装机时路由器还没有任何凭据可用, 而这份东西里不含任何机密 (一个 HTTP 服务 + 一层
-    令牌校验), 泄露它拿不到任何东西 —— 与 /c/bin 的内核完全是同一类东西。
-
-    它是**可选件**: 面板两都没有某一档时回 404 + 一句人话, 路由器据此走原来的界面路径
-    (固件 Web 服务 / busybox httpd), 装机不会因此失败。产物由 scripts/build-agent.sh
-    生成到 client/agent/dist/; 制品出 git 之后, 面板服务器惰性从 GitHub Release 资产
-    拉取并缓存到 data/client/zpcore (与 mac dmg 同一套先例, 见 router_client 的
-    zpcore 惰性拉取段) —— 两条路任意一条备好了这一档, 装机就照常拿到它。.
-    .
+    仅在面板已完成初始化 (`configured`) 且目标属于 `RELEASE_ARCHES` 时才允许触发后台惰性拉取:
+      * 已有本地 dist/ 或缓存 → 直接 200 返回 FileResponse;
+      * 首次缺失 → 后台守护线程异步拉取, 立刻返回 503 + Retry-After (不阻塞请求线程池);
+      * 拉取失败后进入 60-300s 负缓存退避 → 直接返回 404 人话 + Retry-After, 路由器自动降级。
     """
+    state = load_state()
+    if not state["configured"]:
+        return _err("面板尚未初始化", 409)
     arch = (arch or "").strip().lower()
     if arch not in router_client.ARCHES:
         return _err(f"不支持的架构: {arch}", 404)
-    if not router_client.agent_ready(arch):
+    if router_client.agent_cached_ready(arch):
+        path = router_client.agent_file(arch)
+        return FileResponse(
+            path,
+            media_type="application/gzip",
+            headers={"cache-control": "no-store", **_file_sha_header(path)},
+            filename=os.path.basename(path),
+        )
+    if arch not in router_client.RELEASE_ARCHES:
         return _err(
             f"这台面板没有准备 {arch} 这一档本地控制面 (zpcore, 可选件)。"
-            "面板服务器需要能出网到 GitHub 才能从 Release 资产拉取; "
+            "官方 Release 未提供该架构; "
             "也可以在面板上跑一次 scripts/build-agent.sh 并把 client/agent/dist/ 一起部署。"
             "没有它不影响代理 —— 路由器会用原来的界面路径。",
             404,
         )
-    path = router_client.agent_file(arch)
-    return FileResponse(
-        path,
-        media_type="application/gzip",
-        headers={"cache-control": "no-store", **_file_sha_header(path)},
-        filename=os.path.basename(path),
+    fetch_state = router_client.ensure_agent_async(arch)
+    if fetch_state.get("state") == "ready" and router_client.agent_cached_ready(arch):
+        path = router_client.agent_file(arch)
+        return FileResponse(
+            path,
+            media_type="application/gzip",
+            headers={"cache-control": "no-store", **_file_sha_header(path)},
+            filename=os.path.basename(path),
+        )
+    if fetch_state.get("state") == "downloading":
+        retry_after = str(fetch_state.get("retry_after") or 5)
+        return Response(
+            router_client.agent_pending_text(arch) + "\n",
+            status_code=503,
+            media_type="text/plain; charset=utf-8",
+            headers={"retry-after": retry_after, "cache-control": "no-store"},
+        )
+    retry_after = str(fetch_state.get("retry_after") or router_client.AGENT_RETRY_BASE)
+    return JSONResponse(
+        {
+            "error": (
+                f"这台面板没有准备 {arch} 这一档本地控制面 (zpcore, 可选件)。"
+                "面板服务器需要能出网到 GitHub 才能从 Release 资产拉取; "
+                "也可以在面板上跑一次 scripts/build-agent.sh 并把 client/agent/dist/ 一起部署。"
+                "没有它不影响代理 —— 路由器会用原来的界面路径。"
+            ),
+        },
+        status_code=404,
+        headers={"retry-after": retry_after, "cache-control": "no-store"},
     )
 
 

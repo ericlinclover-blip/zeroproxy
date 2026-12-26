@@ -1688,11 +1688,17 @@ def test_local_control_plane_is_distributed_like_the_core(tmp_path: Any, monkeyp
     empty = tmp_path / "dist"
     empty.mkdir()
     monkeypatch.setattr(router_client, "agent_dir", lambda: str(empty))
-    # 惰性拉取关掉: 本用例只验「两都没有 → 404 / 有 → 原样发」, 不打真网络
+    # 惰性拉取关掉: 首次缺失走非阻塞后台拉取 (503 Retry-After), 失败后进负缓存返回 404 人话 (P0-07)
     monkeypatch.setattr(router_client, "_zpcore_fetch", lambda arch: False)  # noqa: ARG005
 
-    # 没有制品: 404 + 一句能照着做的说明 (而不是一个空响应)  # noqa: ERA001
-    res = client.get("/c/agent/bin/arm64")
+    first = client.get("/c/agent/bin/arm64")
+    assert first.status_code == 503 and first.headers.get("retry-after")  # noqa: PLR2004, PT018, S101
+    # 等待后台拉取线程落完负缓存
+    deadline = time.time() + 2.0
+    res = first
+    while time.time() < deadline and res.status_code == 503:  # noqa: PLR2004
+        time.sleep(0.02)
+        res = client.get("/c/agent/bin/arm64")
     assert res.status_code == 404  # noqa: PLR2004, S101
     assert "可选件" in res.json()["error"] and "build-agent" in res.json()["error"]  # noqa: PT018, S101
     assert client.get("/c/agent/bin/pdp11").status_code == 404  # noqa: PLR2004, S101

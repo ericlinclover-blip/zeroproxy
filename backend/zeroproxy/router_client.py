@@ -2366,6 +2366,18 @@ AGENT_VERSION = os.environ.get("ZP_AGENT_VERSION", "1.4.4")
 #: 小于这个大小的一律不当二进制 (一份正常的 zpcore.gz 约 2.5 MB)。演练里可以用
 #: ZP_AGENT_MIN_BYTES 调低。
 AGENT_MIN_BYTES = _env_int("ZP_AGENT_MIN_BYTES", str(256 << 10))
+#: 单次拉取 zpcore 的硬体上限 (32 MiB; 防恶意上游/反代打满磁盘或内存)。
+AGENT_MAX_BYTES = _env_int("ZP_AGENT_MAX_BYTES", str(32 << 20))
+#: GitHub Release 实际发布的 6 档 zpcore 架构 (与 dist/SHA256SUMS 对齐)。
+#: 其余架构不触发上游拉取, 防止匿名请求刷缺档耗尽线程池 (P0-07)。
+RELEASE_ARCHES: frozenset[str] = frozenset({"amd64", "arm64", "armv6", "armv7", "mips", "mipsle"})
+#: 拉取失败负缓存指数退避: 60s → 120s → 240s → 300s 封顶。
+AGENT_RETRY_BASE = _env_int("ZP_AGENT_RETRY_BASE", "60")
+AGENT_RETRY_MAX = _env_int("ZP_AGENT_RETRY_MAX", "300")
+AGENT_WEDGED_SECONDS = _env_int("ZP_AGENT_WEDGED_SECONDS", "420")
+
+AGENT_STATE_LOCK = threading.Lock()
+AGENT_STATE: dict[tuple[str, str], dict] = {}
 
 
 def agent_dir() -> str:
@@ -2393,17 +2405,125 @@ def agent_file(arch: str) -> str:
     return dist
 
 
-def agent_ready(arch: str) -> bool:
-    """某一档就绪没有: dist/ 或缓存里有 → True; 都没有 → 触发一次惰性拉取。.
+def _agent_state_key(arch: str) -> tuple[str, str]:
+    return (paths()["home"], arch)
 
-    惰性拉取是唯一的网络出口 (候选地址见 zpcore_candidate_urls); 失败就回 False ——
-    路由降级成人话 404, 路由器走原来的界面路径, 装机不会因此失败。
+
+def agent_cached_ready(arch: str) -> bool:
+    """纯本地检查: dist/ 或 data/ 缓存已就绪 → True; 不触发任何网络访问。."""
+    if arch not in ARCHES:
+        return False
+    return _agent_size(agent_file(arch)) >= AGENT_MIN_BYTES
+
+
+def _record_agent_failure(arch: str, error: str) -> dict:
+    now = time.time()
+    key = _agent_state_key(arch)
+    with AGENT_STATE_LOCK:
+        prev = AGENT_STATE.get(key) or {}
+        failures = int(prev.get("failures") or 0) + 1
+        backoff = min(AGENT_RETRY_MAX, AGENT_RETRY_BASE * (2 ** (failures - 1)))
+        entry = {
+            "state": "error",
+            "failures": failures,
+            "error": error,
+            "failed_at": now,
+            "retry_at": now + backoff,
+            "retry_after": int(backoff),
+        }
+        AGENT_STATE[key] = entry
+        return dict(entry)
+
+
+def _record_agent_ready(arch: str) -> None:
+    key = _agent_state_key(arch)
+    with AGENT_STATE_LOCK:
+        AGENT_STATE[key] = {"state": "ready", "failures": 0}
+
+
+def agent_pending_text(arch: str) -> str:
+    """后台拉取 zpcore 期间返回给路由器的可读状态文案 (配合 503 Retry-After)。."""
+    key = _agent_state_key(arch)
+    with AGENT_STATE_LOCK:
+        entry = dict(AGENT_STATE.get(key) or {})
+    if entry.get("state") == "downloading":
+        return (
+            f"面板正在后台从 Release 拉取 {arch} 档本地控制面 (zpcore {AGENT_VERSION}), "
+            "请稍候重试; 若暂不可用路由器会自动沿用原界面路径。"
+        )
+    if entry.get("state") == "error":
+        return f"面板拉取 {arch} 档本地控制面失败: {entry.get('error') or '上游不可达'}"
+    return f"面板正在准备 {arch} 档本地控制面, 请稍后重试。"
+
+
+def ensure_agent_async(arch: str) -> dict:
+    """非阻塞确保 zpcore 正在后台拉取 (P0-07)。.
+
+    - 非 RELEASE_ARCHES: 直接返回 unsupported (绝不发上游请求);
+    - 已缓存: 直接返回 ready;
+    - 正在下载: 返回 downloading + retry_after=5;
+    - 负缓存退避期内: 直接返回 error + 剩余 retry_after (不重打上游);
+    - 否则起后台守护线程执行 _zpcore_fetch, 请求线程立刻返回 503。
     """
+    if arch not in RELEASE_ARCHES:
+        return {"state": "unsupported", "retry_after": 0}
+    if agent_cached_ready(arch):
+        _record_agent_ready(arch)
+        return {"state": "ready", "retry_after": 0}
+    now = time.time()
+    key = _agent_state_key(arch)
+    with AGENT_STATE_LOCK:
+        entry = AGENT_STATE.get(key) or {}
+        wedged = (
+            entry.get("state") == "downloading"
+            and (now - float(entry.get("started") or 0)) > AGENT_WEDGED_SECONDS
+        )
+        if entry.get("state") == "downloading" and not wedged:
+            return {"state": "downloading", "retry_after": 5}
+        if entry.get("state") == "error":
+            remaining = float(entry.get("retry_at") or 0) - now
+            if remaining > 0:
+                return {
+                    "state": "error",
+                    "retry_after": max(1, int(remaining)),
+                    "error": str(entry.get("error") or ""),
+                }
+        AGENT_STATE[key] = {
+            "state": "downloading",
+            "started": now,
+            "failures": int(entry.get("failures") or 0),
+        }
+
+    def _worker() -> None:
+        try:
+            ok = _zpcore_fetch(arch)
+        except Exception as exc:  # noqa: BLE001
+            _record_agent_failure(arch, str(exc))
+            return
+        if ok:
+            _record_agent_ready(arch)
+        else:
+            _record_agent_failure(arch, "候选地址拉取失败或校验未通过")
+
+    threading.Thread(target=_worker, name=f"zp-agent-{arch}", daemon=True).start()
+    return {"state": "downloading", "retry_after": 5}
+
+
+def agent_ready(arch: str) -> bool:
+    """某一档就绪没有: dist/ 或缓存里有 → True; 仅 RELEASE_ARCHES 触发同步拉取并更新负缓存。."""
     if arch not in ARCHES:
         return False
     if _agent_size(agent_file(arch)) >= AGENT_MIN_BYTES:
+        _record_agent_ready(arch)
         return True
-    return _zpcore_fetch(arch)
+    if arch not in RELEASE_ARCHES:
+        return False
+    ok = _zpcore_fetch(arch)
+    if ok:
+        _record_agent_ready(arch)
+    else:
+        _record_agent_failure(arch, "候选地址拉取失败或校验未通过")
+    return ok
 
 
 def cached_agents() -> list[dict]:
@@ -2469,11 +2589,16 @@ def zpcore_candidate_urls(arch: str) -> list[str]:
 
 
 def _zpcore_download(url: str, dest: str) -> bool:
-    """把一个候选地址下载到 dest; gzip 魔数 + 体积闸门都过了才算成功。."""
+    """把一个候选地址下载到 dest; gzip 魔数 + 上下体积闸门 (<= AGENT_MAX_BYTES) 都过了才算成功。."""
+    written = 0
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})  # noqa: S310
         with urllib.request.urlopen(req, timeout=90) as resp, open(dest, "wb") as fh:  # noqa: PTH123, S310
             while chunk := resp.read(262144):
+                written += len(chunk)
+                if written > AGENT_MAX_BYTES:
+                    supply_log(f"zpcore 下载超过体积上限 ({AGENT_MAX_BYTES} B): {url} —— 中止")
+                    return False
                 fh.write(chunk)
     except (http.client.HTTPException, urllib.error.URLError, OSError, TimeoutError):
         return False
@@ -2481,9 +2606,11 @@ def _zpcore_download(url: str, dest: str) -> bool:
         with open(dest, "rb") as fh:  # noqa: PTH123
             if fh.read(2) != b"\x1f\x8b":
                 return False
-        return os.path.getsize(dest) >= AGENT_MIN_BYTES  # noqa: PTH202
+        size = os.path.getsize(dest)  # noqa: PTH202
     except OSError:
         return False
+    else:
+        return AGENT_MIN_BYTES <= size <= AGENT_MAX_BYTES
 
 
 def _zpcore_fetch(arch: str) -> bool:  # noqa: PLR0911

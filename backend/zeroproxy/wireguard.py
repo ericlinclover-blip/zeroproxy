@@ -50,6 +50,142 @@ ONE_TIME_TTL = 10 * 60
 MAX_ONE_TIME = 32
 
 _NAME_RE = re.compile(r"[\x00-\x1f\x7f]")
+#: WireGuard 32 字节 Base64 密钥正则 (44 字符标准编码, 无空白与控制字符)
+_WG_KEY_RE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+_CONF_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def validate_wg_key(value: Any, label: str = "WireGuard 密钥") -> str:  # noqa: ANN401
+    """严格校验 32 字节标准 Base64 WireGuard 密钥 (拒绝空白/换行/控制字符)。."""
+    if not isinstance(value, str):
+        msg = f"{label}不是字符串"
+        raise ValueError(msg)  # noqa: TRY004
+    if _CONF_CTRL_RE.search(value) or value != value.strip() or not _WG_KEY_RE.fullmatch(value):
+        msg = f"{label}格式非法 (须为标准 32 字节 Base64 密钥且不含换行或空白)"
+        raise ValueError(msg)
+    try:
+        raw = base64.b64decode(value.encode("ascii"), validate=True)
+    except (ValueError, TypeError) as exc:
+        msg = f"{label} Base64 校验失败"
+        raise ValueError(msg) from exc
+    if len(raw) != 32:  # noqa: PLR2004
+        msg = f"{label}解码长度须为 32 字节"
+        raise ValueError(msg)
+    return value
+
+
+def _sanitize_conf_comment(text: Any) -> str:  # noqa: ANN401
+    """清理 wg0.conf 注释行文本, 彻底剔除换行与所有控制字符防 INI 段落注入。."""
+    cleaned = _CONF_CTRL_RE.sub(" ", str(text or ""))
+    return " ".join(cleaned.split())[:64] or "peer"
+
+
+def _validate_conf_line_value(label: str, value: str) -> str:
+    """确保写入 wg0.conf 的任意字段值严格单行且无控制字符。."""
+    if not isinstance(value, str) or _CONF_CTRL_RE.search(value):
+        msg = f"WireGuard 配置项 {label} 含非法控制字符或换行"
+        raise ValueError(msg)
+    return value
+
+
+def validate_state(state: dict) -> str:  # noqa: C901, PLR0911, PLR0912, PLR0915
+    """校验 state['wireguard'] 全量字段 (供备份恢复等外部输入入口调用)。返回错误说明或空串。."""
+    wg = state.get("wireguard")
+    if wg is None:
+        return ""
+    if not isinstance(wg, dict):
+        return "备份里的 wireguard 不合法 (应为对象)"
+    try:
+        port = int(wg.get("port") or DEFAULT_PORT)
+    except (TypeError, ValueError):
+        return "备份里的 wireguard.port 不是整数"
+    if not 1 <= port <= 65535:  # noqa: PLR2004
+        return f"备份里的 wireguard.port={port} 超出范围 (1-65535)"
+    try:
+        mtu = int(wg.get("mtu") or DEFAULT_MTU)
+    except (TypeError, ValueError):
+        return "备份里的 wireguard.mtu 不是整数"
+    if not 576 <= mtu <= 65535:  # noqa: PLR2004
+        return f"备份里的 wireguard.mtu={mtu} 超出范围 (576-65535)"
+    for field_name, v6 in (("subnet", False), ("ipv6_subnet", True)):
+        raw_net = wg.get(field_name)
+        if not raw_net:
+            continue
+        if not isinstance(raw_net, str) or _CONF_CTRL_RE.search(raw_net):
+            return f"备份里的 wireguard.{field_name} 含非法字符"
+        try:
+            net = ipaddress.ip_network(raw_net.strip(), strict=False)
+        except ValueError:
+            return f"备份里的 wireguard.{field_name} 不是合法网段"
+        if (net.version == 6) != v6:  # noqa: PLR2004
+            return f"备份里的 wireguard.{field_name} 地址族不匹配"
+    dns = wg.get("dns")
+    if dns is not None and dns != "":
+        if not isinstance(dns, str) or _CONF_CTRL_RE.search(dns):
+            return "备份里的 wireguard.dns 含非法字符"
+        for item in (part.strip() for part in dns.split(",") if part.strip()):
+            try:
+                ipaddress.ip_address(item)
+            except ValueError:  # noqa: PERF203
+                return f"备份里的 wireguard.dns 含非法地址: {item[:40]!r}"
+    for key_field in ("server_private_key", "server_public_key"):
+        val = wg.get(key_field)
+        if val or wg.get("enabled"):
+            if not val:
+                return f"备份里启用了 wireguard 但缺少 {key_field}"
+            try:
+                validate_wg_key(val, f"wireguard.{key_field}")
+            except ValueError as exc:
+                return f"备份里的 {exc}"
+    peer_list = wg.get("peers")
+    if peer_list is not None:
+        if not isinstance(peer_list, list):
+            return "备份里的 wireguard.peers 应为列表"
+        for idx, peer in enumerate(peer_list):
+            if not isinstance(peer, dict):
+                return f"备份里的 wireguard.peers[{idx}] 应为对象"
+            for text_key in ("id", "name"):
+                raw_text = peer.get(text_key)
+                if raw_text is not None and (not isinstance(raw_text, str) or _CONF_CTRL_RE.search(raw_text)):
+                    return f"备份里的 wireguard.peers[{idx}].{text_key} 含换行或控制字符"
+            pub = peer.get("public_key")
+            if pub or peer.get("enabled", True):
+                try:
+                    validate_wg_key(pub, f"wireguard.peers[{idx}].public_key")
+                except ValueError as exc:
+                    return f"备份里的 {exc}"
+            psk = peer.get("preshared_key")
+            if psk:
+                try:
+                    validate_wg_key(psk, f"wireguard.peers[{idx}].preshared_key")
+                except ValueError as exc:
+                    return f"备份里的 {exc}"
+            addr4 = peer.get("address")
+            if addr4:
+                if not isinstance(addr4, str) or _CONF_CTRL_RE.search(addr4):
+                    return f"备份里的 wireguard.peers[{idx}].address 含非法字符"
+                try:
+                    ipaddress.IPv4Address(addr4.split("/", 1)[0].strip())
+                except ValueError:
+                    return f"备份里的 wireguard.peers[{idx}].address 非法"
+            addr6 = peer.get("address6")
+            if addr6:
+                if not isinstance(addr6, str) or _CONF_CTRL_RE.search(addr6):
+                    return f"备份里的 wireguard.peers[{idx}].address6 含非法字符"
+                try:
+                    ipaddress.IPv6Address(addr6.split("/", 1)[0].strip())
+                except ValueError:
+                    return f"备份里的 wireguard.peers[{idx}].address6 非法"
+            allowed = peer.get("allowed_ips")
+            if allowed:
+                if not isinstance(allowed, str) or _CONF_CTRL_RE.search(allowed):
+                    return f"备份里的 wireguard.peers[{idx}].allowed_ips 含非法字符"
+                for cidr in (c.strip() for c in allowed.split(",") if c.strip()):
+                    try:
+                        ipaddress.ip_network(cidr, strict=False)
+                    except ValueError:  # noqa: PERF203
+                        return f"备份里的 wireguard.peers[{idx}].allowed_ips 含非法网段"
+    return ""
 
 _OPERATION_LOCK = threading.RLock()
 _OPERATION_DEPTH = threading.local()
@@ -670,12 +806,23 @@ def validate_settings(state: dict) -> None:
 def _server_interface(state: dict, runtime: bool = False) -> list[str]:  # noqa: FBT001, FBT002
     wg = bucket(state)
     v4, v6 = server_addresses(state)
+    port = int(wg.get("port") or DEFAULT_PORT)
+    if not 1 <= port <= 65535:  # noqa: PLR2004
+        msg = f"WireGuard 监听端口非法: {port}"
+        raise ValueError(msg)
+    raw_priv = wg.get("server_private_key")
+    priv = (
+        validate_wg_key(raw_priv, "server_private_key")
+        if (raw_priv or wg.get("enabled"))
+        else ""
+    )
     lines: list[str] = []
     if not runtime:
-        lines.append(f"Address = {v4}" + (f", {v6}" if v6 else ""))
+        addr_line = f"{v4}" + (f", {v6}" if v6 else "")
+        lines.append(f"Address = {_validate_conf_line_value('Address', addr_line)}")
     lines += [
-        f"ListenPort = {int(wg.get('port') or DEFAULT_PORT)}",
-        f"PrivateKey = {wg.get('server_private_key')}",
+        f"ListenPort = {port}",
+        f"PrivateKey = {priv}",
     ]
     if bool(wg.get("awg_enabled")):
         lines += [
@@ -690,10 +837,15 @@ def _server_interface(state: dict, runtime: bool = False) -> list[str]:  # noqa:
             f"H4 = {int(wg.get('awg_h4') or 4)}",
         ]
     if not runtime:
-        lines.append(f"MTU = {int(wg.get('mtu') or DEFAULT_MTU)}")
+        mtu = int(wg.get("mtu") or DEFAULT_MTU)
+        if not 576 <= mtu <= 65535:  # noqa: PLR2004
+            msg = f"WireGuard MTU 非法: {mtu}"
+            raise ValueError(msg)
+        fw_path = _validate_conf_line_value("wireguard_firewall", paths()["wireguard_firewall"])
+        lines.append(f"MTU = {mtu}")
         lines += [
-            f'PostUp = "{paths()["wireguard_firewall"]}" up',
-            f'PostDown = "{paths()["wireguard_firewall"]}" down',
+            f'PostUp = "{fw_path}" up',
+            f'PostDown = "{fw_path}" down',
         ]
     return lines
 
@@ -708,15 +860,19 @@ def server_config(state: dict, runtime: bool = False) -> str:  # noqa: FBT001, F
         *_server_interface(state, runtime=runtime),
     ]
     for peer in active_peers(state):
+        safe_comment = _sanitize_conf_comment(peer.get("name") or peer.get("id"))
+        pub = validate_wg_key(peer.get("public_key"), "peer.public_key")
+        allowed = _validate_conf_line_value("AllowedIPs", _peer_allowed(peer, ipv6))
         lines += [
             "",
-            f"# {peer.get('name') or peer.get('id')}",
+            f"# {safe_comment}",
             "[Peer]",
-            f"PublicKey = {peer.get('public_key')}",
+            f"PublicKey = {pub}",
         ]
         if peer.get("preshared_key") and not peer.get("compat"):
-            lines.append(f"PresharedKey = {peer['preshared_key']}")
-        lines.append(f"AllowedIPs = {_peer_allowed(peer, ipv6)}")
+            psk = validate_wg_key(peer["preshared_key"], "peer.preshared_key")
+            lines.append(f"PresharedKey = {psk}")
+        lines.append(f"AllowedIPs = {allowed}")
     lines.append("")
     return "\n".join(lines)
 

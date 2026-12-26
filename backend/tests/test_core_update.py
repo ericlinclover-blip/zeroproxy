@@ -34,7 +34,7 @@ def test_check_uses_architecture_and_official_digest(monkeypatch: Any) -> Any:  
 
 
 def test_release_api_stays_direct_and_download_tries_mirrors_in_order(monkeypatch: Any, tmp_path: Any) -> Any:  # noqa: ANN401
-    """发行 API 只直连; 包下载按自建反代、直连的顺序回退。."""
+    """发行 API 只直连; 包下载直连 github.com 优先, 失败再按反代顺序回退 (P0-08)。."""
     digest = "a" * 64
     release = {"tag_name": "v26.11.9", "assets": [
         {"name": "Xray-linux-64.zip", "digest": "sha256:" + digest, "size": 4},
@@ -47,8 +47,8 @@ def test_release_api_stays_direct_and_download_tries_mirrors_in_order(monkeypatc
         requested.append(url)
         if "api.github.com" in url:
             return io.BytesIO(json.dumps(release).encode())
-        if url.startswith("https://github.i3.pub/"):
-            msg = "mirror down"
+        if url.startswith("https://github.com/"):
+            msg = "direct down"
             raise OSError(msg)
         return io.BytesIO(b"pack")
 
@@ -56,17 +56,18 @@ def test_release_api_stays_direct_and_download_tries_mirrors_in_order(monkeypatc
     info = core_update._release("xray", "26.11.9")  # noqa: SLF001
     assert requested == ["https://api.github.com/repos/XTLS/Xray-core/releases/tags/v26.11.9"]  # noqa: S101
     assert info["url"] == "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip"  # noqa: S101
+    assert info["digest_source"] == "api"  # noqa: S101
     dest = tmp_path / "asset"
     payload = b"pack"
     info = {**info, "size": len(payload), "digest": hashlib.sha256(payload).hexdigest()}
     core_update._download(info, dest)  # noqa: SLF001
     assert dest.read_bytes() == payload  # noqa: S101
-    assert requested[1].startswith("https://github.i3.pub/https://github.com/")  # noqa: S101
-    assert requested[2] == info["url"]  # noqa: S101
+    assert requested[1] == info["url"]  # noqa: S101
+    assert requested[2].startswith("https://github.i3.pub/https://github.com/")  # noqa: S101
 
 
-def test_release_falls_back_to_github_pages_when_api_is_down(monkeypatch: Any) -> Any:  # noqa: ANN401
-    """API 直连失败时, 用反代接得住的 github.com 发行页和校验文件, 不把 API 套上反代。."""
+def test_release_falls_back_to_direct_github_pages_when_api_is_down(monkeypatch: Any) -> Any:  # noqa: ANN401
+    """API 直连失败时可回退直连 github.com 获取摘要; 仅反代可达时必须 fail-closed 拒绝 (P0-08)。."""
     monkeypatch.setattr(core_update.platform, "machine", lambda: "x86_64")
     digest = "b" * 64
     seen: list[str] = []
@@ -80,7 +81,7 @@ def test_release_falls_back_to_github_pages_when_api_is_down(monkeypatch: Any) -
         if "api.github.com" in url:
             msg = "api blocked"
             raise OSError(msg)
-        if url.endswith(".dgst"):
+        if url.startswith("https://github.com/") and url.endswith(".dgst"):
             return io.BytesIO(f"SHA2-256= {digest}\n".encode())
         return _Resp(b"")
 
@@ -91,8 +92,9 @@ def test_release_falls_back_to_github_pages_when_api_is_down(monkeypatch: Any) -
     )
     info = core_update._release("xray")  # noqa: SLF001
     assert info["version"] == "26.11.9" and info["digest"] == digest and info["size"] == 12  # noqa: PLR2004, PT018, S101
-    assert all("api.github.com" not in url or url.startswith("https://api.github.com/") for url in seen)  # noqa: S101
-    assert any(url.startswith("https://github.i3.pub/https://github.com/") for url in seen)  # noqa: S101
+    assert info["digest_source"] == "direct"  # noqa: S101
+    assert any(url.startswith("https://github.com/") and url.endswith(".dgst") for url in seen)  # noqa: S101
+    assert not any(url.startswith("https://github.i3.pub/") and url.endswith(".dgst") for url in seen)  # noqa: S101
 
 
 def test_checksum_rejects_wrong_payload(monkeypatch: Any, tmp_path: Any) -> Any:  # noqa: ANN401
@@ -149,7 +151,7 @@ def test_upgrade_replaces_selected_binary_and_restores_old_service_on_failure(ho
     monkeypatch.setattr(core_update, "_binary", lambda _: binary)
     monkeypatch.setattr(core_update, "_managed", lambda _: True)
     monkeypatch.setattr(core_update, "_running_binary", lambda *args: True)  # noqa: ARG005
-    monkeypatch.setattr(core_update, "_release", lambda *_: {})
+    monkeypatch.setattr(core_update, "_release", lambda *_: {"digest": "a" * 64, "digest_source": "api"})
     monkeypatch.setattr(core_update, "_download", lambda _, dest: dest.write_bytes(b"new"))
     monkeypatch.setattr(services, "run", lambda cmd, **_: (
         True, "Version: v2.13.0" if Path(cmd[0]).read_bytes() == b"old" else "Version: v2.14.0",
