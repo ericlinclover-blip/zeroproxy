@@ -133,7 +133,7 @@ zeroproxy/
 │   │                        #   xray_config/hysteria_config/dae_config/nginx_config/wireguard/
 │   │                        #   geodata/share_links/chain/chain_quic/router_client/devices/...
 │   │   └── client/          # 路由器端：router-install.sh、agent/(Go zpcore)、runtime/、luci/
-│   ├── static/              # 零构建前端（JS 15,619 行 / CSS 2,916 行）：app/{lib,views,style}
+│   ├── static/              # 零构建前端（JS 17,286 行 / CSS 3,144 行）：app/{lib,views,style}
 │   ├── tests/               # pytest 35 文件（993 passed + 17 skipped，2026-12-26 实测）
 │   └── requirements*.lock   # 运行时/开发依赖锁（CI 有漂移检查）
 ├── macos/                   # Swift 客户端（Sources 5,564 行 + Tests 481 行 XCTest）+ dist/ 制品

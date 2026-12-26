@@ -159,3 +159,17 @@ body[data-view="view-setup"] .footer > :not(:first-child) { display: none; }
   .auth-steps li { flex-direction: column; gap: 6px; text-align: center; }
   .auth-steps strong { white-space: nowrap; }
 }
+@media (max-width: 600px) {
+  /* 移动端适配批 (2026-12-26): 登录输入框 14.5px → 16px, 防 iOS 聚焦缩放。
+     输入框/提交按钮高度本已 ≥44 (46/48px); 其余触控目标见 field.css 移动端批块。 */
+  .auth-form input { font-size: 16px; }
+  /* 第二轮: 登录页 footer 11px → 12px (与 body[data-view] 0,2,1 同选择器, 靠后 → 赢) */
+  body[data-view="view-login"] .footer,
+  body[data-view="view-setup"] .footer { font-size: 12px; }
+  /* 密码显示/隐藏按钮 40 → 44px (输入框高 46px, top:1px 恰好容纳) */
+  .password-toggle { height: 44px; top: 1px; }
+  /* auth-kicker 9px (≤1024 media) → 12px */
+  .auth-kicker { font-size: 12px; }
+  /* 协议徽章 10.5px → 12px */
+  .auth-protocols .badge { font-size: 12px; }
+}
