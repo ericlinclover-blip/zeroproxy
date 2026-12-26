@@ -3,7 +3,6 @@
 
 pub mod config_patch;
 pub mod credential;
-pub mod format;
 pub mod pairing;
 pub mod phase;
 pub mod routing;

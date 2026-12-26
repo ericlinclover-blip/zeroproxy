@@ -1453,8 +1453,6 @@ def _qr_response(data: str, size: int = 8, img: str = "png") -> Response:
     png.save(buf, format="PNG")
     return Response(buf.getvalue(), media_type="image/png", headers=headers)
 
-def _qr_png(data: str, size: int = 8) -> Response:
-    return _qr_response(data, size, "png")
 
 @router.get("/api/nodes/{node_id}/qr")
 def qr(node_id: str, request: Request, size: int = 8, img: str = "png") -> Any:  # noqa: ANN401

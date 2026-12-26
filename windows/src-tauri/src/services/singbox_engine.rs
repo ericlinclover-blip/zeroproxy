@@ -201,10 +201,6 @@ impl SingBoxEngine {
         }
     }
 
-    pub fn api_secret(&self) -> String {
-        self.lock().api_secret.clone()
-    }
-
     /// 定位 sing-box 二进制 (对齐 Mac locateBinary 的多候选思路)。
     /// resource_dir 由调用方传入 (Tauri app.path().resource_dir()); exe 目录与
     /// cwd 的 binaries/ 作为开发机回落; macOS 上再回落 homebrew 路径便于联调。

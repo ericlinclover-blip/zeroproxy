@@ -636,11 +636,6 @@ def verify_asset(path: str, asset: str, *, kind: str = "上游资产") -> tuple[
     return True, ""
 
 
-def _sha256_file_cached(path: str) -> str:
-    """文件摘要 (带缓存)。与 core_sha256 同一个实现, 这里是给"非内核"路径的别名。."""
-    return core_sha256(path)
-
-
 # ---------------------------------------------------------------- 本地控制面摘要
 # zpcore 的期望摘要在仓库里 (client/agent/dist/SHA256SUMS, 由 scripts/build-agent.sh 生成),
 # 不依赖网络: 它本来就是我们自己的产物, 摘要跟着制品一起进仓库。路由器端拿到面板下发的
@@ -1822,7 +1817,6 @@ PERF_MIN_BYTES = _env_int("ZP_PERF_MIN_BYTES", str(6 << 20))
 #: 一次取 dae 的总时限。它比内核小 (10 MB 的 tar.xz), 但同样是"有上限的等待"。
 PERF_DEADLINE = _env_int("ZP_PERF_DEADLINE", "300")
 PERF_SOURCE_TIMEOUT = _env_int("ZP_PERF_SOURCE_TIMEOUT", "60")
-PERF_DIRECT_BUDGET = _env_int("ZP_PERF_DIRECT_BUDGET", "25")
 
 PERF_LOCK = threading.Lock()
 PERF_STATE: dict[str, dict] = {}
@@ -1912,15 +1906,6 @@ def perf_asset_url(arch: str) -> str:
     return f"https://github.com/daeuniverse/dae/releases/download/{PERF_VERSION}/{name}"
 
 
-def cached_perf() -> list[dict]:
-    """cached_perf。."""
-    return [
-        {"arch": arch, "label": ARCH_LABEL.get(arch, arch), "size": os.path.getsize(perf_cached_file(arch))}  # noqa: PTH202
-        for arch in PERF_ASSET
-        if perf_ready(arch)
-    ]
-
-
 def _extract_dae(archive_path: str, dest_bin: str) -> tuple[bool, str]:  # noqa: C901, PLR0911, PLR0912
     """从上游的 tar.xz 里取出 dae 二进制。.
 
@@ -1929,8 +1914,6 @@ def _extract_dae(archive_path: str, dest_bin: str) -> tuple[bool, str]:  # noqa:
     "chmod +x 后一执行就报 Exec format error"要好 (真机上学过一次)。.
     .
     """
-    import tarfile  # noqa: PLC0415
-
     #: 单个成员解出来最多这么大: 压缩炸弹 (高压缩比 tar.xz, 或 tar 头虚报 size) 能把
     #: data 盘写满, 而那目录里有面板的全部状态。
     limit = 256 << 20

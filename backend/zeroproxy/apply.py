@@ -64,40 +64,49 @@ _VERIFY_POLL = 0.15
 _VERIFY_PROBE_TIMEOUT = 0.3
 
 
-def _snapshot_nginx_files() -> dict[str, bytes | None]:
-    p = paths()
-    out: dict[str, bytes | None] = {}
-    for path in (p["nginx_home"], p["nginx_etc"]):
+def _snapshot_files(names: Any) -> dict[str, tuple[str, int] | None]:  # noqa: ANN401
+    """抓取一组配置文件的内容与权限快照 (用于写入/校验失败时统一回滚)。."""
+    snapshot: dict[str, tuple[str, int] | None] = {}
+    for name in names:
         try:
-            with open(path, "rb") as fh:  # noqa: PTH123
-                out[path] = fh.read()
+            with open(name, encoding="utf-8") as fh:  # noqa: PTH123
+                snapshot[name] = (fh.read(), stat.S_IMODE(os.stat(name).st_mode))  # noqa: PTH116
         except OSError:  # noqa: PERF203
-            out[path] = None
-    return out
+            snapshot[name] = None
+    return snapshot
 
 
-def _restore_nginx_files(snapshot: dict[str, bytes | None]) -> str:
-    """恢复上一份 nginx 配置。恢复失败时返回原因, 成功返回空串。."""
+def _restore_files(snapshot: dict[str, Any]) -> list[str]:
+    """按快照恢复一组配置文件 (支持 (text, mode) 与历史 bytes 快照), 返回失败列表。."""
     errors: list[str] = []
-    for path, content in snapshot.items():
+    for name, entry in snapshot.items():
         try:
-            if content is None:
+            if entry is None:
                 with contextlib.suppress(FileNotFoundError):
-                    os.remove(path)  # noqa: PTH107
+                    os.remove(name)  # noqa: PTH107
+            elif isinstance(entry, (bytes, bytearray)):
+                os.makedirs(os.path.dirname(name), exist_ok=True)  # noqa: PTH103, PTH120
+                with open(name, "wb") as fh:  # noqa: PTH123
+                    fh.write(entry)
             else:
-                os.makedirs(os.path.dirname(path), exist_ok=True)  # noqa: PTH103, PTH120
-                with open(path, "wb") as fh:  # noqa: PTH123
-                    fh.write(content)
+                content, mode = entry
+                config.atomic_write_text(name, content, mode=mode)
         except OSError as exc:  # noqa: PERF203
-            errors.append(f"{path}: {exc}")
+            errors.append(f"{name}: {exc}")
+    return errors
+
+
+def _snapshot_nginx_files() -> dict[str, tuple[str, int] | None]:
+    p = paths()
+    return _snapshot_files((p["nginx_home"], p["nginx_etc"]))
+
+
+def _restore_nginx_files(snapshot: dict[str, Any]) -> str:
+    """恢复上一份 nginx 配置。恢复失败时返回原因, 成功返回空串。."""
+    errors = _restore_files(snapshot)
     if not errors:
         return ""
     return "恢复旧 nginx 配置失败: " + "; ".join(errors)
-
-
-def steps_recorder() -> list[dict]:
-    """steps_recorder。."""
-    return []
 
 
 def add_step(steps: list[dict], name: str, fn: Any, state: dict, timeout: int = 120) -> bool:  # noqa: ANN401
@@ -724,29 +733,11 @@ def _snapshot_generated_files() -> dict[str, tuple[str, int] | None]:
     names = {p[key] for key in ("xray_config", "hysteria_config", "nginx_home", "nginx_etc")}
     names.update(value for key, value in p.items() if key.startswith("wireguard_") and key != "wireguard_dir")
     names.update(os.path.join(p["hysteria_dir"], name) for name in ("auth.py", "auth.json"))  # noqa: PTH118
-    snapshot: dict[str, tuple[str, int] | None] = {}
-    for name in names:
-        try:
-            with open(name, encoding="utf-8") as fh:  # noqa: PTH123
-                snapshot[name] = (fh.read(), stat.S_IMODE(os.stat(name).st_mode))  # noqa: PTH116
-        except FileNotFoundError:  # noqa: PERF203
-            snapshot[name] = None
-    return snapshot
+    return _snapshot_files(names)
 
 
 def _restore_generated_files(snapshot: dict) -> list[str]:
-    errors = []
-    for name, entry in snapshot.items():
-        try:
-            if entry is None:
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(name)  # noqa: PTH107
-            else:
-                content, mode = entry
-                config.atomic_write_text(name, content, mode=mode)
-        except OSError as exc:  # noqa: PERF203
-            errors.append(f"{name}: {exc}")
-    return errors
+    return _restore_files(snapshot)
 
 
 _MISSING = object()
@@ -838,7 +829,7 @@ def _reapply_locked(state: dict, timeout: int = 0, progress: Any=None, *, restar
     面板把整条闭环放到后台跑, 就靠它给用户画实时进度。.
     .
     """
-    steps = steps_recorder()
+    steps: list[dict] = []
     # 收尾落盘要跟这份快照对比才知道"这次改了什么" (见 _save_merged)
     baseline = copy.deepcopy(state)
     previous_files = _snapshot_generated_files()

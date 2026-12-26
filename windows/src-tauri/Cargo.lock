@@ -5141,7 +5141,6 @@ checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 name = "zeroproxy-windows"
 version = "1.0.3"
 dependencies = [
- "anyhow",
  "base64 0.22.1",
  "futures-util",
  "hmac",

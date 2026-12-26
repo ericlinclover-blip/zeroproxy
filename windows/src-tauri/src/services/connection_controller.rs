@@ -281,10 +281,6 @@ impl ConnectionController {
         });
     }
 
-    pub fn engine(&self) -> &SingBoxEngine {
-        &self.engine
-    }
-
     pub fn telemetry_view(&self) -> TelemetryView {
         self.telemetry.lock().unwrap_or_else(|e| e.into_inner()).view()
     }
@@ -706,12 +702,16 @@ impl ConnectionController {
         let takeover = *state.takeover_mode.lock().unwrap();
         let client = PanelClient::new(cred.insecure_tls);
 
-        let outcome: Result<(), anyhow::Error> = async {
-            let fresh = client.fetch_singbox_config(&cred, mode).await?;
+        let outcome: Result<(), String> = async {
+            let fresh = client
+                .fetch_singbox_config(&cred, mode)
+                .await
+                .map_err(|e| e.to_string())?;
             if state.current_phase() == ConnectionPhase::Connected {
                 self.engine
                     .start(&fresh, &panel_host, takeover, self.resource_dir.as_deref())
-                    .await?;
+                    .await
+                    .map_err(|e| e.to_string())?;
                 self.write_cached_config(&fresh);
                 if matches!(takeover, TakeoverMode::SmartProxy) {
                     let extra: Vec<String> = if panel_host.is_empty() {

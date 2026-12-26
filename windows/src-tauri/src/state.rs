@@ -183,10 +183,6 @@ impl AppState {
         self.emit(app);
     }
 
-    pub fn current_service_online(&self) -> bool {
-        *self.service_online.lock().unwrap()
-    }
-
     pub fn set_credential(&self, credential: Option<DeviceCredential>) {
         *self.credential.lock().unwrap() = credential;
     }
@@ -203,12 +199,6 @@ impl AppState {
 /// 从托管状态构建快照 (tauri 命令用)。
 pub fn snapshot_of(app: &AppHandle) -> StateView {
     app.state::<AppState>().snapshot()
-}
-
-/// 把凭据装进状态 (配对成功后)。
-pub fn install_credential(app: &AppHandle, credential: DeviceCredential) {
-    let state = app.state::<AppState>();
-    state.set_credential(Some(credential));
 }
 
 #[cfg(test)]

@@ -45,20 +45,6 @@ impl RoutingMode {
             }
         }
     }
-
-    pub fn caption(&self) -> &'static str {
-        match self {
-            RoutingMode::Smart => "国内直连 · 海外高速",
-            RoutingMode::Precision => "AI / 流媒体独立落地",
-            RoutingMode::Global => "全部流量加密转发",
-        }
-    }
-
-    pub const ALL: [RoutingMode; 3] = [
-        RoutingMode::Smart,
-        RoutingMode::Precision,
-        RoutingMode::Global,
-    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -88,15 +74,6 @@ impl TakeoverMode {
             TakeoverMode::EnhancedTun => "full",
         }
     }
-
-    pub fn title(&self) -> &'static str {
-        match self {
-            TakeoverMode::SmartProxy => "无感智能代理",
-            TakeoverMode::EnhancedTun => "全局透明接管",
-        }
-    }
-
-    pub const ALL: [TakeoverMode; 2] = [TakeoverMode::SmartProxy, TakeoverMode::EnhancedTun];
 }
 
 #[cfg(test)]
@@ -119,7 +96,6 @@ mod tests {
             serde_json::from_str::<RoutingMode>("\"smart\"").unwrap(),
             RoutingMode::Smart
         );
-        assert_eq!(RoutingMode::ALL.len(), 3);
     }
 
     #[test]
@@ -140,6 +116,5 @@ mod tests {
         assert_eq!(TakeoverMode::SmartProxy.report_covered(), "apps");
         assert_eq!(TakeoverMode::EnhancedTun.report_mode(), "tun");
         assert_eq!(TakeoverMode::EnhancedTun.report_covered(), "full");
-        assert_eq!(TakeoverMode::ALL.len(), 2);
     }
 }
