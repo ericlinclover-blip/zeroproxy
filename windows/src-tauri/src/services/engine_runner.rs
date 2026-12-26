@@ -13,6 +13,20 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn configure_hidden_command(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 pub type ExitCallback = Arc<dyn Fn(i32) + Send + Sync>;
 
 struct RunnerInner {
@@ -116,7 +130,9 @@ impl EngineRunner {
         // sing-box check -c (同步调用 —— 服务侧没有异步运行时, 直接阻塞本线程即可,
         // 管道请求处理是每客户端一线程的模型, 不耽误别人)
         let check_config = config_path.to_string_lossy().into_owned();
-        let check_out = Command::new(binary)
+        let mut check_cmd = Command::new(binary);
+        configure_hidden_command(&mut check_cmd);
+        let check_out = check_cmd
             .args(["check", "-c", &check_config])
             .output()
             .map_err(|e| format!("内核校验进程失败: {e}"))?;
@@ -137,7 +153,9 @@ impl EngineRunner {
             .truncate(true)
             .open(&log_path)
             .map_err(|e| format!("打开日志失败: {e}"))?;
-        let child = Command::new(binary)
+        let mut run_cmd = Command::new(binary);
+        configure_hidden_command(&mut run_cmd);
+        let child = run_cmd
             .args(["run", "-c", config_path.to_string_lossy().as_ref()])
             .current_dir(config_path.parent().unwrap_or(Path::new(".")).to_path_buf())
             .stdout(Stdio::from(log_file.try_clone().map_err(|e| format!("日志克隆失败: {e}"))?))

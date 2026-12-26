@@ -2,7 +2,7 @@
 name = "zeroproxy-windows"
 description = "ZeroProxy Windows 客户端 (Tauri 2)"
 authors = ["ZeroProxy"]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 rust-version = "1.77"
 # tauri-cli 主二进制解析: 本 crate 有两个 bin (src/main.rs 隐式 bin +

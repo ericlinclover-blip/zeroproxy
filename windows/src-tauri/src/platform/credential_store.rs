@@ -49,18 +49,41 @@ fn legacy_json_path() -> PathBuf {
 #[cfg(windows)]
 const ENTROPY: &[u8] = b"zeroproxy-windows-credential-v1";
 
-/// 保存凭据 (原子写: 先 tmp 后 rename, 写失败不动旧文件)。
+/// 使用 volatile 写入清零敏感字节切片，避免编译器优化掉清理逻辑。
+fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe {
+            core::ptr::write_volatile(b, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 保存凭据 (原子写: 先 tmp 后 rename, 写失败不动旧文件并清理残骸)。
 pub fn save(credential: &DeviceCredential) -> std::io::Result<()> {
     let dir = app_dir();
     std::fs::create_dir_all(&dir)?;
     let path = credential_path();
     let tmp = path.with_extension("tmp");
-    let json = serde_json::to_vec(credential)
+    let mut json = serde_json::to_vec(credential)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
     // protect 在 macOS 上是恒等 (与 load 的 decrypt 对称), Windows 上是 DPAPI。
-    let bytes = protect(&json)?;
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, &path)?;
+    let protect_res = protect(&json);
+    zeroize_bytes(&mut json);
+    let bytes = protect_res?;
+    if let Err(e) = std::fs::write(&tmp, &bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -72,8 +95,10 @@ pub fn load() -> std::io::Result<Option<DeviceCredential>> {
     let path = credential_path();
     if path.is_file() {
         let bytes = std::fs::read(&path)?;
-        let plain = decrypt(&bytes)?;
-        return Ok(Some(parse_credential(&plain)?));
+        let mut plain = decrypt(&bytes)?;
+        let parsed = parse_credential(&plain);
+        zeroize_bytes(&mut plain);
+        return Ok(Some(parsed?));
     }
     // Windows 迁移路径: 旧 JSON → DPAPI 密文
     #[cfg(windows)]
@@ -164,7 +189,7 @@ unsafe extern "system" {
 }
 
 #[cfg(windows)]
-#[link(name = "ole32")]
+#[link(name = "kernel32")]
 unsafe extern "system" {
     fn LocalFree(mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
 }
@@ -207,7 +232,10 @@ fn protect(plain: &[u8]) -> std::io::Result<Vec<u8>> {
         ));
     }
     let out = unsafe {
-        std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        let slice = std::slice::from_raw_parts_mut(out_blob.pb_data, out_blob.cb_data as usize);
+        let copied = slice.to_vec();
+        zeroize_bytes(slice);
+        copied
     };
     unsafe {
         LocalFree(out_blob.pb_data as *mut core::ffi::c_void);
@@ -247,7 +275,10 @@ fn decrypt(cipher: &[u8]) -> std::io::Result<Vec<u8>> {
         ));
     }
     let out = unsafe {
-        std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        let slice = std::slice::from_raw_parts_mut(out_blob.pb_data, out_blob.cb_data as usize);
+        let copied = slice.to_vec();
+        zeroize_bytes(slice);
+        copied
     };
     unsafe {
         LocalFree(out_blob.pb_data as *mut core::ffi::c_void);

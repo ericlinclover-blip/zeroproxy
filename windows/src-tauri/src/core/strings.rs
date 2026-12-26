@@ -143,15 +143,90 @@ pub fn update_check_failed(lang: &str, detail: &str) -> String {
     }
 }
 
+/// 更新下载开始。
+pub fn update_downloading(lang: &str, version: &str) -> String {
+    if is_en(lang) {
+        format!("Downloading ZeroProxy v{version}…")
+    } else {
+        format!("正在下载新版 ZeroProxy v{version}…")
+    }
+}
+
+/// 更新安装程序已启动。
+pub fn update_launching(lang: &str, version: &str) -> String {
+    if is_en(lang) {
+        format!("Installer for v{version} launched · follow prompts to update")
+    } else {
+        format!("v{version} 安装程序已启动，请按向导完成覆盖升级")
+    }
+}
+
+/// 更新下载/启动失败。
+pub fn update_failed(lang: &str, detail: &str) -> String {
+    if is_en(lang) {
+        format!("Update failed: {detail}")
+    } else {
+        format!("更新失败：{detail}")
+    }
+}
+
+/// 开机自启切换提示。
+pub fn autostart_toggled(lang: &str, enabled: bool) -> String {
+    if is_en(lang) {
+        if enabled {
+            "Launch at sign-in enabled".to_string()
+        } else {
+            "Launch at sign-in disabled".to_string()
+        }
+    } else if enabled {
+        "已开启开机静默自启".to_string()
+    } else {
+        "已关闭开机自启".to_string()
+    }
+}
+
 // ─────────────────────────────────────────────── 托盘菜单 (W1-9)
 
-/// 托盘: 开关连接。
+/// 托盘: 开关连接 (根据当前连接态动态展示)。
 pub fn tray_toggle(lang: &str) -> String {
     if is_en(lang) {
         "Connect / Disconnect".to_string()
     } else {
         "连接 / 断开".to_string()
     }
+}
+
+pub fn tray_toggle_for_phase(lang: &str, phase: &str) -> String {
+    match (is_en(lang), phase) {
+        (true, "connected" | "reconnecting") => "Disconnect".to_string(),
+        (false, "connected" | "reconnecting") => "断开连接".to_string(),
+        (true, "disconnected" | "error") => "Connect".to_string(),
+        (false, "disconnected" | "error") => "立即连接".to_string(),
+        _ => tray_toggle(lang),
+    }
+}
+
+/// 托盘悬停状态提示。
+pub fn tray_tooltip(lang: &str, phase: &str) -> String {
+    let status = match (is_en(lang), phase) {
+        (true, "connected") => "Connected",
+        (false, "connected") => "已连接",
+        (true, "connecting") => "Connecting…",
+        (false, "connecting") => "连接中…",
+        (true, "reconnecting") => "Reconnecting…",
+        (false, "reconnecting") => "自愈重连中…",
+        (true, "disconnecting") => "Disconnecting…",
+        (false, "disconnecting") => "断开中…",
+        (true, "pairing") => "Pairing…",
+        (false, "pairing") => "配对中…",
+        (true, "disconnected") => "Ready",
+        (false, "disconnected") => "已就绪",
+        (true, "error") => "Attention Needed",
+        (false, "error") => "连接异常",
+        (true, _) => "Not Paired",
+        (false, _) => "未配对",
+    };
+    format!("ZeroProxy · {status}")
 }
 
 /// 托盘: 打开主窗口。

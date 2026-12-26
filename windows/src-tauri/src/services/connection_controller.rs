@@ -260,7 +260,7 @@ impl ConnectionController {
             }
         });
 
-        // ── 网络变化监视: 1s 采样出口签名, 去抖 1.4s 后通知 (Mac NetworkWatcher)。
+        // ── 网络变化与睡眠唤醒监视: 1s 采样出口签名 + 墙钟跳跃检测 (同 IP 休眠唤醒自愈)。
         let shutdown = Arc::clone(&self.shutdown);
         let app_net = app.clone();
         let mut watch = NetworkWatch::new();
@@ -271,7 +271,7 @@ impl ConnectionController {
                     break;
                 }
                 let sig = network_watch::current_signature();
-                if watch.observe(&sig, Instant::now()) {
+                if watch.observe_with_wall(&sig, Instant::now(), SystemTime::now()) {
                     let Some(ctl) = app_net.try_state::<ConnectionController>() else {
                         break;
                     };
@@ -599,15 +599,16 @@ impl ConnectionController {
             }
             *cur = mode;
         }
+        crate::persist_prefs(app);
         state.emit(app);
         if state.current_phase() == ConnectionPhase::Connected {
             let lang = self.lang(app);
-            let reason = strings::routing_switched(&lang, mode.title());
+            let reason = strings::routing_switched(&lang, mode.localized_title(&lang));
             self.hot_reload_config(app, reason).await;
         }
     }
 
-    /// 对齐 Mac setTakeoverMode: busy 守卫; connected → 静默断开+重连。
+    /// 对齐 Mac setTakeoverMode: busy 守卫 + 持久化; connected → 静默断开+重连。
     /// 审查 M1: 全程持锁 —— 内部 disconnect_internal / connect_internal 均为持锁变体。
     pub async fn set_takeover_mode(&self, app: &AppHandle, mode: TakeoverMode) {
         let _guard = self.op_lock.lock().await;
@@ -624,6 +625,7 @@ impl ConnectionController {
             let mut cur = state.takeover_mode.lock().unwrap();
             *cur = mode;
         }
+        crate::persist_prefs(app);
         state.emit(app);
         if state.current_phase() == ConnectionPhase::Connected {
             self.disconnect_internal(app, true).await;
@@ -1033,6 +1035,80 @@ impl ConnectionController {
                     let lang = self.lang(app);
                     self.show_notice(app, strings::update_check_failed(&lang, &e.to_string()));
                 }
+            }
+        }
+    }
+
+    /// 一键下载并校验 PE 魔数后拉起新版 NSIS 安装程序。
+    pub async fn download_and_install_update(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        let Some(cred) = state.current_credential() else {
+            return;
+        };
+        let (version, download_path) = match state.current_update_state() {
+            UpdateState::Available {
+                version,
+                download_path,
+            } => (version, download_path),
+            _ => return,
+        };
+        let lang = self.lang(app);
+        state.set_update_state(
+            app,
+            UpdateState::Downloading {
+                version: version.clone(),
+            },
+        );
+        self.show_notice(app, strings::update_downloading(&lang, &version));
+
+        let safe_ver: String = version
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+            .collect();
+        let dest = std::env::temp_dir().join(format!(
+            "ZeroProxy-Setup-{}.exe",
+            if safe_ver.is_empty() {
+                "latest"
+            } else {
+                &safe_ver
+            }
+        ));
+        let client = PanelClient::new(cred.insecure_tls);
+        match client
+            .download_update_installer(&cred, &download_path, &dest)
+            .await
+        {
+            Ok(()) => match crate::platform::opener::launch_installer(&dest) {
+                Ok(()) => {
+                    state.set_update_state(
+                        app,
+                        UpdateState::Available {
+                            version: version.clone(),
+                            download_path,
+                        },
+                    );
+                    self.show_notice(app, strings::update_launching(&lang, &version));
+                }
+                Err(e) => {
+                    state.set_update_state(
+                        app,
+                        UpdateState::Available {
+                            version,
+                            download_path,
+                        },
+                    );
+                    self.show_notice(app, strings::update_failed(&lang, &e));
+                }
+            },
+            Err(e) => {
+                state.set_update_state(
+                    app,
+                    UpdateState::Available {
+                        version,
+                        download_path,
+                    },
+                );
+                self.show_notice(app, strings::update_failed(&lang, &e.message()));
             }
         }
     }

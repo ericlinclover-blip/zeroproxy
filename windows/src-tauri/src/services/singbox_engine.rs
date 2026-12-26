@@ -34,6 +34,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn configure_hidden_command(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 pub const MIXED_PORT: u16 = config_patch::MIXED_PORT;
 pub const CLASH_API_PORT: u16 = config_patch::CLASH_API_PORT;
 
@@ -97,6 +111,8 @@ pub struct SingBoxEngine {
     inner: Arc<Mutex<EngineInner>>,
     traffic_cb: Arc<Mutex<Option<TrafficCallback>>>,
     exit_cb: Arc<Mutex<Option<ExitCallback>>>,
+    /// 复用本地 Clash API 回环客户端 (no_proxy), 避免 8s 遥测/就绪轮询反复重建连接池。
+    local_http: reqwest::Client,
 }
 
 impl SingBoxEngine {
@@ -105,6 +121,11 @@ impl SingBoxEngine {
         let config_path = work_dir.join("runtime-config.json");
         let cache_db_path = work_dir.join("singbox-cache.db");
         let log_path = work_dir.join("singbox.log");
+        let local_http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             inner: Arc::new(Mutex::new(EngineInner {
                 process: None,
@@ -120,6 +141,7 @@ impl SingBoxEngine {
             })),
             traffic_cb: Arc::new(Mutex::new(None)),
             exit_cb: Arc::new(Mutex::new(None)),
+            local_http,
         }
     }
 
@@ -288,13 +310,13 @@ impl SingBoxEngine {
         std::fs::write(&config_path, &patched)
             .map_err(|e| EngineError::StartFailed(format!("写入运行时配置失败: {e}")))?;
 
-        // sing-box check -c (阻塞调用 → 移出异步运行时)
+        // sing-box check -c (阻塞调用 → 移出异步运行时; Windows 上 CREATE_NO_WINDOW 防闪黑框)
         let check_binary = binary.clone();
         let check_config = config_path.to_string_lossy().into_owned();
         let check_out = tokio::task::spawn_blocking(move || {
-            Command::new(&check_binary)
-                .args(["check", "-c", &check_config])
-                .output()
+            let mut cmd = Command::new(&check_binary);
+            configure_hidden_command(&mut cmd);
+            cmd.args(["check", "-c", &check_config]).output()
         })
         .await
         .map_err(|e| EngineError::StartFailed(e.to_string()))?
@@ -309,14 +331,16 @@ impl SingBoxEngine {
             return Err(EngineError::InvalidConfig(detail));
         }
 
-        // 起进程: stdout/stderr → singbox.log (每次截断, 对齐 Mac)
+        // 起进程: stdout/stderr → singbox.log (每次截断, 对齐 Mac; Windows CREATE_NO_WINDOW)
         let log_file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(&log_path)
             .map_err(|e| EngineError::StartFailed(format!("打开日志失败: {e}")))?;
-        let child = Command::new(&binary)
+        let mut run_cmd = Command::new(&binary);
+        configure_hidden_command(&mut run_cmd);
+        let child = run_cmd
             .args(["run", "-c", config_path.to_string_lossy().as_ref()])
             .current_dir(
                 config_path
@@ -509,20 +533,14 @@ impl SingBoxEngine {
         let secret = self.lock().api_secret.clone();
         let url = format!("http://127.0.0.1:{CLASH_API_PORT}/version");
         let deadline = Instant::now() + timeout;
-        let client = match reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(1))
-            .build()
-        {
-            Ok(c) => c,
-            Err(_) => return false,
-        };
         while Instant::now() < deadline {
             if !self.is_running() {
                 return false; // 进程已死, 不必再等
             }
-            let ok = client
+            let ok = self
+                .local_http
                 .get(&url)
+                .timeout(Duration::from_secs(1))
                 .bearer_auth(&secret)
                 .send()
                 .await
@@ -542,16 +560,15 @@ impl SingBoxEngine {
         if secret.is_empty() {
             return ("自动优选".to_string(), None);
         }
-        let client = match reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(3))
-            .build()
-        {
-            Ok(c) => c,
-            Err(_) => return ("自动优选".to_string(), None),
-        };
         let url = format!("http://127.0.0.1:{CLASH_API_PORT}/proxies");
-        let Ok(resp) = client.get(&url).bearer_auth(&secret).send().await else {
+        let Ok(resp) = self
+            .local_http
+            .get(&url)
+            .timeout(Duration::from_secs(3))
+            .bearer_auth(&secret)
+            .send()
+            .await
+        else {
             return ("自动优选".to_string(), None);
         };
         let Ok(value) = resp.json::<Value>().await else {
@@ -599,14 +616,13 @@ impl SingBoxEngine {
         let url = format!(
             "http://127.0.0.1:{CLASH_API_PORT}/group/{group}/delay?url=http://www.gstatic.com/generate_204&timeout=4000"
         );
-        let Ok(client) = reqwest::Client::builder()
-            .no_proxy()
+        let _ = self
+            .local_http
+            .get(&url)
             .timeout(Duration::from_secs(5))
-            .build()
-        else {
-            return;
-        };
-        let _ = client.get(&url).bearer_auth(&secret).send().await;
+            .bearer_auth(&secret)
+            .send()
+            .await;
     }
 
     /// 日志尾 4 行 (启动失败时如实上报用, 对齐 Mac readLogTail)。
@@ -801,6 +817,14 @@ mod tests {
             eprintln!("sing-box 未找到, 跳过真进程集成测试");
             return;
         };
+        if std::net::TcpListener::bind(("127.0.0.1", MIXED_PORT)).is_err()
+            || std::net::TcpListener::bind(("127.0.0.1", CLASH_API_PORT)).is_err()
+        {
+            eprintln!(
+                "本机 127.0.0.1:{MIXED_PORT}/{CLASH_API_PORT} 已被其他代理实例占用, 跳过真进程集成测试"
+            );
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let engine = SingBoxEngine::new(dir.path().to_path_buf());
         let raw: &[u8] = r#"{"outbounds":[

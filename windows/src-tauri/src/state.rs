@@ -11,20 +11,20 @@ use tauri::{AppHandle, Emitter, Manager};
 /// 前端事件名: 状态快照推送。
 pub const STATE_EVENT: &str = "zp://state";
 
-/// 应用内自更新状态 —— 对齐 Mac AppUpdateState 的 W1 子集
-/// (下载/校验/安装流程 W2 再加 downloading/verifying/installing/failed)。
+/// 应用内自更新状态 —— 对齐 Mac AppUpdateState。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum UpdateState {
     Idle,
     Checking,
     Available { version: String, download_path: String },
+    Downloading { version: String },
 }
 
 impl UpdateState {
-    /// 对齐 Mac AppUpdateState.isBusy (W1 子集只有 checking 算忙)。
+    /// checking / downloading 均算忙。
     pub fn is_busy(&self) -> bool {
-        matches!(self, UpdateState::Checking)
+        matches!(self, UpdateState::Checking | UpdateState::Downloading { .. })
     }
 }
 
@@ -39,10 +39,12 @@ pub struct AppState {
     pub lang: Mutex<String>,
     /// 一次性提示 (toast), 前端消费后由 clear_notice 清掉
     pub notice: Mutex<Option<String>>,
-    /// 应用内自更新状态 (W1-6: 心跳发现新版 → available; 下载/安装 W2)
+    /// 应用内自更新状态
     pub update_state: Mutex<UpdateState>,
     /// 常驻服务在线状态 (8s 探测循环更新; TUN 档位据此启用/禁用)
     pub service_online: Mutex<bool>,
+    /// 开机自启开关状态 (同步自 HKCU\...\Run\ZeroProxy)
+    pub autostart: Mutex<bool>,
 }
 
 impl Default for AppState {
@@ -57,6 +59,7 @@ impl Default for AppState {
             notice: Mutex::new(None),
             update_state: Mutex::new(UpdateState::Idle),
             service_online: Mutex::new(false),
+            autostart: Mutex::new(false),
         }
     }
 }
@@ -81,6 +84,8 @@ pub struct StateView {
     pub update_state: UpdateState,
     /// 常驻服务在线 (TUN 档位可用性的前端依据)。
     pub service_online: bool,
+    /// 开机静默自启是否开启。
+    pub autostart: bool,
     pub app_version: String,
 }
 
@@ -123,6 +128,7 @@ impl AppState {
             notice: self.notice.lock().unwrap().clone(),
             update_state: self.update_state.lock().unwrap().clone(),
             service_online: *self.service_online.lock().unwrap(),
+            autostart: *self.autostart.lock().unwrap(),
             app_version: crate::APP_VERSION.to_string(),
         }
     }
@@ -144,6 +150,7 @@ impl AppState {
     pub fn set_phase(&self, app: &AppHandle, phase: ConnectionPhase) {
         *self.phase.lock().unwrap() = phase;
         self.emit(app);
+        crate::tray::rebuild_tray(app);
     }
 
     pub fn set_notice(&self, app: &AppHandle, notice: String) {

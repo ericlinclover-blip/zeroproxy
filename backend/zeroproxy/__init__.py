@@ -9,4 +9,4 @@ __mac_app_version__ = "1.3.10"
 #: 下发 mac_app / windows_app 更新提示, /c/windows/app/latest 也读它。
 #: 锚点: windows/src-tauri/Cargo.toml [package].version 与 tauri.conf.json version
 #: (sync_versions.py --check 守卫; 客户端自报走 CARGO_PKG_VERSION, 同源)。
-__windows_app_version__ = "1.0.1"
+__windows_app_version__ = "1.0.2"

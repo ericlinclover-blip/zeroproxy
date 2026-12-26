@@ -41,32 +41,42 @@ pub fn quit_app(app: &AppHandle) {
     app.exit(0);
 }
 
-fn menu_labels(app: &AppHandle) -> (String, String, String) {
-    let lang = app
-        .try_state::<crate::state::AppState>()
-        .map(|s| s.lang.lock().unwrap().clone())
-        .unwrap_or_else(|| "zh".to_string());
+fn tray_context(app: &AppHandle) -> (String, &'static str) {
+    app.try_state::<crate::state::AppState>()
+        .map(|s| {
+            let snap = s.snapshot();
+            (snap.lang, snap.phase)
+        })
+        .unwrap_or_else(|| ("zh".to_string(), "unpaired"))
+}
+
+fn menu_labels(app: &AppHandle) -> (String, String, String, String, bool) {
+    let (lang, phase) = tray_context(app);
+    let can_toggle = phase != "unpaired";
     (
-        strings::tray_toggle(&lang),
+        strings::tray_toggle_for_phase(&lang, phase),
         strings::tray_open(&lang),
         strings::tray_quit(&lang),
+        strings::tray_tooltip(&lang, phase),
+        can_toggle,
     )
 }
 
-fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let (toggle_label, open_label, quit_label) = menu_labels(app);
-    let toggle = MenuItem::with_id(app, "toggle", toggle_label, true, None::<&str>)?;
+fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, String)> {
+    let (toggle_label, open_label, quit_label, tooltip, can_toggle) = menu_labels(app);
+    let toggle = MenuItem::with_id(app, "toggle", toggle_label, can_toggle, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", open_label, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
-    Menu::with_items(app, &[&toggle, &open, &quit])
+    let menu = Menu::with_items(app, &[&toggle, &open, &quit])?;
+    Ok((menu, tooltip))
 }
 
 /// 建托盘 (setup 调用)。托盘随 app 生命周期存活。
 pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let menu = build_menu(app.handle())?;
+    let (menu, tooltip) = build_menu(app.handle())?;
     TrayIconBuilder::with_id(TRAY_ID)
         .icon(tray_icon()?)
-        .tooltip("ZeroProxy")
+        .tooltip(&tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -96,11 +106,12 @@ pub fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 语言切换后重挂托盘菜单 (幂等)。W1-8 的语言切换命令接线。
+/// 语言切换或连接阶段变更后同步刷新托盘菜单与 tooltip (幂等)。
 pub fn rebuild_tray(app: &AppHandle) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        if let Ok(menu) = build_menu(app) {
+        if let Ok((menu, tooltip)) = build_menu(app) {
             let _ = tray.set_menu(Some(menu));
+            let _ = tray.set_tooltip(Some(&tooltip));
         }
     }
 }

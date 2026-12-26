@@ -27,10 +27,22 @@ impl RoutingMode {
     }
 
     pub fn title(&self) -> &'static str {
-        match self {
-            RoutingMode::Smart => "智能分流",
-            RoutingMode::Precision => "精细专线",
-            RoutingMode::Global => "全局护航",
+        self.localized_title("zh")
+    }
+
+    pub fn localized_title(&self, lang: &str) -> &'static str {
+        if lang == "en" {
+            match self {
+                RoutingMode::Smart => "Smart Split",
+                RoutingMode::Precision => "Precision",
+                RoutingMode::Global => "Global",
+            }
+        } else {
+            match self {
+                RoutingMode::Smart => "智能分流",
+                RoutingMode::Precision => "精细专线",
+                RoutingMode::Global => "全局护航",
+            }
         }
     }
 

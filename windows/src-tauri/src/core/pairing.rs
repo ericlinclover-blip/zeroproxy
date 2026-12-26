@@ -38,15 +38,34 @@ pub enum PairError {
 impl PairError {
     /// 与 Mac AppModels.swift L147-156 的中文文案一致 (UI 未加载时的兜底)。
     pub fn default_message(&self) -> &'static str {
-        match self {
-            PairError::Unrecognized => {
-                "无法识别的配对信息，请在 ZeroProxy 面板「设备 → 电脑」点击一键连接或复制配对码。"
+        self.localized_message("zh")
+    }
+
+    /// 按语言返回可读提示文案 (zh / en)。
+    pub fn localized_message(&self, lang: &str) -> &'static str {
+        if lang == "en" {
+            match self {
+                PairError::Unrecognized => {
+                    "Unrecognized pairing ticket. Click Connect in your ZeroProxy panel (Devices → Desktop) or copy the pairing code."
+                }
+                PairError::InvalidChecksum => {
+                    "Pairing code checksum failed (may be incomplete). Please copy the full code again."
+                }
+                PairError::Expired => {
+                    "This pairing profile has expired. Generate a fresh one in your ZeroProxy panel."
+                }
             }
-            PairError::InvalidChecksum => {
-                "配对码校验未通过（可能复制不完整），请重新复制完整配对码。"
-            }
-            PairError::Expired => {
-                "这份配对文件已过期，请在面板重新点击「一键连接」。"
+        } else {
+            match self {
+                PairError::Unrecognized => {
+                    "无法识别的配对信息，请在 ZeroProxy 面板「设备 → 电脑」点击一键连接或复制配对码。"
+                }
+                PairError::InvalidChecksum => {
+                    "配对码校验未通过（可能复制不完整），请重新复制完整配对码。"
+                }
+                PairError::Expired => {
+                    "这份配对文件已过期，请在面板重新点击「一键连接」。"
+                }
             }
         }
     }
@@ -78,13 +97,15 @@ impl PairingTicket {
 
     /// 对应 Mac `parse(url:)` 的深链分支 (scheme 必须 zeroproxy, 大小写不敏感)。
     pub fn parse_url(url: &str, _now: SystemTime) -> Result<Self, PairError> {
-        let Some((scheme, rest)) = url.split_once("://") else {
+        let trimmed = url.trim().trim_matches('"').trim_matches('\'').trim();
+        let Some((scheme, rest)) = trimmed.split_once("://") else {
             return Err(PairError::Unrecognized);
         };
         if !scheme.eq_ignore_ascii_case("zeroproxy") {
             return Err(PairError::Unrecognized);
         }
-        // 只要 query 部分 (与 Swift URLComponents.queryItems 对齐: 取第一个同名参数)
+        // 只要 query 部分 (与 Swift URLComponents.queryItems 对齐: 取第一个同名参数;
+        // 同时兼容 zeroproxy://pair?... 与 zeroproxy://pair/?...)
         let Some(query) = rest.split(['?', '#']).nth(1) else {
             return Err(PairError::Unrecognized);
         };
@@ -105,7 +126,7 @@ impl PairingTicket {
                 _ => {}
             }
         }
-        if panel.is_empty() || code.is_empty() {
+        if panel.is_empty() || code.is_empty() || !is_safe_panel_url(&panel) {
             return Err(PairError::Unrecognized);
         }
         let domain = extract_host(&panel).ok_or(PairError::Unrecognized)?;
@@ -131,7 +152,10 @@ impl PairingTicket {
         }
         // 与 Swift 一致: 解码失败 / panel 或 code 为空 → Unrecognized
         let file: ProfileFile = serde_json::from_slice(data).map_err(|_| PairError::Unrecognized)?;
-        if file.panel.trim().is_empty() || file.code.trim().is_empty() {
+        if file.panel.trim().is_empty()
+            || file.code.trim().is_empty()
+            || !is_safe_panel_url(&file.panel)
+        {
             return Err(PairError::Unrecognized);
         }
         if let Some(exp) = file.expires_at {
@@ -151,10 +175,10 @@ impl PairingTicket {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| extract_host(&file.panel))
-            .unwrap_or_else(|| file.panel.clone());
+            .ok_or(PairError::Unrecognized)?;
         Ok(PairingTicket {
             panel_url: normalize_base_url(&file.panel),
-            code: file.code,
+            code: file.code.trim().to_string(),
             insecure_tls: file.insecure.unwrap_or(false),
             domain,
         })
@@ -197,13 +221,16 @@ impl PairingTicket {
         // 校验和通过但 JSON 坏 → InvalidChecksum (Mac L209-216 的注释语义)
         let decoded: WirePayload =
             serde_json::from_slice(&raw).map_err(|_| PairError::InvalidChecksum)?;
+        if decoded.c.trim().is_empty() || !is_safe_panel_url(&decoded.p) {
+            return Err(PairError::Unrecognized);
+        }
         let domain = match decoded.d.as_deref() {
             Some(d) if !d.is_empty() => d.to_string(),
-            _ => extract_host(&decoded.p).unwrap_or_else(|| decoded.p.clone()),
+            _ => extract_host(&decoded.p).ok_or(PairError::Unrecognized)?,
         };
         Ok(PairingTicket {
             panel_url: normalize_base_url(&decoded.p),
-            code: decoded.c,
+            code: decoded.c.trim().to_string(),
             insecure_tls: decoded.i.unwrap_or(0) == 1,
             domain,
         })
@@ -219,6 +246,28 @@ impl PairingTicket {
 /// 对应 Mac `normalizeBaseURL`: trim + 去掉所有结尾 `/`。
 pub fn normalize_base_url(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_string()
+}
+
+/// 面板 URL 安全白名单校验: 仅允许 `http://` / `https://`, 禁止控制字符、空白、引号及非 HTTP 协议
+/// (防 `file://` / `javascript:` / `cmd:` 注入进 open_panel)。
+pub fn is_safe_panel_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'' || c == '<' || c == '>')
+    {
+        return false;
+    }
+    let Some((scheme, _)) = trimmed.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    extract_host(trimmed).is_some()
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -624,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_domain_fallback_chain() {
+    fn profile_domain_fallback_and_unsafe_panel_url_rejected() {
         // 无 domain → panel host
         let t = PairingTicket::parse_text(
             r#"{"panel":"https://fb.example.com","code":"c"}"#,
@@ -632,13 +681,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.domain, "fb.example.com");
-        // panel 无 host (畸形) → 回落 panel 原文
-        let t2 = PairingTicket::parse_text(
+        // 非 http/https 协议与恶意字符一律拒绝 (安全加固)
+        for bad in [
             r#"{"panel":"not-a-url","code":"c"}"#,
+            r#"{"panel":"file:///C:/Windows/System32/calc.exe","code":"c"}"#,
+            r#"{"panel":"javascript:alert(1)","code":"c"}"#,
+            r#"{"panel":"https://p.example.com & calc.exe","code":"c"}"#,
+        ] {
+            assert_eq!(
+                PairingTicket::parse_text(bad, now()),
+                Err(PairError::Unrecognized),
+                "should reject unsafe panel URL: {bad}"
+            );
+        }
+        // 深链同样拒绝非 http/https 协议
+        assert_eq!(
+            PairingTicket::parse_url("zeroproxy://pair?panel=file%3A%2F%2F%2FC%3A%2Fcalc.exe&code=c", now()),
+            Err(PairError::Unrecognized)
+        );
+        // 深链兼容尾部斜杠与外层引号
+        let quoted = PairingTicket::parse_url(
+            "\"zeroproxy://pair/?panel=https%3A%2F%2Fpanel.example.com%2F&code=c123&insecure=0\"",
             now(),
         )
         .unwrap();
-        assert_eq!(t2.domain, "not-a-url");
+        assert_eq!(quoted.panel_url, "https://panel.example.com");
+        assert_eq!(quoted.code, "c123");
     }
 
     // ───────────────────────────────────────────── 工具函数

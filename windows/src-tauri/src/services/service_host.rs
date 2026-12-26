@@ -14,7 +14,66 @@
 //! 非 Windows 平台: 全部桩实现 —— 本文件在 macOS 上只编译桩, 真逻辑由
 //! `cargo check --target x86_64-pc-windows-msvc` 编译期验证 (与 W1 同纪律)。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// 服务侧配置体上限 (4 MiB), 防止恶意大包耗尽 SYSTEM 服务内存。
+pub const MAX_SERVICE_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+
+/// 纵深防御 (SYSTEM 权限最小化):
+/// 校验并清洗客户端发来的 sing-box JSON 配置:
+/// 1. 必须是合法 JSON Object 且 <= 4 MiB;
+/// 2. 强制将 `experimental.cache_file.path` 钳死在服务工作目录的 `singbox-cache.db`,
+///    杜绝低权限用户借 SYSTEM 写任意系统路径;
+/// 3. 若声明了 `experimental.clash_api.external_controller`, 仅允许 `127.0.0.1:` 回环地址。
+pub fn sanitize_service_config(raw: &[u8], work_dir: &Path) -> Result<Vec<u8>, String> {
+    if raw.is_empty() || raw.len() > MAX_SERVICE_CONFIG_BYTES {
+        return Err("配置体大小超出安全限制".to_string());
+    }
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(raw).map_err(|e| format!("配置不是有效 JSON: {e}"))?;
+    let Some(root) = doc.as_object_mut() else {
+        return Err("配置顶层必须是 JSON 对象".to_string());
+    };
+    if let Some(exp) = root.get_mut("experimental").and_then(serde_json::Value::as_object_mut) {
+        if let Some(cache) = exp
+            .get_mut("cache_file")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            let safe_db = work_dir.join("singbox-cache.db");
+            cache.insert(
+                "path".to_string(),
+                serde_json::Value::String(safe_db.to_string_lossy().into_owned()),
+            );
+        }
+        if let Some(clash) = exp
+            .get("clash_api")
+            .and_then(serde_json::Value::as_object)
+        {
+            if let Some(ctrl) = clash.get("external_controller").and_then(serde_json::Value::as_str) {
+                if !ctrl.starts_with("127.0.0.1:") {
+                    return Err(format!("安全策略拒绝非回环控制端口: {ctrl}"));
+                }
+            }
+        }
+    }
+    serde_json::to_vec(&doc).map_err(|e| format!("序列化清洗后配置失败: {e}"))
+}
+
+/// 单连接 RPC 请求 ID 单调递增防重放守卫 (纯逻辑, 跨平台可测)。
+#[derive(Debug, Default)]
+pub struct ReplayGuard {
+    last_id: u64,
+}
+
+impl ReplayGuard {
+    pub fn check_and_advance(&mut self, id: u64) -> bool {
+        if id == 0 || id <= self.last_id {
+            return false;
+        }
+        self.last_id = id;
+        true
+    }
+}
 
 pub const SERVICE_NAME: &str = "ZeroProxyService";
 pub const SERVICE_DISPLAY_NAME: &str = "ZeroProxy 服务 (TUN 免弹窗)";
@@ -160,6 +219,7 @@ mod windows {
     const PBT_APMRESUMESTANDBY: u32 = 8;
     const SERVICE_WIN32_OWN_PROCESS: u32 = 0x00000010;
     const SERVICE_AUTO_START: u32 = 0x00000002;
+    const SERVICE_CONFIG_DESCRIPTION: u32 = 0x00000001;
     const SERVICE_CONFIG_FAILURE_ACTIONS: u32 = 0x00000002;
     const SC_ACTION_RESTART: u32 = 0x00000001;
     const ERROR_SUCCESS: u32 = 0;
@@ -250,6 +310,31 @@ mod windows {
     }
 
     #[repr(C)]
+    struct ServiceDescriptionW {
+        lp_description: *mut u16,
+    }
+
+    /// RAII 封装 SC_HANDLE —— 统一调用 advapi32::CloseServiceHandle 释放,
+    /// 彻底修复误用 CloseHandle 与早退路径句柄泄漏。
+    struct ScHandle(isize);
+
+    impl ScHandle {
+        fn raw(&self) -> isize {
+            self.0
+        }
+    }
+
+    impl Drop for ScHandle {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe {
+                    CloseServiceHandle(self.0);
+                }
+            }
+        }
+    }
+
+    #[repr(C)]
     #[derive(Default)]
     struct ServiceFailureActions {
         dw_reset_period: u32,
@@ -313,11 +398,21 @@ mod windows {
             dw_tag_id: *mut u32,
             lp_dependencies: *const u16,
             lp_service_start_name: *const u16,
-            lp_display_name: *const u16,
-            lp_description: *const u16,
             lp_password: *const u16,
+            lp_display_name: *const u16,
         ) -> i32;
-        fn ChangeServiceConfig2W(h_service: isize, dw_info_level: u32, lp_buffer: *mut ServiceFailureActions) -> i32;
+        fn ChangeServiceConfig2W(
+            h_service: isize,
+            dw_info_level: u32,
+            lp_info: *mut c_void,
+        ) -> i32;
+        fn CloseServiceHandle(h_sc_object: isize) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_security_descriptor: *const u16,
+            sd_revision: u32,
+            security_descriptor: *mut *mut c_void,
+            p_security_descriptor_length: *mut u32,
+        ) -> i32;
         fn StartServiceCtrlDispatcherW(lp_service_table: *const ServiceTableEntryW) -> i32;
         fn RegisterServiceCtrlHandlerExW(
             lp_service_name: *const u16,
@@ -407,16 +502,6 @@ mod windows {
         ) -> isize;
     }
 
-    #[link(name = "secur32")]
-    unsafe extern "system" {
-        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            string_security_descriptor: *const u16,
-            sd_revision: u32,
-            security_descriptor: *mut *mut c_void,
-            p_security_descriptor_length: *mut u32,
-        ) -> i32;
-    }
-
     const HKEY_LOCAL_MACHINE: *const c_void = 0x80000002usize as *const c_void;
 
     fn wide(s: &str) -> Vec<u16> {
@@ -453,7 +538,8 @@ mod windows {
         if ok != ERROR_SUCCESS as i32 {
             return None;
         }
-        let s = String::from_utf16_lossy(&buf[..(len as usize) / 2]);
+        let raw = String::from_utf16_lossy(&buf[..(len as usize) / 2]);
+        let s = raw.trim_end_matches('\0').trim().to_string();
         if s.is_empty() {
             None
         } else {
@@ -565,18 +651,19 @@ mod windows {
         let bin_path = format!("\"{}\"", exe.to_string_lossy());
         let bin_path_w = wide(&bin_path);
 
-        let scm = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CREATE_SERVICE) };
-        if scm == 0 {
+        let scm_raw = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CREATE_SERVICE) };
+        if scm_raw == 0 {
             return Err(format!("打开服务控制管理器失败 (err {})", unsafe { GetLastError() }));
         }
+        let scm = ScHandle(scm_raw);
 
         let name_w = wide(SERVICE_NAME);
         let display_w = wide(SERVICE_DISPLAY_NAME);
-        let desc_w = wide(SERVICE_DESCRIPTION);
+        let mut desc_w = wide(SERVICE_DESCRIPTION);
         let mut tag_id = 0u32;
-        let svc = unsafe {
+        let svc_raw = unsafe {
             CreateServiceW(
-                scm,
+                scm.raw(),
                 name_w.as_ptr(),
                 display_w.as_ptr(),
                 0x000F01FF, // SERVICE_ALL_ACCESS
@@ -592,32 +679,30 @@ mod windows {
             )
         };
 
-        let svc = if svc == 0 {
+        let svc = if svc_raw == 0 {
             let err = unsafe { GetLastError() };
             if err != ERROR_SERVICE_EXISTS {
                 return Err(format!("创建服务失败 (err {err})"));
             }
-            // 已存在 (升级重装): 打开 → 更新 binPath → 重启服务加载新二进制
-            let existing = unsafe {
-                OpenServiceW(scm, name_w.as_ptr(), 0x000F01FF)
-            };
-            if existing == 0 {
+            // 已存在 (升级重装): 打开 → 更新 binPath 与显示名 → 停旧起新加载新二进制
+            let existing_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), 0x000F01FF) };
+            if existing_raw == 0 {
                 return Err(format!("服务已存在但打开失败 (err {})", unsafe { GetLastError() }));
             }
+            let existing = ScHandle(existing_raw);
             if unsafe {
                 ChangeServiceConfigW(
-                    existing,
+                    existing.raw(),
                     SERVICE_WIN32_OWN_PROCESS,
                     SERVICE_AUTO_START,
                     0x00000001,
                     bin_path_w.as_ptr(),
                     core::ptr::null(),
-                    &mut tag_id,
+                    core::ptr::null_mut(),
+                    core::ptr::null(),
                     core::ptr::null(),
                     core::ptr::null(),
                     display_w.as_ptr(),
-                    desc_w.as_ptr(),
-                    core::ptr::null(),
                 )
             } == 0
             {
@@ -628,28 +713,22 @@ mod windows {
             }
             // 停旧起新 (尽力而为: 没在跑就跳过停止)
             let mut status = ServiceStatus::default();
-            unsafe { ControlService(existing, SERVICE_CONTROL_STOP, &mut status) };
-            wait_service_stopped(existing, 8_000);
+            unsafe { ControlService(existing.raw(), SERVICE_CONTROL_STOP, &mut status) };
+            wait_service_stopped(existing.raw(), 8_000);
             existing
         } else {
-            svc
+            ScHandle(svc_raw)
         };
 
-        // 描述/显示名统一落配置 (新建路径 CreateServiceW 无描述参数; 已存在路径幂等重写)
+        // 服务描述通过 ChangeServiceConfig2W(SERVICE_CONFIG_DESCRIPTION) 写入
+        let mut desc = ServiceDescriptionW {
+            lp_description: desc_w.as_mut_ptr(),
+        };
         if unsafe {
-            ChangeServiceConfigW(
-                svc,
-                SERVICE_WIN32_OWN_PROCESS,
-                SERVICE_AUTO_START,
-                0x00000001,
-                bin_path_w.as_ptr(),
-                core::ptr::null(),
-                &mut tag_id,
-                core::ptr::null(),
-                core::ptr::null(),
-                display_w.as_ptr(),
-                desc_w.as_ptr(),
-                core::ptr::null(),
+            ChangeServiceConfig2W(
+                svc.raw(),
+                SERVICE_CONFIG_DESCRIPTION,
+                &mut desc as *mut ServiceDescriptionW as *mut c_void,
             )
         } == 0
         {
@@ -661,19 +740,18 @@ mod windows {
 
         // 失败动作: 意外退出 5s 后自动重启 (60s 内累计 3 次则重置计数)
         let action = ScAction { action_type: SC_ACTION_RESTART, delay: 5_000 };
-        let failures = ServiceFailureActions {
+        let mut failures = ServiceFailureActions {
             dw_reset_period: 60,
             lp_reboot_msg: core::ptr::null_mut(),
             lp_command: core::ptr::null_mut(),
             c_actions: 1,
             lpsa_actions: &action,
         };
-        // 审查 NIT-1 残留: 成功消息按失败动作设置结果措辞, 不与告警矛盾。
         let failure_actions_ok = unsafe {
             ChangeServiceConfig2W(
-                svc,
+                svc.raw(),
                 SERVICE_CONFIG_FAILURE_ACTIONS,
-                &failures as *const ServiceFailureActions as *mut ServiceFailureActions,
+                &mut failures as *mut ServiceFailureActions as *mut c_void,
             )
         } != 0;
         if !failure_actions_ok {
@@ -683,15 +761,13 @@ mod windows {
             );
         }
 
-        let started = unsafe { StartServiceW(svc, 0, core::ptr::null_mut()) };
+        let started = unsafe { StartServiceW(svc.raw(), 0, core::ptr::null_mut()) };
         if started == 0 {
             let err = unsafe { GetLastError() };
             if err != ERROR_SERVICE_ALREADY_RUNNING {
                 return Err(format!("服务启动失败 (err {err})"));
             }
         }
-        unsafe { CloseHandle(svc) };
-        unsafe { CloseHandle(scm) };
         if failure_actions_ok {
             println!("ZeroProxy 常驻服务已安装并启动 (SYSTEM / 自动启动 / 失败自动重启)。");
         } else {
@@ -705,21 +781,21 @@ mod windows {
             relaunch_elevated("uninstall")?;
             return Ok(());
         }
-        let scm = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
-        if scm == 0 {
+        let scm_raw = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
+        if scm_raw == 0 {
             return Err(format!("打开服务控制管理器失败 (err {})", unsafe { GetLastError() }));
         }
+        let scm = ScHandle(scm_raw);
         let name_w = wide(SERVICE_NAME);
-        let svc = unsafe {
+        let svc_raw = unsafe {
             OpenServiceW(
-                scm,
+                scm.raw(),
                 name_w.as_ptr(),
                 SERVICE_QUERY_STATUS | SERVICE_STOP | 0x00010000 /* DELETE */,
             )
         };
-        if svc == 0 {
+        if svc_raw == 0 {
             let err = unsafe { GetLastError() };
-            unsafe { CloseHandle(scm) };
             return if err == ERROR_SERVICE_DOES_NOT_EXIST {
                 println!("服务未安装, 无需卸载。");
                 Ok(())
@@ -727,18 +803,26 @@ mod windows {
                 Err(format!("打开服务失败 (err {err})"))
             };
         }
+        let svc = ScHandle(svc_raw);
         // 停止 (若在跑): START_PENDING/RUNNING/PAUSE_PENDING/PAUSED 都先发停止
         let mut status = ServiceStatusProcess::default();
-        if unsafe { QueryServiceStatusEx(svc, 0, &mut status as *mut _ as *mut u8, std::mem::size_of::<ServiceStatusProcess>() as u32, core::ptr::null_mut()) } != 0
+        let mut bytes_needed = 0u32;
+        if unsafe {
+            QueryServiceStatusEx(
+                svc.raw(),
+                0,
+                &mut status as *mut _ as *mut u8,
+                std::mem::size_of::<ServiceStatusProcess>() as u32,
+                &mut bytes_needed,
+            )
+        } != 0
             && matches!(status.dw_current_state, 2 | 4 | 6 | 7)
         {
             let mut ctrl_status = ServiceStatus::default();
-            unsafe { ControlService(svc, SERVICE_CONTROL_STOP, &mut ctrl_status) };
-            wait_service_stopped(svc, 10_000);
+            unsafe { ControlService(svc.raw(), SERVICE_CONTROL_STOP, &mut ctrl_status) };
+            wait_service_stopped(svc.raw(), 10_000);
         }
-        let deleted = unsafe { DeleteService(svc) };
-        unsafe { CloseHandle(svc) };
-        unsafe { CloseHandle(scm) };
+        let deleted = unsafe { DeleteService(svc.raw()) };
         if deleted == 0 {
             return Err(format!("删除服务失败 (err {})", unsafe { GetLastError() }));
         }
@@ -750,13 +834,14 @@ mod windows {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
         let mut status = ServiceStatusProcess::default();
         while std::time::Instant::now() < deadline {
+            let mut bytes_needed = 0u32;
             let ok = unsafe {
                 QueryServiceStatusEx(
                     svc,
                     0,
                     &mut status as *mut _ as *mut u8,
                     std::mem::size_of::<ServiceStatusProcess>() as u32,
-                    core::ptr::null_mut(),
+                    &mut bytes_needed,
                 )
             };
             if ok == 0 || status.dw_current_state == SERVICE_STOPPED {
@@ -767,15 +852,15 @@ mod windows {
     }
 
     pub fn print_status() -> Result<(), String> {
-        let scm = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
-        if scm == 0 {
+        let scm_raw = unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
+        if scm_raw == 0 {
             return Err(format!("打开服务控制管理器失败 (err {})", unsafe { GetLastError() }));
         }
+        let scm = ScHandle(scm_raw);
         let name_w = wide(SERVICE_NAME);
-        let svc = unsafe { OpenServiceW(scm, name_w.as_ptr(), SERVICE_QUERY_STATUS) };
-        if svc == 0 {
+        let svc_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), SERVICE_QUERY_STATUS) };
+        if svc_raw == 0 {
             let err = unsafe { GetLastError() };
-            unsafe { CloseHandle(scm) };
             return if err == ERROR_SERVICE_DOES_NOT_EXIST {
                 println!("ZeroProxy 服务: 未安装。");
                 Err(NOT_INSTALLED.to_string())
@@ -783,18 +868,18 @@ mod windows {
                 Err(format!("打开服务失败 (err {err})"))
             };
         }
+        let svc = ScHandle(svc_raw);
         let mut status = ServiceStatusProcess::default();
+        let mut bytes_needed = 0u32;
         let ok = unsafe {
             QueryServiceStatusEx(
-                svc,
+                svc.raw(),
                 0, // SC_STATUS_PROCESS_INFO
                 &mut status as *mut _ as *mut u8,
                 std::mem::size_of::<ServiceStatusProcess>() as u32,
-                core::ptr::null_mut(),
+                &mut bytes_needed,
             )
         };
-        unsafe { CloseHandle(svc) };
-        unsafe { CloseHandle(scm) };
         if ok == 0 {
             return Err(format!("查询状态失败 (err {})", unsafe { GetLastError() }));
         }
@@ -1201,6 +1286,7 @@ mod windows {
             .push(Arc::clone(&my_slot));
 
         let mut reader = rpc::FrameReader::new();
+        let mut replay = super::ReplayGuard::default();
         let mut buf = vec![0u8; 65536];
         loop {
             let mut read = 0u32;
@@ -1212,7 +1298,7 @@ mod windows {
             }
             reader.push(&buf[..read as usize]);
             while let Some(frame) = reader.next_frame() {
-                let resp = dispatch_frame(&state, &token, frame);
+                let resp = dispatch_frame(&state, &token, &mut replay, frame);
                 let Some(resp) = resp else { continue };
                 let bytes = rpc::encode_frame(&resp);
                 // 审查 MIN-5: 直接用本连接持有的槽 Arc, 不再查注册表
@@ -1244,10 +1330,18 @@ mod windows {
     }
 
     /// 分发一帧。返回 None = 无需应答 (无法识别 id 的坏帧)。
-    fn dispatch_frame(state: &ServiceState, token: &HmacSha256Alias, frame: Value) -> Option<Value> {
+    fn dispatch_frame(
+        state: &ServiceState,
+        token: &HmacSha256Alias,
+        replay: &mut super::ReplayGuard,
+        frame: Value,
+    ) -> Option<Value> {
         let id = frame.get("id").and_then(Value::as_u64)?;
         if !rpc::verify_request(token, &frame) {
             return Some(rpc::build_response_err(id, "请求签名校验失败 —— 令牌与调用方身份不一致。"));
+        }
+        if !replay.check_and_advance(id) {
+            return Some(rpc::build_response_err(id, "请求序号非法或重放，已拒绝。"));
         }
         let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
         let args = frame.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -1261,7 +1355,11 @@ mod windows {
                 let Some(b64) = args.get("config_b64").and_then(Value::as_str) else {
                     return Some(rpc::build_response_err(id, "start_engine 缺少 config_b64"));
                 };
-                let config = match rpc::decode_config_b64(b64) {
+                let raw_config = match rpc::decode_config_b64(b64) {
+                    Ok(c) => c,
+                    Err(e) => return Some(rpc::build_response_err(id, &e)),
+                };
+                let config = match super::sanitize_service_config(&raw_config, &state.runner.work_dir()) {
                     Ok(c) => c,
                     Err(e) => return Some(rpc::build_response_err(id, &e)),
                 };
@@ -1301,5 +1399,47 @@ mod windows {
             Ok(value) => rpc::build_response_ok(id, value),
             Err(e) => rpc::build_response_err(id, &e),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_config_clamps_cache_path_and_blocks_non_loopback_api() {
+        let work = PathBuf::from("/tmp/zp-service-test");
+        let input = serde_json::json!({
+            "experimental": {
+                "cache_file": { "enabled": true, "path": "C:\\Windows\\System32\\evil.db" },
+                "clash_api": { "external_controller": "127.0.0.1:19095" }
+            }
+        });
+        let out = sanitize_service_config(&serde_json::to_vec(&input).unwrap(), &work).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(
+            parsed["experimental"]["cache_file"]["path"].as_str().unwrap(),
+            work.join("singbox-cache.db").to_string_lossy()
+        );
+
+        let exposed = serde_json::json!({
+            "experimental": {
+                "clash_api": { "external_controller": "0.0.0.0:19095" }
+            }
+        });
+        assert!(sanitize_service_config(&serde_json::to_vec(&exposed).unwrap(), &work).is_err());
+        assert!(sanitize_service_config(b"not-json", &work).is_err());
+    }
+
+    #[test]
+    fn replay_guard_enforces_strictly_increasing_ids() {
+        let mut g = ReplayGuard::default();
+        assert!(!g.check_and_advance(0));
+        assert!(g.check_and_advance(1));
+        assert!(!g.check_and_advance(1));
+        assert!(!g.check_and_advance(0));
+        assert!(g.check_and_advance(2));
+        assert!(g.check_and_advance(10));
+        assert!(!g.check_and_advance(9));
     }
 }

@@ -286,6 +286,12 @@ input {
   flex: none;
 }
 
+#update-banner .update-action-btn {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
 @keyframes banner-in {
   from {
     opacity: 0;
@@ -767,6 +773,13 @@ input {
   font-size: 11px;
   color: var(--sub);
   padding: 6px 9px;
+}
+
+.glass-pill-btn.active-pill {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .text-btn {

@@ -628,7 +628,7 @@ function windowsNativeCard(desktops) {
         </div>
       </div>
     </div>
-    <p class="muted fs-sm mt-2">下载并运行安装包（按当前用户安装，无需管理员；首次运行如出现 SmartScreen 提示，点「更多信息 → 仍要运行」），然后把配对码粘贴进客户端主窗口，或拖入 .zpconnect 文件完成零参数绑定。</p>
+    <p class="muted fs-sm mt-2">下载并运行安装包（按当前用户安装，无需管理员；首次运行如出现 SmartScreen 提示，点「更多信息 → 仍要运行」），安装完成后点击「一键连接 Windows」自动唤起绑定，或使用配对码 / 双击 .zpconnect 文件完成零参数绑定。</p>
     <div class="mini-actions mt-2">
       <a class="btn primary small" id="btn-win-download" href="/api/windows-app/download" download="ZeroProxy-windows-x64.exe"><svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载 Windows 安装包 (.exe)</span></a>
       <button type="button" class="btn ghost small" id="btn-win-connect">${activePair ? "重新唤起 Windows 绑定" : "已装过？一键连接 Windows"}</button>
@@ -849,7 +849,24 @@ async function connectWindowsApp() {
     renderClients(S.dash);
     if (winPairInfo.deep_link) {
       toast("正在唤起 ZeroProxy for Windows 完成零参数绑定…");
-      window.location.href = winPairInfo.deep_link;
+      let handedOff = false;
+      const markHandedOff = () => { handedOff = true; };
+      window.addEventListener("blur", markHandedOff, { once: true });
+      document.addEventListener("visibilitychange", markHandedOff, { once: true });
+      // 使用隐藏 <a href="zeroproxy://..."> 模拟原生协议点击，同时避免破坏 SPA 当前路由历史
+      const a = document.createElement("a");
+      a.href = winPairInfo.deep_link;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => {
+        window.removeEventListener("blur", markHandedOff);
+        document.removeEventListener("visibilitychange", markHandedOff);
+        if (!handedOff && !document.hidden) {
+          toast("若未自动弹出客户端，请先安装新版客户端，或点击「复制配对码」/「下载 .zpconnect 配对文件」完成绑定");
+        }
+      }, 2200);
     }
   } catch (e) {
     toast(e.message || "生成 Windows 配对信息失败");

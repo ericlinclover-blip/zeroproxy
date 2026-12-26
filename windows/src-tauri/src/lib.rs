@@ -130,6 +130,42 @@ async fn check_for_updates(app: AppHandle) -> state::StateView {
     state::snapshot_of(&app)
 }
 
+/// 一键下载并启动新版更新安装包。
+#[tauri::command]
+async fn install_update(app: AppHandle) -> state::StateView {
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.download_and_install_update(&app_bg).await;
+        }
+    });
+    state::snapshot_of(&app)
+}
+
+/// 切换开机静默自启 (HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ZeroProxy)。
+#[tauri::command]
+async fn set_autostart(app: AppHandle, enabled: bool) -> Result<state::StateView, String> {
+    platform::autostart::set_enabled(enabled).map_err(|e| format!("开机自启设置失败: {e}"))?;
+    let state = app.state::<AppState>();
+    *state.autostart.lock().unwrap() = enabled;
+    let lang = state.lang.lock().unwrap().clone();
+    state.set_notice(&app, core::strings::autostart_toggled(&lang, enabled));
+    Ok(state::snapshot_of(&app))
+}
+
+/// 打开日志与运行数据目录 (方便用户排障 / 导出 singbox.log 与应用日志)。
+#[tauri::command]
+async fn open_log_dir(app: AppHandle) -> Result<(), String> {
+    let log_dir = app
+        .path()
+        .app_log_dir()
+        .ok()
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(platform::credential_store::app_dir);
+    let _ = std::fs::create_dir_all(&log_dir);
+    platform::opener::open_dir(&log_dir)
+}
+
 /// 遥测快照 (节点/延迟/速率/时长/速率历史)。
 #[tauri::command]
 fn get_telemetry(app: AppHandle) -> services::connection_controller::TelemetryView {
@@ -157,23 +193,37 @@ async fn pair_from_path(app: AppHandle, path: String) -> Result<state::StateView
 #[tauri::command]
 async fn import_zpconnect(app: AppHandle) -> Result<state::StateView, String> {
     use tauri_plugin_dialog::DialogExt;
+    let is_en = app.state::<AppState>().lang.lock().unwrap().as_str() == "en";
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .add_filter("ZeroProxy 配对文件", &["zpconnect", "json"])
-        .set_title("导入配对文件")
+        .add_filter(
+            if is_en { "ZeroProxy Connect Profile" } else { "ZeroProxy 配对文件" },
+            &["zpconnect", "json"],
+        )
+        .set_title(if is_en { "Import Connect Profile" } else { "导入配对文件" })
         .pick_file(move |path| {
             let _ = tx.send(path);
         });
     let picked = rx
         .await
-        .map_err(|_| "文件对话框异常，请重试。".to_string())?;
+        .map_err(|_| {
+            if is_en {
+                "File dialog failed, please retry.".to_string()
+            } else {
+                "文件对话框异常，请重试。".to_string()
+            }
+        })?;
     let Some(file_path) = picked else {
         return Ok(state::snapshot_of(&app));
     };
-    let path = file_path
-        .into_path()
-        .map_err(|_| "所选路径无效。".to_string())?;
+    let path = file_path.into_path().map_err(|_| {
+        if is_en {
+            "Selected path is invalid.".to_string()
+        } else {
+            "所选路径无效。".to_string()
+        }
+    })?;
     services::pairing_flow::pair_from_path(app.clone(), path.to_string_lossy().to_string()).await?;
     Ok(state::snapshot_of(&app))
 }
@@ -195,12 +245,18 @@ async fn open_panel(app: AppHandle) -> Result<(), String> {
     platform::opener::open(&url)
 }
 
-/// 把当前 theme+lang 持久化到 prefs.json (任一项变更后调用; 失败只记日志)。
-fn persist_prefs(app: &AppHandle) {
+/// 把当前 theme+lang+routing+takeover 持久化到 prefs.json (任一项变更后调用; 失败只记日志)。
+pub(crate) fn persist_prefs(app: &AppHandle) {
     let state = app.state::<AppState>();
+    let takeover_wire = match *state.takeover_mode.lock().unwrap() {
+        core::routing::TakeoverMode::SmartProxy => "smartProxy",
+        core::routing::TakeoverMode::EnhancedTun => "enhancedTun",
+    };
     let prefs = platform::prefs::Prefs {
         theme: state.theme.lock().unwrap().clone(),
         lang: state.lang.lock().unwrap().clone(),
+        routing_mode: state.routing_mode.lock().unwrap().as_wire().to_string(),
+        takeover_mode: takeover_wire.to_string(),
     };
     if let Err(e) = platform::prefs::save(&prefs) {
         log::warn!("偏好持久化失败: {e}");
@@ -225,6 +281,7 @@ async fn set_theme(app: AppHandle, theme: String) -> Result<state::StateView, St
         };
         let _ = window.set_theme(Some(t));
     }
+    state.emit(&app);
     Ok(state::snapshot_of(&app))
 }
 
@@ -239,6 +296,7 @@ async fn set_lang(app: AppHandle, lang: String) -> Result<state::StateView, Stri
     *state.lang.lock().unwrap() = lang.clone();
     persist_prefs(&app);
     tray::rebuild_tray(&app);
+    state.emit(&app);
     Ok(state::snapshot_of(&app))
 }
 
@@ -246,18 +304,29 @@ async fn set_lang(app: AppHandle, lang: String) -> Result<state::StateView, Stri
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 卸载钩子无界面清理模式: 不创建窗口/托盘, 立刻还原可能残留的代理并清理协议/自启键后退出。
+    let raw_args: Vec<String> = std::env::args().collect();
+    if platform::autostart::is_uninstall_cleanup_arg(&raw_args) {
+        let our_proxy = format!("127.0.0.1:{}", core::config_patch::MIXED_PORT);
+        let _ = platform::system_proxy::cleanup_for_uninstall(&our_proxy);
+        let _ = platform::protocol::unregister_protocol();
+        let _ = platform::autostart::remove();
+        return;
+    }
+
     tauri::Builder::default()
-        // 单实例: 第二实例 (浏览器点深链拉起) 的参数转给已运行实例。
+        // 单实例: 第二实例 (浏览器点深链或双击 .zpconnect 拉起) 的参数转给已运行实例。
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(url) = platform::protocol::find_deep_link_arg(&argv) {
                 services::pairing_flow::spawn_pair_from_url(app.clone(), url);
+            } else if let Some(path) = platform::protocol::find_zpconnect_arg(&argv) {
+                services::pairing_flow::spawn_pair_from_path(app.clone(), path);
             }
             // 深链/二次启动 → 唤起主窗口 (可能处于隐藏状态)。
             tray::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
-        // 审查 NIT-4: 文件日志 sink —— 没有它所有 log::warn!/error! 静默丢弃,
-        // 真机排障 (尤其 M2 代理还原失败) 无据可查。
+        // 文件日志 sink (上限 5 MiB × 3 份轮转, 防长期运行撑爆磁盘)。
         .plugin(
             tauri_plugin_log::Builder::new()
                 .target(tauri_plugin_log::Target::new(
@@ -265,6 +334,8 @@ pub fn run() {
                         file_name: Some("zeroproxy.log".to_string()),
                     },
                 ))
+                .max_file_size(5 * 1024 * 1024)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(3))
                 .level(log::LevelFilter::Info)
                 .build(),
         )
@@ -282,6 +353,9 @@ pub fn run() {
             reprobe_now,
             unpair,
             check_for_updates,
+            install_update,
+            set_autostart,
+            open_log_dir,
             get_telemetry,
             open_panel,
             set_theme,
@@ -304,13 +378,19 @@ pub fn run() {
                 }
             }
 
-            // 用户偏好 (主题/语言, W1-8): 载入 → 应用到 AppState
-            // (托盘菜单文案与前端快照 theme/lang 字段随之跟随)。
+            // 用户偏好 (主题/语言/分流/接管) + 开机自启态载入。
             let prefs = platform::prefs::load();
             {
                 let state = handle.state::<AppState>();
                 *state.theme.lock().unwrap() = prefs.theme.clone();
                 *state.lang.lock().unwrap() = prefs.lang.clone();
+                if let Some(rm) = services::connection_controller::parse_routing_mode(&prefs.routing_mode) {
+                    *state.routing_mode.lock().unwrap() = rm;
+                }
+                if let Some(tm) = services::connection_controller::parse_takeover_mode(&prefs.takeover_mode) {
+                    *state.takeover_mode.lock().unwrap() = tm;
+                }
+                *state.autostart.lock().unwrap() = platform::autostart::is_enabled();
             }
 
             // 崩溃残留清理: 上次异常退出没还原系统代理 → 按快照还原 (W1-4 语义)。
@@ -318,18 +398,24 @@ pub fn run() {
                 log::warn!("系统代理残留清理失败: {e}");
             }
 
-            // 注册 zeroproxy:// 深链协议 (HKCU per-user, 幂等; exe 路径随安装目录变化, 每次刷新)。
+            // 注册 zeroproxy:// 深链协议与 .zpconnect 文件关联 (HKCU per-user, 幂等)。
             if let Ok(exe) = std::env::current_exe() {
                 if let Err(e) = platform::protocol::register_protocol(&exe.to_string_lossy()) {
                     log::warn!("深链协议注册失败: {e}");
                 }
             }
 
-            // 首实例启动参数可能带深链 (浏览器直接拉起时)。
+            // 首实例启动参数可能带深链或 .zpconnect 文件 (浏览器或双击直接拉起时)。
             let args: Vec<String> = std::env::args().collect();
-            if let Some(url) = platform::protocol::find_deep_link_arg(&args) {
+            let has_launch_ticket = if let Some(url) = platform::protocol::find_deep_link_arg(&args) {
                 services::pairing_flow::spawn_pair_from_url(handle.clone(), url);
-            }
+                true
+            } else if let Some(path) = platform::protocol::find_zpconnect_arg(&args) {
+                services::pairing_flow::spawn_pair_from_path(handle.clone(), path);
+                true
+            } else {
+                false
+            };
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(&format!("ZeroProxy {APP_VERSION}"));
@@ -340,6 +426,10 @@ pub fn run() {
                 } else {
                     tauri::Theme::Light
                 }));
+                // 开机自启 `--minimized` 且非深链/文件唤起 → 隐藏主窗口仅驻留托盘
+                if !has_launch_ticket && platform::autostart::is_minimized_arg(&args) {
+                    let _ = window.hide();
+                }
                 let window_bg = window.clone();
                 window.on_window_event(move |event| {
                     match event {

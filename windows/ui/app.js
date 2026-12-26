@@ -418,6 +418,41 @@ function drawGlyph(ctx, phase) {
   ctx.stroke();
 }
 
+let orbRafId = null;
+let lastOrbDrawMs = 0;
+
+function orbLoop(now) {
+  orbRafId = null;
+  if (document.hidden) return;
+  const activeAnim =
+    orb.hovering ||
+    orb.rippleStart !== null ||
+    orb.phase === "connected" ||
+    orb.phase === "connecting" ||
+    orb.phase === "pairing" ||
+    orb.phase === "disconnecting" ||
+    orb.phase === "reconnecting";
+  // 空闲未连接时降频至 ~20fps 降耗电; 活跃/悬停/涟漪保持 60fps
+  if (activeAnim || now - lastOrbDrawMs >= 50) {
+    lastOrbDrawMs = now;
+    drawOrb(now / 1000);
+  }
+  orbRafId = requestAnimationFrame(orbLoop);
+}
+
+function startOrbLoop() {
+  if (orbRafId == null && !document.hidden) {
+    orbRafId = requestAnimationFrame(orbLoop);
+  }
+}
+
+function stopOrbLoop() {
+  if (orbRafId != null) {
+    cancelAnimationFrame(orbRafId);
+    orbRafId = null;
+  }
+}
+
 function setupOrb() {
   const cv = $("orb");
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -433,6 +468,7 @@ function setupOrb() {
   });
   wrap.addEventListener("mouseenter", () => {
     orb.hovering = true;
+    startOrbLoop();
   });
   wrap.addEventListener("mouseleave", () => {
     orb.hovering = false;
@@ -443,10 +479,17 @@ function setupOrb() {
     orb.hoverPoint.y = Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height));
   });
 
-  requestAnimationFrame(function loop(now) {
-    drawOrb(now / 1000);
-    requestAnimationFrame(loop);
+  // 窗口隐藏到托盘或不可见时彻底暂停 Canvas 动画 (0% 后台 GPU/CPU 占用)
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopOrbLoop();
+    } else {
+      lastOrbDrawMs = 0;
+      startOrbLoop();
+    }
   });
+
+  startOrbLoop();
 }
 
 // ─────────────────────────────────────────────── 火花线 (SparklineWaveform 移植)
@@ -563,11 +606,15 @@ function renderState() {
   $("subtitle").textContent =
     state.phase === "error" ? state.subtitle : s.subtitle[state.phase] || state.subtitle;
 
-  // 更新横幅 (W1 仅提示)
+  // 更新横幅 (支持一键下载安装)
   const us = state.update_state;
-  if (us && us.state === "available") {
+  const updateBtn = $("btn-install-update");
+  if (us && (us.state === "available" || us.state === "downloading")) {
     $("update-banner").hidden = false;
     $("update-banner-text").textContent = s.updateAvailable(us.version);
+    const downloading = us.state === "downloading";
+    updateBtn.disabled = downloading;
+    updateBtn.textContent = downloading ? s.downloadingUpdate : s.updateNow;
   } else {
     $("update-banner").hidden = true;
   }
@@ -585,7 +632,7 @@ function renderState() {
   if (!state.paired) {
     showDrawer = false;
     confirmUnpair = false;
-    showPasteField = false;
+    // 保留用户已展开的粘贴栏 (防止后台 8s service_online 状态推送误折输入框)
     $("zp-title").textContent = s.zeroParamTitle;
     $("zp-hint").textContent = s.zeroParamHint;
     $("paste-input").placeholder = s.pastePlaceholder;
@@ -594,8 +641,9 @@ function renderState() {
     $("lbl-import").textContent = s.importButton;
     $("paste-row").hidden = !showPasteField;
   } else {
+    showPasteField = false;
     renderPairedFooter(s);
-    renderDrawer(s);
+    if (showDrawer) renderDrawer(s);
   }
   $("drop-hint").textContent = s.dropHint;
   $("drawer").hidden = !(showDrawer && state.paired);
@@ -607,7 +655,10 @@ function renderPairedFooter(s) {
   $("connected-capsule").hidden = !connected;
   $("standby-pill").hidden = connected;
   if (connected) {
-    $("active-node").textContent = (telemetry && telemetry.active_node) || "—";
+    const rawNode = (telemetry && telemetry.active_node) || "";
+    const displayNode =
+      !rawNode ? "—" : rawNode === "自动优选" ? s.autoNode : rawNode;
+    $("active-node").textContent = displayNode;
     $("btn-reprobe").title = s.reprobeTip;
     renderTelemetryNumbers();
   } else {
@@ -683,10 +734,28 @@ function renderDrawer(s) {
   $("lbl-sync").textContent = s.syncConfig;
   $("lbl-open-panel").textContent = s.openPanel;
   const us = state.update_state;
-  const checking = !!(us && us.state === "checking");
-  $("lbl-version").textContent = checking ? s.checkingUpdate : `v${state.app_version}`;
+  const checking = !!(us && (us.state === "checking" || us.state === "downloading"));
+  $("lbl-version").textContent =
+    us && us.state === "downloading"
+      ? s.downloadingUpdate
+      : checking
+        ? s.checkingUpdate
+        : `v${state.app_version}`;
   $("btn-check-update").disabled = checking;
   $("btn-check-update").title = s.checkUpdate;
+
+  const autoBtn = $("btn-autostart");
+  if (autoBtn) {
+    $("lbl-autostart").textContent = s.autostart;
+    autoBtn.title = s.autostartTip;
+    autoBtn.classList.toggle("active-pill", !!state.autostart);
+    autoBtn.setAttribute("aria-pressed", state.autostart ? "true" : "false");
+  }
+  const logsBtn = $("btn-logs");
+  if (logsBtn) {
+    $("lbl-logs").textContent = s.logs;
+    logsBtn.title = s.logsTip;
+  }
 
   const ub = $("btn-unbind");
   ub.textContent = confirmUnpair ? s.confirmUnbind : s.unbind;
@@ -846,6 +915,12 @@ function bindInteractions() {
   $("btn-sync").addEventListener("click", () => invokeCmd("sync_now"));
   $("btn-open-panel").addEventListener("click", () => invokeCmd("open_panel"));
   $("btn-check-update").addEventListener("click", () => invokeCmd("check_for_updates"));
+  $("btn-install-update").addEventListener("click", () => invokeCmd("install_update"));
+  $("btn-autostart").addEventListener("click", () => {
+    if (!state) return;
+    invokeCmd("set_autostart", { enabled: !state.autostart });
+  });
+  $("btn-logs").addEventListener("click", () => invokeCmd("open_log_dir"));
 
   $("btn-unbind").addEventListener("click", async () => {
     if (!confirmUnpair) {
@@ -916,6 +991,10 @@ function bindInteractions() {
       }
     }, 300);
     window.addEventListener("blur", hideDropOverlay);
+    window.addEventListener("pointerdown", hideDropOverlay);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) hideDropOverlay();
+    });
     // Esc 取消拖拽 → 即时收幕 (不等 800ms 看门狗): WebView2 拖拽态下
     // drag-leave/drop 都不保证送达, Esc 是用户最直接的退路 (2026-12-26 春丽真机反馈)。
     window.addEventListener("keydown", (ev) => {

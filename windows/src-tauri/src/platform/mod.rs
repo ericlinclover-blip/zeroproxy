@@ -5,6 +5,7 @@
 //! - `sysinfo`          主机名 / 系统版本 / 硬件型号 (配对与心跳上报用)
 //! - `network_watch`    网络变化监视 (出口探测 + 去抖, W1-6)
 
+pub mod autostart;
 pub mod credential_store;
 pub mod network_watch;
 pub mod opener;

@@ -17,7 +17,30 @@ use crate::core::pairing::PairingTicket;
 use crate::core::routing::{RoutingMode, TakeoverMode};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
+
+static SECURE_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+static INSECURE_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// 更新安装包下载上限 (256 MiB), 防止恶意响应撑爆磁盘。
+const MAX_INSTALLER_BYTES: usize = 256 * 1024 * 1024;
+
+/// 校验服务端下发的 download_path 必须是同源相对路径 (以 `/` 开头、不含 `..` / `://` / 空白),
+/// 杜绝开放重定向或把客户端引导到任意外部 URL。
+pub fn sanitize_download_path(path: &str) -> Result<&str, PanelError> {
+    let trimmed = path.trim();
+    if !trimmed.starts_with('/')
+        || trimmed.starts_with("//")
+        || trimmed.contains("://")
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(PanelError::BadUrl);
+    }
+    Ok(trimmed)
+}
 
 /// 心跳/更新接口里的客户端版本元数据 (Mac: MacAppReleaseInfo)。
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -85,15 +108,26 @@ impl PanelClient {
         PanelClient { insecure }
     }
 
-    /// 每次请求构建一次性 client (对齐 Mac 每请求 ephemeral session + finishTasksAndInvalidate)。
-    fn client(&self, timeout_secs: u64) -> Result<reqwest::Client, PanelError> {
-        reqwest::Client::builder()
-            .no_proxy() // 绕过系统代理 (防隧道自锁)
+    /// 复用进程级连接池 (按 insecure 分池, 始终 `.no_proxy()` 绕过系统代理防隧道自锁),
+    /// 避免 25s 心跳反复重新初始化 TLS 根证书池。每次请求仍独立设置超时。
+    fn shared_client(&self) -> Result<&'static reqwest::Client, PanelError> {
+        let cell = if self.insecure {
+            &INSECURE_HTTP
+        } else {
+            &SECURE_HTTP
+        };
+        if let Some(c) = cell.get() {
+            return Ok(c);
+        }
+        let built = reqwest::Client::builder()
+            .no_proxy()
             .danger_accept_invalid_certs(self.insecure)
-            .timeout(Duration::from_secs(timeout_secs))
             .user_agent(format!("ZeroProxyWindows/{}", crate::APP_VERSION))
             .build()
-            .map_err(|e| PanelError::Transport(e.to_string()))
+            .map_err(|e| PanelError::Transport(e.to_string()))?;
+        let _ = cell.set(built);
+        cell.get()
+            .ok_or_else(|| PanelError::Transport("HTTP 客户端初始化失败".to_string()))
     }
 
     /// POST /c/pair —— 对应 Mac `pair(ticket:appVersion:)`。
@@ -117,8 +151,9 @@ impl PanelClient {
             "version": app_version,
         });
         let resp = self
-            .client(20)?
+            .shared_client()?
             .post(&url)
+            .timeout(Duration::from_secs(20))
             .json(&body)
             .send()
             .await
@@ -165,8 +200,9 @@ impl PanelClient {
     ) -> Result<Vec<u8>, PanelError> {
         let url = credential.subscription_url(mode.as_wire());
         let resp = self
-            .client(25)?
+            .shared_client()?
             .get(&url)
+            .timeout(Duration::from_secs(25))
             .header("Authorization", format!("Bearer {}", credential.secret))
             .header("Accept", "application/json")
             .send()
@@ -213,8 +249,9 @@ impl PanelClient {
             },
         });
         let resp = self
-            .client(12)?
+            .shared_client()?
             .post(&url)
+            .timeout(Duration::from_secs(12))
             .header("Authorization", format!("Bearer {}", credential.secret))
             .json(&body)
             .send()
@@ -234,14 +271,64 @@ impl PanelClient {
             credential.panel_url, credential.device_id
         );
         let resp = self
-            .client(12)?
+            .shared_client()?
             .get(&url)
+            .timeout(Duration::from_secs(12))
             .header("Authorization", format!("Bearer {}", credential.secret))
             .send()
             .await
             .map_err(|e| PanelError::Transport(e.to_string()))?;
         let value = validate(resp).await?;
         serde_json::from_value(value).map_err(|e| PanelError::Transport(e.to_string()))
+    }
+
+    /// GET {panel}{download_path}?device=<id> —— 同源 Bearer 下载 Windows 更新安装包并校验 PE 魔数 (MZ)。
+    pub async fn download_update_installer(
+        &self,
+        credential: &DeviceCredential,
+        download_path: &str,
+        dest: &Path,
+    ) -> Result<(), PanelError> {
+        let safe_path = sanitize_download_path(download_path)?;
+        let sep = if safe_path.contains('?') { '&' } else { '?' };
+        let url = format!(
+            "{}{}{}device={}",
+            credential.panel_url,
+            safe_path,
+            sep,
+            crate::core::credential::pct_encode_path_segment(&credential.device_id)
+        );
+        let resp = self
+            .shared_client()?
+            .get(&url)
+            .timeout(Duration::from_secs(180))
+            .header("Authorization", format!("Bearer {}", credential.secret))
+            .send()
+            .await
+            .map_err(|e| PanelError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| PanelError::Transport(e.to_string()))?;
+        validate_bytes(status, &bytes)?;
+        if bytes.len() < 1024 || bytes.len() > MAX_INSTALLER_BYTES || &bytes[..2] != b"MZ" {
+            return Err(PanelError::Transport(
+                "更新安装包完整性校验失败（非有效 Windows 安装程序）".to_string(),
+            ));
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| PanelError::Transport(format!("创建更新目录失败: {e}")))?;
+        }
+        let tmp = dest.with_extension("exe.tmp");
+        std::fs::write(&tmp, &bytes)
+            .map_err(|e| PanelError::Transport(format!("写入更新安装包失败: {e}")))?;
+        if let Err(e) = std::fs::rename(&tmp, dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(PanelError::Transport(format!("保存更新安装包失败: {e}")));
+        }
+        Ok(())
     }
 }
 
@@ -346,5 +433,22 @@ mod tests {
         assert_eq!(v["report"]["mode"], "system-proxy");
         assert_eq!(v["report"]["covered"], "apps");
         assert_eq!(v["applied_rev"], "r1");
+    }
+
+    #[test]
+    fn sanitize_download_path_allows_only_same_origin_relative() {
+        assert_eq!(
+            sanitize_download_path("/c/windows/app/download").unwrap(),
+            "/c/windows/app/download"
+        );
+        for bad in [
+            "https://evil.example.com/setup.exe",
+            "//evil.example.com/setup.exe",
+            "/c/../etc/passwd",
+            "c/windows/app/download",
+            "/c/windows/app/download\r\nX-Injected: 1",
+        ] {
+            assert!(sanitize_download_path(bad).is_err(), "should reject {bad:?}");
+        }
     }
 }

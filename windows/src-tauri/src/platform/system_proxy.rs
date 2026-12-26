@@ -137,12 +137,57 @@ pub fn disable() -> std::io::Result<()> {
     Ok(())
 }
 
+/// 防自环快照归一化 (纯逻辑, 跨平台可测):
+/// 若接管前系统当前代理已经是指向本客户端自身的 `127.0.0.1:<port>` (例如上次异常崩溃
+/// 导致状态文件丢失但注册表仍残留代理), 绝不把自家回环当成用户原始代理写进快照,
+/// 避免将来还原后把系统代理永久指回已关闭的本地端口。
+pub fn sanitize_snapshot_for_loopback(
+    proxy_enable: u32,
+    proxy_server: Option<String>,
+    our_server: &str,
+) -> (u32, Option<String>) {
+    let is_self = proxy_server
+        .as_deref()
+        .map(|s| s.trim().eq_ignore_ascii_case(our_server.trim()))
+        .unwrap_or(false);
+    if is_self {
+        (0, None)
+    } else {
+        (proxy_enable, proxy_server)
+    }
+}
+
 /// 崩溃残留清理: 启动时状态文件还在 → 上次异常退出没还原, 按快照还原并清状态。
 pub fn cleanup_stale_if_needed() -> std::io::Result<()> {
     #[cfg(windows)]
     return disable_windows();
     #[cfg(not(windows))]
     Ok(())
+}
+
+/// 卸载前无残留兜底清理:
+/// 1. 有快照 → 按快照完整还原;
+/// 2. 无快照但检测到 WinINET 当前仍开着并指向我们的 `127.0.0.1:<port>` → 关闭代理并广播刷新。
+pub fn cleanup_for_uninstall(our_server: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        disable_windows()?;
+        if reg_get_dword(PROXY_ENABLE).unwrap_or(0) == 1 {
+            if let Ok(cur) = reg_get_sz("ProxyServer") {
+                if cur.trim().eq_ignore_ascii_case(our_server.trim()) {
+                    reg_set_dword(PROXY_ENABLE, 0)?;
+                    let _ = reg_delete_value("ProxyServer");
+                    broadcast_refresh();
+                }
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = our_server;
+        Ok(())
+    }
 }
 
 // ─────────────────────────────────────────────────────────── Windows 实现
@@ -160,11 +205,15 @@ pub fn enable_windows(host: &str, port: u16, extra_bypass: &[String]) -> std::io
     let override_value = bypass_override(&entries);
     let server = format!("{host}:{port}");
 
-    // 快照: 只在首次接管时记录 (热重载不覆盖)
+    // 快照: 只在首次接管时记录 (热重载不覆盖); 若发现残留的是自家回环代理则归一为关闭
     if !path.is_file() {
+        let raw_enable = reg_get_dword(PROXY_ENABLE).unwrap_or(0);
+        let raw_server = reg_get_sz("ProxyServer").ok();
+        let (proxy_enable, proxy_server) =
+            sanitize_snapshot_for_loopback(raw_enable, raw_server, &server);
         let snapshot = ProxyState {
-            proxy_enable: reg_get_dword(PROXY_ENABLE).unwrap_or(0),
-            proxy_server: reg_get_sz("ProxyServer").ok(),
+            proxy_enable,
+            proxy_server,
             proxy_override: reg_get_sz("ProxyOverride").ok(),
             autoconfig_url: reg_get_sz("AutoConfigURL").ok(),
         };
@@ -605,5 +654,17 @@ mod tests {
         ] {
             assert!(s.split(';').any(|t| t == token), "missing {token} in {s}");
         }
+    }
+
+    #[test]
+    fn sanitize_snapshot_prevents_self_loopback_capture() {
+        assert_eq!(
+            sanitize_snapshot_for_loopback(1, Some("127.0.0.1:2080".into()), "127.0.0.1:2080"),
+            (0, None)
+        );
+        assert_eq!(
+            sanitize_snapshot_for_loopback(1, Some("10.0.0.2:7890".into()), "127.0.0.1:2080"),
+            (1, Some("10.0.0.2:7890".into()))
+        );
     }
 }

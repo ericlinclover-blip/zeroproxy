@@ -2,56 +2,73 @@
 //!
 //! 语义对齐 Mac (MainWindowView 配对入口 + KeychainStore 落盘):
 //! 1. busy 守卫 —— 配对/连接进行中忽略新的配对请求;
-//! 2. 置 Pairing 阶段 (前端转圈);
-//! 3. POST /c/pair (kind=desktop);
-//! 4. config_rev 空 → "initial" (与 Mac ConnectionController 持久化前归一一致);
-//! 5. 凭据落盘 (DPAPI, W1-3 收紧) → Disconnected + 「配对成功」提示;
-//! 6. 失败 → Error 阶段 (携带用户可读文案);
-//! 7. 面板回 403「凭据」(被解绑) → 清凭据 → Unpaired。
+//! 2. 若当前处于已连接态, 覆盖配对前先安全断开旧连接 (防残留旧内核/旧代理);
+//! 3. 置 Pairing 阶段 (前端转圈);
+//! 4. POST /c/pair (kind=desktop);
+//! 5. config_rev 空 → "initial" (与 Mac ConnectionController 持久化前归一一致);
+//! 6. 凭据落盘 (DPAPI) → Disconnected + 通知 → 自动连接;
+//! 7. 失败 → Error 阶段 (携带用户可读文案);
+//! 8. 面板回 403「凭据」(被解绑) → 清凭据 → Unpaired。
 
 use crate::core::credential::DeviceCredential;
-use crate::core::pairing::{PairingTicket, PairError};
+use crate::core::pairing::{PairError, PairingTicket};
 use crate::core::phase::ConnectionPhase;
+use crate::core::strings;
 use crate::platform::{credential_store, sysinfo};
+use crate::services::connection_controller::ConnectionController;
 use crate::services::panel_client::{PanelClient, PanelError};
 use crate::state::AppState;
-use tauri::{AppHandle, Manager};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager};
 
 fn now() -> SystemTime {
     SystemTime::now().max(UNIX_EPOCH)
 }
 
+fn current_lang(app: &AppHandle) -> String {
+    app.try_state::<AppState>()
+        .map(|s| s.lang.lock().unwrap().clone())
+        .unwrap_or_else(|| "zh".to_string())
+}
+
 /// busy 守卫: 进行中阶段拒绝新的配对 (对齐 Mac 的 busy 判定)。
-fn busy_guard(state: &AppState) -> Result<(), String> {
+fn busy_guard(state: &AppState, lang: &str) -> Result<(), String> {
     if state.current_phase().is_busy() {
-        return Err("正在配对或连接中，请稍候再试。".to_string());
+        return Err(if lang == "en" {
+            "Pairing or connecting in progress, please try again shortly.".to_string()
+        } else {
+            "正在配对或连接中，请稍候再试。".to_string()
+        });
     }
     Ok(())
 }
 
-/// 三入口共用出口。成功 → Disconnected; 失败 → Error; 被解绑 → Unpaired。
+/// 三入口共用出口。成功 → Disconnected 并自动连接; 失败 → Error; 被解绑 → Unpaired。
 pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), String> {
     let state = app.state::<AppState>();
-    busy_guard(&state)?;
+    let lang = current_lang(&app);
+    busy_guard(&state, &lang)?;
+
+    // 若当前已有活动连接, 先静默断开再切换新凭据, 避免旧内核与旧系统代理悬空残留。
+    if state.current_phase() == ConnectionPhase::Connected {
+        if let Some(ctl) = app.try_state::<ConnectionController>() {
+            ctl.disconnect(&app).await;
+        }
+    }
+
     state.set_phase(&app, ConnectionPhase::Pairing);
 
     match do_pair(&ticket).await {
         Ok(credential) => {
+            let domain = credential.domain.clone();
             state.set_credential(Some(credential));
             state.set_phase(&app, ConnectionPhase::Disconnected);
-            let name = state
-                .current_credential()
-                .map(|c| c.device_name)
-                .unwrap_or_default();
-            state.set_notice(&app, format!("配对成功：{name}，可以连接了。"));
+            state.set_notice(&app, strings::paired(&lang, &domain));
             // Mac 对齐: pair(autoConnect: true) —— 配对成功即自动连接。
-            // (面板端解绑路径 phase 是 Unpaired, 不会触发。)
             if state.current_credential().is_some() {
                 let app_bg = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Some(ctl) = app_bg.try_state::<crate::services::connection_controller::ConnectionController>()
-                    {
+                    if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
                         ctl.connect(&app_bg).await;
                     }
                 });
@@ -63,7 +80,7 @@ pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), 
             let _ = credential_store::clear();
             state.set_credential(None);
             state.set_phase(&app, ConnectionPhase::Unpaired);
-            state.set_notice(&app, "该设备已在面板中被解绑，请重新配对。".to_string());
+            state.set_notice(&app, strings::unbound_remotely(&lang));
             Ok(())
         }
         Err(e) => {
@@ -94,33 +111,64 @@ async fn do_pair(ticket: &PairingTicket) -> Result<DeviceCredential, PanelError>
     Ok(credential)
 }
 
-fn parse_err(e: PairError) -> String {
-    e.default_message().to_string()
+fn parse_err(e: PairError, lang: &str) -> String {
+    e.localized_message(lang).to_string()
 }
 
 /// 入口 1: 深链 (zeroproxy://…) —— 首实例启动参数 / 单实例插件回调。
 pub async fn pair_from_url(app: AppHandle, url: String) -> Result<(), String> {
-    let ticket =
-        PairingTicket::parse_url(&url, now()).map_err(parse_err)?;
+    let lang = current_lang(&app);
+    let ticket = match PairingTicket::parse_url(&url, now()) {
+        Ok(t) => t,
+        Err(e) => {
+            let msg = parse_err(e, &lang);
+            if let Some(state) = app.try_state::<AppState>() {
+                state.set_notice(&app, msg.clone());
+            }
+            return Err(msg);
+        }
+    };
     submit_ticket(app, ticket).await
 }
 
 /// 入口 2: 粘贴配对码 / 深链文本 / 内联 JSON (UI 文本框)。
 pub async fn pair_from_text(app: AppHandle, text: String) -> Result<(), String> {
-    let ticket = PairingTicket::parse_text(&text, now()).map_err(parse_err)?;
+    let lang = current_lang(&app);
+    let ticket = PairingTicket::parse_text(&text, now()).map_err(|e| parse_err(e, &lang))?;
     submit_ticket(app, ticket).await
 }
 
-/// 入口 3: 导入 .zpconnect 文件 (对话框选中的路径)。
+/// 入口 3: 导入 .zpconnect 文件 (对话框选中 / 双击文件 / 拖放路径)。
 pub async fn pair_from_path(app: AppHandle, path: String) -> Result<(), String> {
-    let ticket = PairingTicket::parse_file(&path, now()).map_err(parse_err)?;
+    let lang = current_lang(&app);
+    let ticket = match PairingTicket::parse_file(&path, now()) {
+        Ok(t) => t,
+        Err(e) => {
+            let msg = parse_err(e, &lang);
+            if let Some(state) = app.try_state::<AppState>() {
+                state.set_notice(&app, msg.clone());
+            }
+            return Err(msg);
+        }
+    };
     submit_ticket(app, ticket).await
 }
 
 /// 深链的异步投递 (single-instance 回调 / setup 启动参数用, 不阻塞调用方)。
 pub fn spawn_pair_from_url(app: AppHandle, url: String) {
     tauri::async_runtime::spawn(async move {
-        let _ = pair_from_url(app, url).await;
+        if let Err(e) = pair_from_url(app, url).await {
+            log::warn!("深链自动配对失败: {e}");
+        }
+    });
+}
+
+/// `.zpconnect` 文件双击/命令行启动的异步投递。
+pub fn spawn_pair_from_path(app: AppHandle, path: String) {
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = pair_from_path(app, path).await {
+            log::warn!("配对文件自动绑定失败: {e}");
+        }
     });
 }
 
@@ -131,9 +179,12 @@ mod tests {
     #[test]
     fn parse_err_messages_are_human_readable() {
         for err in [PairError::Unrecognized, PairError::InvalidChecksum, PairError::Expired] {
-            let msg = parse_err(err);
-            assert!(!msg.is_empty());
-            assert!(msg.chars().count() >= 8);
+            for lang in ["zh", "en"] {
+                let msg = parse_err(err, lang);
+                assert!(!msg.is_empty());
+                assert!(msg.chars().count() >= 8);
+            }
+            assert_ne!(parse_err(err, "zh"), parse_err(err, "en"));
         }
     }
 }
