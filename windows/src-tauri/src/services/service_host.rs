@@ -437,8 +437,10 @@ pub fn current_user_sid_string() -> Option<String> {
 }
 
 /// 暴露给 Windows E2E 命名管道测试: 模拟命名管道客户端并经 `OpenThreadToken(GetCurrentThread())` 取 SID。
+/// 注意 Win32 契约: 服务端必须先对该管道完成至少一次 ReadFile 后再调用本函数,
+/// 否则 Windows 内核必返 ERROR_CANNOT_IMPERSONATE (1368)。
 #[cfg(windows)]
-pub fn impersonate_pipe_client_sid(pipe: isize) -> Option<String> {
+pub fn impersonate_pipe_client_sid(pipe: isize) -> Result<String, String> {
     windows::impersonate_pipe_client_sid(pipe)
 }
 
@@ -911,11 +913,14 @@ mod windows {
     }
 
     /// 模拟命名管道客户端并通过 `OpenThreadToken(GetCurrentThread(), ...)` 取客户端 SID (P0-03)。
-    pub fn impersonate_pipe_client_sid(pipe: isize) -> Option<String> {
+    /// 前置条件 (Win32 MSDN): 调用方必须先从该管道完成至少一次 ReadFile,
+    /// 否则 ImpersonateNamedPipeClient 必返回 ERROR_CANNOT_IMPERSONATE (1368)。
+    pub fn impersonate_pipe_client_sid(pipe: isize) -> Result<String, String> {
         unsafe {
             if ImpersonateNamedPipeClient(pipe) == 0 {
-                log::warn!("管道模拟失败 (err {})", GetLastError());
-                return None;
+                let err = GetLastError();
+                log::warn!("管道模拟失败 (err {err})");
+                return Err(format!("ImpersonateNamedPipeClient 失败 (err {err})"));
             }
             let mut token: isize = 0;
             // P0-03: GetCurrentThread() 返回当前线程伪句柄 (-2), 绝不能传 -1 (GetCurrentProcess)。
@@ -924,12 +929,12 @@ mod windows {
                 let err = GetLastError();
                 RevertToSelf();
                 log::warn!("OpenThreadToken(GetCurrentThread) 失败 (err {err})");
-                return None;
+                return Err(format!("OpenThreadToken(GetCurrentThread) 失败 (err {err})"));
             }
             let sid = token_user_sid_string(token);
             CloseHandle(token);
             RevertToSelf();
-            sid
+            sid.ok_or_else(|| "token_user_sid_string 解析客户端 SID 失败".to_string())
         }
     }
 
@@ -1659,17 +1664,42 @@ mod windows {
     }
 
     fn client_thread(state: Arc<ServiceState>, pipe: isize, conn_id: u64) {
-        // P0-03: 经 OpenThreadToken(GetCurrentThread()) 取得模拟客户端 SID
-        let Some(sid) = impersonate_pipe_client_sid(pipe) else {
-            unsafe {
-                DisconnectNamedPipe(pipe);
-                CloseHandle(pipe);
+        let mut reader = rpc::FrameReader::new();
+        let mut replay = super::ReplayGuard::default();
+        let mut buf = vec![0u8; 65536];
+
+        // Win32 MSDN 硬契约 (CI windows-latest named_pipe_e2e 实测抓获):
+        // 服务端必须先从管道 ReadFile 读取至少 1 字节, 之后 ImpersonateNamedPipeClient
+        // 才会成功; 在首次读之前调用必返回 ERROR_CANNOT_IMPERSONATE (1368)。
+        let first_read = match win_pipe::overlapped_read(pipe, &mut buf) {
+            Ok(n) if n > 0 => n,
+            _ => {
+                win_pipe::cancel_io_ex(pipe);
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
+                }
+                return;
             }
-            return;
+        };
+
+        // P0-03: 首包读毕后经 OpenThreadToken(GetCurrentThread()) 取得模拟客户端 SID
+        let sid = match impersonate_pipe_client_sid(pipe) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("conn#{conn_id} 客户端模拟鉴权失败: {e}");
+                win_pipe::cancel_io_ex(pipe);
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
+                }
+                return;
+            }
         };
         // P0-02: 读取该 SID 专属的 32B 随机密钥构造 HMAC 令牌 (未授权用户直接拒连)
         let Ok(secret) = load_rpc_key_for_sid(&state.work_dir, &sid) else {
             log::warn!("conn#{conn_id} 未找到对应用户的 RPC 鉴权密钥 —— 拒连");
+            win_pipe::cancel_io_ex(pipe);
             unsafe {
                 DisconnectNamedPipe(pipe);
                 CloseHandle(pipe);
@@ -1677,6 +1707,7 @@ mod windows {
             return;
         };
         let Ok(token) = rpc::token_from_secret(&secret) else {
+            win_pipe::cancel_io_ex(pipe);
             unsafe {
                 DisconnectNamedPipe(pipe);
                 CloseHandle(pipe);
@@ -1696,17 +1727,9 @@ mod windows {
             .unwrap_or_else(|e| e.into_inner())
             .push(Arc::clone(&my_slot));
 
-        let mut reader = rpc::FrameReader::new();
-        let mut replay = super::ReplayGuard::default();
-        let mut buf = vec![0u8; 65536];
+        // 喂入首次读取到的字节并处理其中完整帧, 再进入后续读循环
+        reader.push(&buf[..first_read]);
         loop {
-            let Ok(read) = win_pipe::overlapped_read(pipe, &mut buf) else {
-                break;
-            };
-            if read == 0 {
-                break;
-            }
-            reader.push(&buf[..read]);
             while let Some(frame) = reader.next_frame() {
                 let resp = dispatch_frame(&state, &token, &mut replay, frame);
                 let Some(resp) = resp else { continue };
@@ -1714,6 +1737,13 @@ mod windows {
                 let _guard = my_slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = win_pipe::overlapped_write_all(pipe, &bytes);
             }
+            let Ok(read) = win_pipe::overlapped_read(pipe, &mut buf) else {
+                break;
+            };
+            if read == 0 {
+                break;
+            }
+            reader.push(&buf[..read]);
         }
 
         my_slot.dead.store(true, Ordering::SeqCst);

@@ -115,26 +115,29 @@ fn windows_named_pipe_overlapped_impersonation_535_and_concurrent_rw() {
     let server_sid_ok_clone = Arc::clone(&server_sid_ok);
     let expected_sid_clone = expected_sid.clone();
     let server_handle = std::thread::spawn(move || {
-        // P0-03 实证: 模拟管道客户端并读线程令牌 SID
+        let mut reader = rpc::FrameReader::new();
+        let mut buf = vec![0u8; 8192];
+
+        // Win32 MSDN 硬契约: 必须先 ReadFile 读到至少 1 字节, 再调用 ImpersonateNamedPipeClient!
+        let first_n = win_pipe::overlapped_read(server_pipe, &mut buf).expect("服务端首读应成功");
+        assert!(first_n > 0);
+        reader.push(&buf[..first_n]);
+
+        // P0-03 实证: 首读后模拟管道客户端并经 OpenThreadToken(GetCurrentThread()) 取得 SID
         let got_sid = service_host::impersonate_pipe_client_sid(server_pipe)
             .expect("OpenThreadToken(GetCurrentThread()) 必须成功取得 SID");
         assert_eq!(got_sid, expected_sid_clone);
         server_sid_ok_clone.store(true, Ordering::SeqCst);
 
-        // 先主动推一条异步事件验证双工推送不死锁
+        // 主动推一条异步事件验证双工并发写不死锁
         let push_frame = rpc::encode_frame(&rpc::build_event(
             rpc::E_ENGINE_EXITED,
             json!({"code": 0, "session": "e2e-test"}),
         ));
         win_pipe::overlapped_write_all(server_pipe, &push_frame).expect("服务端推送事件应成功");
 
-        let mut reader = rpc::FrameReader::new();
-        let mut buf = vec![0u8; 8192];
         let mut handled = 0u64;
-        while handled < 10 {
-            let n = win_pipe::overlapped_read(server_pipe, &mut buf).expect("服务端读应成功");
-            assert!(n > 0);
-            reader.push(&buf[..n]);
+        loop {
             while let Some(frame) = reader.next_frame() {
                 assert!(rpc::verify_request(&server_token, &frame), "请求签名应有效");
                 let id = frame["id"].as_u64().unwrap();
@@ -143,6 +146,12 @@ fn windows_named_pipe_overlapped_impersonation_535_and_concurrent_rw() {
                     .expect("服务端回包应成功");
                 handled += 1;
             }
+            if handled >= 10 {
+                break;
+            }
+            let n = win_pipe::overlapped_read(server_pipe, &mut buf).expect("服务端后续读应成功");
+            assert!(n > 0);
+            reader.push(&buf[..n]);
         }
         win_pipe::cancel_io_ex(server_pipe);
         unsafe {
