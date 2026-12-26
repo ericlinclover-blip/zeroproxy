@@ -182,13 +182,13 @@ def step_assets(
 
 
 def step_ci(head_sha: str, timeout: int) -> bool:
-    """④ 等 main 上对应 HEAD 的那次 CI run 跑完并必须 success."""
-    print(f"[4/5] 等 CI (head={head_sha[:8]}) ...")  # noqa: T201
+    """④ 等 main 上对应 HEAD 的那次 push CI run 跑完并必须 success (且非全跳过空跑)."""
+    print(f"[4/5] 等 CI (head={head_sha[:8]}, event=push) ...")  # noqa: T201
     deadline = time.time() + timeout
     seen: str | None = None
     while time.time() < deadline:
         res = run([
-            "gh", "run", "list", "--branch", "main", "--limit", "10",
+            "gh", "run", "list", "--branch", "main", "--event", "push", "--limit", "10",
             "--json", "databaseId,headSha,status,conclusion,displayTitle",
         ], timeout=60)
         try:
@@ -201,9 +201,24 @@ def step_ci(head_sha: str, timeout: int) -> bool:
             continue
         seen = str(match.get("databaseId"))
         if match.get("status") == "completed":
-            ok = match.get("conclusion") == "success"
-            print(f"  run {seen}: {match.get('conclusion')}")  # noqa: T201
-            return ok
+            if match.get("conclusion") != "success":
+                print(f"  run {seen}: {match.get('conclusion')}")  # noqa: T201
+                return False
+            # P1-20: 核验该 run 非全跳过空跑 (至少有 1 个非 changes job 实际 success)
+            view = run(["gh", "run", "view", seen, "--json", "jobs"], timeout=60)
+            try:
+                jobs = json.loads(view.stdout or "{}").get("jobs") or []
+            except json.JSONDecodeError:
+                jobs = []
+            ran_non_changes = [
+                j for j in jobs
+                if j.get("name") != "changes" and j.get("conclusion") == "success"
+            ]
+            if jobs and not ran_non_changes:
+                print(f"  run {seen}: 除 changes 外全部 skipped (疑似空跑), 拒绝放行", file=sys.stderr)  # noqa: T201
+                return False
+            print(f"  run {seen}: success (实际通过 {len(ran_non_changes)} 个业务 job)")  # noqa: T201
+            return True
         time.sleep(15)
     print(f"  超时 ({timeout}s): CI run={seen} 仍未完成", file=sys.stderr)  # noqa: T201
     return False

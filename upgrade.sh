@@ -518,6 +518,7 @@ cleanup_self_dir() {
 }
 
 SKIP_STATUS="${SKIP_STATUS:-0}"
+MUTATED=0
 on_exit() {
   local code=$?
   cleanup_self_dir
@@ -531,11 +532,19 @@ on_exit() {
     STATUS_MSG="$FAIL_DETAIL"
     # 停在哪一步就记在哪一步 (下载 / 校验清单都还没 add_step, current 仍是这一步的名字)
     add_step false "${CURRENT:-升级中断}" "$FAIL_DETAIL"
-  else
+  elif [ "${MUTATED:-0}" = "1" ]; then
     STATUS_MSG="升级中断 (退出码 $code), 已尝试回滚到升级前版本"
     add_step false "升级中断" "退出码 $code; 详见 $LOG_FILE"
+  else
+    STATUS_MSG="升级中断 (退出码 $code, 未改动现网代码)"
+    add_step false "升级中断" "退出码 $code (现网未改动); 详见 $LOG_FILE"
   fi
-  rollback
+  # P1-16: 仅在真正开始改写 $ZP_HOME 后才执行回滚; 下载/校验失败不覆写并发 state 且不重启服务
+  if [ "${MUTATED:-0}" = "1" ]; then
+    rollback
+  else
+    warn "失败发生在改动现网之前 (MUTATED=0), 保持现网代码与运行服务不变"
+  fi
   write_status
   warn "升级失败, 详见 $LOG_FILE"
 }
@@ -796,6 +805,8 @@ add_step true "下载新版本代码" "v$FROM_VERSION → v$TO_VERSION ($ZP_REPO
 # ---------- 3. 替换代码 ----------
 step_log "安装新代码 → $ZP_HOME ..."
 begin_step "安装新代码"
+# P1-16: 从此处起开始覆写 $ZP_HOME, 允许 on_exit 异常时触发完整回滚
+MUTATED=1
 rm -rf "$ZP_HOME/zeroproxy" "$ZP_HOME/static"
 cp -R "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
 cp -R "$SRC_DIR/backend/static" "$ZP_HOME/static"
@@ -1003,6 +1014,8 @@ fi
 if [ "$ZP_NO_RESTART" = "1" ]; then
   begin_step "重启面板"
   add_step true "重启面板" "已按 ZP_NO_RESTART=1 跳过"
+  # P1-15: 显式置 PANEL_READY=1, 避免收尾误判 failed 并谎报已回滚
+  PANEL_READY=1
 else
   run_step "重启面板进程" systemctl restart zeroproxy
   step_log "等待面板就绪 ..."

@@ -20,6 +20,32 @@ warn() { printf '\033[1;33m[ZeroProxy]\033[0m %s\n' "$*"; }
 
 [ "$(id -u)" -eq 0 ] || { echo "请以 root 运行 (sudo bash uninstall.sh)"; exit 1; }
 
+# P1-17: $ZP_HOME 安全护栏 — 拒绝空路径、相对路径、含 ..、系统根目录及无 ZeroProxy 特征的路径
+_zp_clean="${ZP_HOME%/}"
+case "$_zp_clean" in
+  ""|"/"|"/opt"|"/etc"|"/usr"|"/var"|"/home"|"/root"|"/tmp"|"/bin"|"/sbin"|"/lib"|"/lib64"|"/boot"|"/dev"|"/proc"|"/sys"|"/run"|"/srv"|"/mnt"|"/media")
+    echo "拒绝卸载: ZP_HOME ($_zp_clean) 为危险系统目录" >&2
+    exit 1
+    ;;
+  /*)
+    ;;
+  *)
+    echo "拒绝卸载: ZP_HOME ($ZP_HOME) 必须是绝对路径" >&2
+    exit 1
+    ;;
+esac
+case "/$_zp_clean/" in
+  *"/../"*)
+    echo "拒绝卸载: ZP_HOME ($ZP_HOME) 不能包含 .." >&2
+    exit 1
+    ;;
+esac
+if [[ "$_zp_clean" != *zeroproxy* ]] && [ ! -f "$_zp_clean/data/state.json" ] && [ ! -f "$_zp_clean/zeroproxy/__init__.py" ]; then
+  echo "拒绝卸载: ZP_HOME ($_zp_clean) 不含 zeroproxy 路径标识且缺少面板特征文件" >&2
+  exit 1
+fi
+ZP_HOME="$_zp_clean"
+
 info "停止并禁用服务 ..."
 for unit in zeroproxy zeroproxy-wg zeroproxy-wg-userspace xray hysteria2; do
   systemctl disable --now "$unit" 2>/dev/null || true
@@ -49,7 +75,8 @@ for cmd in /usr/local/bin/z /usr/local/bin/zeroproxy; do
 done
 
 if [ "${ZP_KEEP_CERT:-0}" != "1" ]; then
-  DOMAIN="$(python3 -c "import json;print(json.load(open('$ZP_HOME/data/state.json')).get('domain',''))" 2>/dev/null || true)"
+  # P1-17: 经 sys.argv[1] 传路径, 消除单引号字符串注入风险
+  DOMAIN="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("domain", ""))' "$ZP_HOME/data/state.json" 2>/dev/null || true)"
   if [ -n "$DOMAIN" ] && command -v certbot >/dev/null; then
     info "删除 Let's Encrypt 证书 ($DOMAIN) ..."
     certbot delete --cert-name "$DOMAIN" --non-interactive >/dev/null 2>&1 || warn "证书删除失败 (可手动 certbot delete)"

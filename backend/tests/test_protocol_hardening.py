@@ -196,10 +196,19 @@ def test_dae_uses_utls_and_scripts_keep_udp_sysctl_and_renew_hook_sync(
 def test_singbox_real_binary_check_accepts_hardened_profiles(
     client: Any, configured: Any, tmp_path: Path,  # noqa: ANN401, ARG001
 ) -> None:
-    """若本机存在真实 sing-box 二进制, 真跑 sing-box check 验净全部优化后的订阅配置."""
-    sb_bin = REPO_ROOT / "windows" / "src-tauri" / "binaries" / "sing-box"
-    if not sb_bin.is_file():
-        pytest.skip("local sing-box binary not present")
+    """P1-19: 优先读 ZP_SINGBOX_BIN (CI 与本地通用), 兜底 PATH 或本地打包产物, 跑真实 sing-box check."""
+    import os  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+
+    env_bin = os.environ.get("ZP_SINGBOX_BIN", "").strip()
+    candidates = [
+        Path(env_bin) if env_bin else None,
+        Path(shutil.which("sing-box") or "") if shutil.which("sing-box") else None,
+        REPO_ROOT / "macos" / "dist" / "ZeroProxy.app" / "Contents" / "Resources" / "bin" / "sing-box",
+    ]
+    sb_bin = next((p for p in candidates if p is not None and p.is_file()), None)
+    if sb_bin is None:
+        pytest.skip("需要真实 sing-box 二进制 (ZP_SINGBOX_BIN)")
     state = config.load_state()
     for name, body in (
         ("desktop.json", share_links.singbox_profile(state, next_gen=True)),

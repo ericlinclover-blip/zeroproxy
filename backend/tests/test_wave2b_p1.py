@@ -1,4 +1,5 @@
 """Wave 2-B 后端 P1-01 ~ P1-13 + PERF-1/3/4 + P1-29 回归测试套件。."""
+# ruff: noqa: ANN401, ARG001, ARG002, ARG005, I001, PLC0415, PLR2004, PT018, PTH107, PTH110, PTH116, PYI034, PYI036, S101, SLF001
 from __future__ import annotations
 
 import copy
@@ -19,7 +20,6 @@ from zeroproxy import (
     apply,
     chain_quic,
     config,
-    core_update,
     devices,
     geodata,
     main,
@@ -27,7 +27,6 @@ from zeroproxy import (
     services,
     share_links,
     update,
-    wireguard,
 )
 
 
@@ -65,15 +64,15 @@ def test_p1_01_cert_once_merges_cert_and_advances_marker(home: Path, monkeypatch
     monkeypatch.setattr(services, "refresh_cert_expiry", lambda st: False)
     monkeypatch.setattr(apply, "reapply", lambda st: reapplied.append(st) or [])
 
-    main._cert_once()  # noqa: SLF001
+    main._cert_once()
 
     fresh = config.load_state()
-    assert fresh["cert"]["type"] == "letsencrypt"  # noqa: S101
-    assert fresh["cert"]["not_after"] == new_na  # noqa: S101
+    assert fresh["cert"]["type"] == "letsencrypt"
+    assert fresh["cert"]["not_after"] == new_na
     # marker 记录旧 not_after, 不会把新证书锁死
-    assert fresh["cert"]["auto_renewed_not_after"] == old_na  # noqa: S101
-    assert fresh["cert"]["auto_renewed_not_after"] != new_na  # noqa: S101
-    assert len(reapplied) == 1  # noqa: S101
+    assert fresh["cert"]["auto_renewed_not_after"] == old_na
+    assert fresh["cert"]["auto_renewed_not_after"] != new_na
+    assert len(reapplied) == 1
 
 
 def test_p1_01_rotate_selfsigned_restarts_xray_via_xray_node_ids(home: Path, monkeypatch: Any) -> None:
@@ -96,9 +95,9 @@ def test_p1_01_rotate_selfsigned_restarts_xray_via_xray_node_ids(home: Path, mon
         "cert": {"type": "selfsigned", "cert_file": str(home / "c.crt"), "key_file": str(home / "c.key")},
     }
     ok, detail = services.rotate_selfsigned(st)
-    assert "xray" in restarted and "hysteria2" in restarted  # noqa: PT018, S101
-    assert ok is False  # noqa: S101
-    assert "xray failed" in detail  # noqa: S101
+    assert "xray" in restarted and "hysteria2" in restarted
+    assert ok is False
+    assert "xray failed" in detail
 
 
 def test_p1_01_ensure_cert_files_uses_disk_not_after_not_3650d(home: Path, monkeypatch: Any) -> None:
@@ -108,8 +107,8 @@ def test_p1_01_ensure_cert_files_uses_disk_not_after_not_3650d(home: Path, monke
     monkeypatch.setattr(services, "cert_not_after", lambda p: expected_na)
     st = {"domain": "example.com", "cert": {}}
     ok, _ = apply.ensure_cert_files(st)
-    assert ok is True  # noqa: S101
-    assert st["cert"]["not_after"] == expected_na  # noqa: S101
+    assert ok is True
+    assert st["cert"]["not_after"] == expected_na
 
 
 # ---------------------------------------------------------------- P1-02 state.db 权限与 WAL
@@ -121,23 +120,23 @@ def test_p1_02_state_db_permissions_journal_mode_and_traces(home: Path) -> None:
     config.save_state(st)
 
     p = config.paths()
-    assert stat.S_IMODE(os.stat(p["data_dir"]).st_mode) == 0o700  # noqa: PTH116, S101
-    assert stat.S_IMODE(os.stat(p["state_db"]).st_mode) == 0o600  # noqa: PTH116, S101
-    assert not os.path.exists(p["state_db"] + "-wal")  # noqa: PTH110, S101
+    assert stat.S_IMODE(os.stat(p["data_dir"]).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(p["state_db"]).st_mode) == 0o600
+    assert not os.path.exists(p["state_db"] + "-wal")
 
     conn = sqlite3.connect(p["state_db"])
     try:
         mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
     finally:
         conn.close()
-    assert str(mode).lower() == "delete"  # noqa: S101
+    assert str(mode).lower() == "delete"
 
     config.write_bootstrap_token("tok-secret-123")
-    assert stat.S_IMODE(os.stat(p["bootstrap_token"]).st_mode) == 0o600  # noqa: PTH116, S101
+    assert stat.S_IMODE(os.stat(p["bootstrap_token"]).st_mode) == 0o600
 
     # 即使删除 state.json, 只要 state.db 在, initialization_traces() 仍须识别已初始化
-    os.remove(p["state"])  # noqa: PTH107
-    assert p["state_db"] in config.initialization_traces()  # noqa: S101
+    os.remove(p["state"])
+    assert p["state_db"] in config.initialization_traces()
 
 
 # ---------------------------------------------------------------- P1-03 + PERF-4 高敏端点限流与锁外 PBKDF2
@@ -146,7 +145,7 @@ def test_p1_03_perf4_sensitive_endpoint_rate_limits_audits_and_runs_pbkdf2_unloc
     client: Any, configured: Any, monkeypatch: Any,
 ) -> None:
     """高敏端点密码错误应触发审计+限流, 且 verify_password 在 config.locked() 之外执行。."""
-    from zeroproxy import crypto  # noqa: PLC0415
+    from zeroproxy import crypto
 
     lock_states: list[bool] = []
     real_verify = crypto.verify_password
@@ -157,18 +156,18 @@ def test_p1_03_perf4_sensitive_endpoint_rate_limits_audits_and_runs_pbkdf2_unloc
 
     monkeypatch.setattr(crypto, "verify_password", spying_verify)
 
-    from zeroproxy.routes import common as routes_common  # noqa: PLC0415
+    from zeroproxy.routes import common as routes_common
 
     # 连续多次错误密码应记审计并触发 429 限流
     statuses = []
     for _ in range(routes_common.LOGIN_FREE_TRIES + 2):
         resp = client.post("/api/security/totp/setup", json={"current_password": "wrong-password-123"})
         statuses.append(resp.status_code)
-    assert 403 in statuses  # noqa: S101
-    assert 429 in statuses  # noqa: S101
-    assert lock_states and all(held is False for held in lock_states)  # noqa: S101
+    assert 403 in statuses
+    assert 429 in statuses
+    assert lock_states and all(held is False for held in lock_states)
     st = config.load_state()
-    assert any(e.get("action") == "account_update_failed" for e in st.get("audit") or [])  # noqa: S101
+    assert any(e.get("action") == "account_update_failed" for e in st.get("audit") or [])
 
 
 # ---------------------------------------------------------------- P1-04 升级 flock 原子抢占
@@ -194,8 +193,8 @@ def test_p1_04_update_claim_job_prevents_concurrent_toctou(home: Path) -> None:
     for t in threads:
         t.join()
 
-    assert results.count(True) == 1  # noqa: S101
-    assert results.count(False) == 3  # noqa: S101
+    assert results.count(True) == 1
+    assert results.count(False) == 3
 
 
 # ---------------------------------------------------------------- P1-05 + PERF-3 apply 回滚与提速
@@ -227,7 +226,7 @@ def test_p1_05_apply_rollback_restores_files_even_without_last_good(home: Path, 
     good.unlink(missing_ok=True)
 
     apply.reapply(st)
-    assert Path(p["xray_config"]).read_text(encoding="utf-8") == "OLD_XRAY_CONFIG"  # noqa: S101
+    assert Path(p["xray_config"]).read_text(encoding="utf-8") == "OLD_XRAY_CONFIG"
 
 
 def test_p1_05_apply_cli_main_releases_config_lock_before_reapply(home: Path, monkeypatch: Any) -> None:
@@ -243,9 +242,9 @@ def test_p1_05_apply_cli_main_releases_config_lock_before_reapply(home: Path, mo
         return [{"name": "ok", "ok": True, "detail": "done", "ms": 0}]
 
     monkeypatch.setattr(apply, "reapply", fake_reapply)
-    rc = apply._main(["--quiet"])  # noqa: SLF001
-    assert rc == 0  # noqa: S101
-    assert held_inside_reapply == [False]  # noqa: S101
+    rc = apply._main(["--quiet"])
+    assert rc == 0
+    assert held_inside_reapply == [False]
 
 
 def test_perf3_open_firewall_ports_only_allows_missing_diff(monkeypatch: Any) -> None:
@@ -261,9 +260,9 @@ def test_perf3_open_firewall_ports_only_allows_missing_diff(monkeypatch: Any) ->
 
     monkeypatch.setattr(services, "run", fake_run)
     msg = services.open_firewall_ports([8443, 8444], "tcp")
-    assert "8443/tcp" in msg and "8444/tcp" in msg  # noqa: PT018, S101
+    assert "8443/tcp" in msg and "8444/tcp" in msg
     allow_calls = [c for c in calls if c[1] == "allow"]
-    assert allow_calls == [["/usr/sbin/ufw", "allow", "8444/tcp"]]  # noqa: S101
+    assert allow_calls == [["/usr/sbin/ufw", "allow", "8444/tcp"]]
 
 
 # ---------------------------------------------------------------- P1-06 4 处 or {} 死分支
@@ -274,7 +273,7 @@ def test_p1_06_missing_device_returns_404_not_500(client: Any, configured: Any) 
     r2 = client.post("/api/devices/nonexistent-id", json={"name": "x"})
     r3 = client.post("/api/devices/nonexistent-id/credentials")
     r4 = client.post("/api/devices/nonexistent-id/diagnose")
-    assert [r1.status_code, r2.status_code, r3.status_code, r4.status_code] == [404, 404, 404, 404]  # noqa: S101
+    assert [r1.status_code, r2.status_code, r3.status_code, r4.status_code] == [404, 404, 404, 404]
 
 
 # ---------------------------------------------------------------- P1-07 reality/auto-dest 四合一
@@ -284,9 +283,9 @@ def test_p1_07_reality_auto_dest_validation_audit_and_unlocked_probe(
 ) -> None:
     """auto-dest 拒内网/非法格式、锁外探针、审计持久化且走 _reapply 串行锁。."""
     bad = client.post("/api/reality/auto-dest", json={"server_name": "evil.com", "dest": "127.0.0.1:443"})
-    assert bad.status_code == 400  # noqa: S101
+    assert bad.status_code == 400
     bad2 = client.post("/api/reality/auto-dest", json={"server_name": "localhost", "dest": "10.0.0.1:443"})
-    assert bad2.status_code == 400  # noqa: S101
+    assert bad2.status_code == 400
 
     probe_locked: list[bool] = []
     monkeypatch.setattr(
@@ -295,16 +294,16 @@ def test_p1_07_reality_auto_dest_validation_audit_and_unlocked_probe(
         lambda: (probe_locked.append(config.lock_held_here()), [{"server_name": "cdn.example.com", "dest": "cdn.example.com:443", "ok": True, "cert_safe": True}])[1],
     )
     reapply_called: list[str] = []
-    from zeroproxy.routes import diagnostics as diag_mod  # noqa: PLC0415
+    from zeroproxy.routes import diagnostics as diag_mod
 
     monkeypatch.setattr(diag_mod, "_reapply", lambda st, req=None: reapply_called.append(st["reality"]["server_name"]) or [])
 
     ok_resp = client.post("/api/reality/auto-dest", json={})
-    assert ok_resp.status_code == 200  # noqa: S101
-    assert probe_locked == [False]  # noqa: S101
-    assert reapply_called == ["cdn.example.com"]  # noqa: S101
+    assert ok_resp.status_code == 200
+    assert probe_locked == [False]
+    assert reapply_called == ["cdn.example.com"]
     st = config.load_state()
-    assert any(e.get("detail_code") == "masking_prefer" for e in st.get("audit") or [])  # noqa: S101
+    assert any(e.get("detail_code") == "masking_prefer" for e in st.get("audit") or [])
 
 
 # ---------------------------------------------------------------- P1-08 + PERF-1 O(M log M) AUC
@@ -318,21 +317,21 @@ def test_p1_08_perf1_shadow_metrics_exact_and_fast() -> None:
         sum(1 for a in pos for b in neg if a > b) + 0.5 * sum(1 for a in pos for b in neg if a == b)
     ) / (len(pos) * len(neg))
     res = ai_core.shadow_metrics(sample)
-    assert res["auc"] == pytest.approx(naive_auc, abs=1e-12)  # noqa: S101
+    assert res["auc"] == pytest.approx(naive_auc, abs=1e-12)
 
     big = [((i % 100) / 100.0, 1 if i % 3 == 0 else 0) for i in range(20000)]
     t0 = time.perf_counter()
     big_res = ai_core.shadow_metrics(big)
     elapsed = time.perf_counter() - t0
-    assert big_res["samples"] == 20000 and big_res["auc"] is not None  # noqa: PT018, S101
-    assert elapsed < 1.0  # noqa: S101
+    assert big_res["samples"] == 20000 and big_res["auc"] is not None
+    assert elapsed < 1.0
 
 
 # ---------------------------------------------------------------- P1-09 chain_quic 串行锁与登记顺序
 
 def test_p1_09_chain_quic_spawn_registers_procs_before_pid_file(home: Path, monkeypatch: Any) -> None:
     """_spawn 必须先将进程写入 _PROCS 再写 .pid 文件, 且 sync() 受 _SYNC_LOCK 保护。."""
-    assert hasattr(chain_quic, "_SYNC_LOCK")  # noqa: S101
+    assert hasattr(chain_quic, "_SYNC_LOCK")
 
     class FakeProc:
         pid = 999999
@@ -342,20 +341,20 @@ def test_p1_09_chain_quic_spawn_registers_procs_before_pid_file(home: Path, monk
 
     def spy_open(path: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
         if isinstance(path, str) and path.endswith(".pid") and "w" in mode:
-            with chain_quic._LOCK:  # noqa: SLF001
-                seen_in_procs_when_writing_pid.append("entry-1" in chain_quic._PROCS)  # noqa: SLF001
+            with chain_quic._LOCK:
+                seen_in_procs_when_writing_pid.append("entry-1" in chain_quic._PROCS)
         return real_open(path, mode, *args, **kwargs)
 
-    chain_quic._ensure_dir()  # noqa: SLF001
+    chain_quic._ensure_dir()
     monkeypatch.setattr(chain_quic, "binary", lambda: "/bin/true")
     monkeypatch.setattr(chain_quic.subprocess, "Popen", lambda *a, **kw: FakeProc())
     monkeypatch.setattr("builtins.open", spy_open)
     try:
-        chain_quic._spawn("entry-1", "client", str(home / "c.yaml"), "fp123")  # noqa: SLF001
-        assert seen_in_procs_when_writing_pid == [True]  # noqa: S101
+        chain_quic._spawn("entry-1", "client", str(home / "c.yaml"), "fp123")
+        assert seen_in_procs_when_writing_pid == [True]
     finally:
-        with chain_quic._LOCK:  # noqa: SLF001
-            chain_quic._PROCS.pop("entry-1", None)  # noqa: SLF001
+        with chain_quic._LOCK:
+            chain_quic._PROCS.pop("entry-1", None)
 
 
 # ---------------------------------------------------------------- P1-10 AI 主节点与三端同步
@@ -369,14 +368,14 @@ def test_p1_10_ai_preferred_node_changes_config_rev_and_clash_default(home: Path
 
     st["ai"] = {**(st.get("ai") or {}), "preferred_node": "trojan", "subscription_rev": 2}
     rev_after = devices.config_rev(st)
-    assert rev_after != rev_before  # noqa: S101
+    assert rev_after != rev_before
 
-    import yaml  # noqa: PLC0415
+    import yaml
 
     clash = yaml.safe_load(share_links.clash_profile(st))
     select_group = next(g for g in clash["proxy-groups"] if g["name"] == share_links.G_SELECT)
-    assert select_group["proxies"][0] != share_links.G_AUTO  # noqa: S101
-    assert "Trojan" in select_group["proxies"][0]  # noqa: S101
+    assert select_group["proxies"][0] != share_links.G_AUTO
+    assert "Trojan" in select_group["proxies"][0]
 
 
 # ---------------------------------------------------------------- P1-11 restore 失败回滚磁盘配置
@@ -385,7 +384,7 @@ def test_p1_11_restore_hard_failure_reapplies_original_state(
     client: Any, configured: Any, monkeypatch: Any,
 ) -> None:
     """restore() 校验失败回滚时不仅还原 state, 还要重新 _reapply(original) 还原磁盘配置。."""
-    from zeroproxy.routes import maintenance as maint_mod  # noqa: PLC0415
+    from zeroproxy.routes import maintenance as maint_mod
 
     orig = config.load_state()
     backup_state = copy.deepcopy(orig)
@@ -415,9 +414,9 @@ def test_p1_11_restore_hard_failure_reapplies_original_state(
 
     monkeypatch.setattr(maint_mod, "_reapply", fake_reapply)
     resp = client.post("/api/restore", content=payload)
-    assert resp.status_code == 500  # noqa: S101
-    assert reapply_domains == ["restored.example.com", orig["domain"]]  # noqa: S101
-    assert config.load_state()["domain"] == orig["domain"]  # noqa: S101
+    assert resp.status_code == 500
+    assert reapply_domains == ["restored.example.com", orig["domain"]]
+    assert config.load_state()["domain"] == orig["domain"]
 
 
 # ---------------------------------------------------------------- P1-12 geodata auto_tick 默认 validate=True
@@ -433,19 +432,19 @@ def test_p1_12_geodata_auto_tick_defaults_to_validate_true(monkeypatch: Any) -> 
         lambda st, *, validate=False: (seen.append(bool(validate)), (True, "ok", {}))[1],
     )
     geodata.auto_tick({})
-    assert seen == [True]  # noqa: S101
+    assert seen == [True]
 
 
 # ---------------------------------------------------------------- P1-13 btf_sums_lookup TTL 刷新
 
 def test_p1_13_btf_sums_lookup_refreshes_on_cache_miss_after_ttl(monkeypatch: Any) -> None:
     """缓存非空但缺少新资产时, 超过 TTL 后必须重新拉取而不是永久返回空串。."""
-    old_cache = dict(router_client._BTF_SUMS_CACHE)  # noqa: SLF001
-    old_at = router_client._BTF_SUMS_AT  # noqa: SLF001
+    old_cache = dict(router_client._BTF_SUMS_CACHE)
+    old_at = router_client._BTF_SUMS_AT
     try:
-        router_client._BTF_SUMS_CACHE.clear()  # noqa: SLF001
-        router_client._BTF_SUMS_CACHE["old-kernel.tar.xz"] = "a" * 64  # noqa: SLF001
-        router_client._BTF_SUMS_AT = 0.0  # noqa: SLF001
+        router_client._BTF_SUMS_CACHE.clear()
+        router_client._BTF_SUMS_CACHE["old-kernel.tar.xz"] = "a" * 64
+        router_client._BTF_SUMS_AT = 0.0
 
         class FakeResp:
             status = 200
@@ -461,11 +460,11 @@ def test_p1_13_btf_sums_lookup_refreshes_on_cache_miss_after_ttl(monkeypatch: An
 
         monkeypatch.setattr(router_client.urllib.request, "urlopen", lambda req, timeout=10: FakeResp())
         got = router_client.btf_sums_lookup("new-kernel.tar.xz")
-        assert got == "b" * 64  # noqa: S101
+        assert got == "b" * 64
     finally:
-        router_client._BTF_SUMS_CACHE.clear()  # noqa: SLF001
-        router_client._BTF_SUMS_CACHE.update(old_cache)  # noqa: SLF001
-        router_client._BTF_SUMS_AT = old_at  # noqa: SLF001
+        router_client._BTF_SUMS_CACHE.clear()
+        router_client._BTF_SUMS_CACHE.update(old_cache)
+        router_client._BTF_SUMS_AT = old_at
 
 
 # ---------------------------------------------------------------- P1-29 后端 /latest 返回 sha256
@@ -473,15 +472,15 @@ def test_p1_13_btf_sums_lookup_refreshes_on_cache_miss_after_ttl(monkeypatch: An
 def test_p1_29_latest_endpoints_include_sha256_field(client: Any, configured: Any, home: Path) -> None:
     """Mac / Windows /app/latest 元数据包含 sha256 字段 (有本地缓存包时返回 64 位 hex)。."""
     pair_resp = client.post("/api/devices/pair", json={"kind": "desktop"})
-    assert pair_resp.status_code == 200  # noqa: S101
+    assert pair_resp.status_code == 200
     code = pair_resp.json()["code"]
     st = config.load_state()
     dev, secret, err = devices.register(st, {"code": code, "name": "test-pc", "kind": "desktop"})
-    assert dev is not None and not err  # noqa: PT018, S101
+    assert dev is not None and not err
     dev_id = dev["id"]
     config.save_state(st)
 
-    from zeroproxy import __version__ as zp_ver  # noqa: PLC0415
+    from zeroproxy import __version__ as zp_ver
 
     win_cache = home / "data" / "windows-app" / f"ZeroProxy-windows-x64-v{zp_ver}.exe"
     win_cache.parent.mkdir(parents=True, exist_ok=True)
@@ -489,6 +488,6 @@ def test_p1_29_latest_endpoints_include_sha256_field(client: Any, configured: An
     win_cache.write_bytes(blob)
 
     resp = client.get(f"/c/windows/app/latest?device={dev_id}&k={secret}")
-    assert resp.status_code == 200  # noqa: S101
+    assert resp.status_code == 200
     data = resp.json()
-    assert data["sha256"] == hashlib.sha256(blob).hexdigest()  # noqa: S101
+    assert data["sha256"] == hashlib.sha256(blob).hexdigest()

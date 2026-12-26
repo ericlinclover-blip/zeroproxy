@@ -451,11 +451,18 @@ if [ -z "${ZP_DETACHED:-}" ] && [ -z "${ZP_NO_DETACH:-}" ] && [ -n "${SSH_CONNEC
   chmod 700 "$ZP_HOME/data" 2>/dev/null || true
   ZP_SELF="/tmp/zp-install-$$.sh"
   ZP_SELF_OK=0
-  _zp_ref="${ZP_REF:-$ZP_DEFAULT_REF}"
+  # P1-14: 默认锁定最新稳定 release tag (无法获取时回落 ZP_DEFAULT_REF), 不盲目追浮动 main
+  if [ -n "${ZP_REF:-}" ]; then
+    _zp_ref="$ZP_REF"
+  else
+    _zp_latest_tag="$(curl -fsSL --max-time 8 "$GH_API/repos/$ZP_REPO/releases/latest" 2>/dev/null \
+      | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' | head -1 | sed -E 's/.*"([^"]+)"$/\1/' || true)"
+    _zp_ref="${_zp_latest_tag:-$ZP_DEFAULT_REF}"
+  fi
   # 取一份自己: 与用户手上这份同源 (同一仓库 / 同一 ref), 走同一张镜像表。
   # 取回来之后先用**同一 ref 的 SHA256SUMS** 校验它的 sha256 (清单同样是独立通道取的);
-  # 对不上就拒绝在独立会话里执行这份副本, 退回当前会话继续 —— 镜像返回一页恶意脚本时
-  # 骗不过去。清单取不到时只告警 (老版本仓库还没有这个文件), 不阻断安装。
+  # P1-14 fail-closed: 校验失败或取不到 SHA256SUMS 均绝不置 ZP_SELF_OK=1,
+  # 退回当前已下载会话继续执行 (除非显式 ZP_ALLOW_UNVERIFIED=1)。
   if fetch_github_file "https://raw.githubusercontent.com/$ZP_REPO/$_zp_ref/install.sh" "$ZP_SELF" \
      && grep -q "ZP_DETACHED" "$ZP_SELF"; then
     _expected=""
@@ -477,8 +484,8 @@ if [ -z "${ZP_DETACHED:-}" ] && [ -z "${ZP_NO_DETACH:-}" ] && [ -n "${SSH_CONNEC
         warn "自取副本的 SHA256 与同 ref 清单不符 (期望 ${_expected:0:12}…, 实际 ${_actual:0:12}…) —— 拒绝执行它"
       fi
     else
-      warn "取不到 SHA256SUMS (镜像没有清单?), 无法校验自取副本 —— 仍继续, 可用 ZP_ALLOW_UNVERIFIED=1 消除此警告"
-      ZP_SELF_OK=1
+      warn "取不到 SHA256SUMS, 无法校验自取副本 —— 按 fail-closed 原则拒绝执行未校验副本, 退回当前会话继续 (仅显式 ZP_ALLOW_UNVERIFIED=1 才放行)"
+      ZP_SELF_OK=0
     fi
   fi
   if [ "$ZP_SELF_OK" = "1" ]; then
