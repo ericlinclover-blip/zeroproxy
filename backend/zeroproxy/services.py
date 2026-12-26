@@ -29,7 +29,7 @@ from typing import Any, Optional
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from .config import NODE_BY_ID, paths
@@ -426,7 +426,8 @@ def generate_self_signed(
     配合 _cert_once 的自动轮换 (v5.4.0 起 selfsigned 也纳入) 才能活下来。.
     """
     try:
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        # 使用现代 ECDSA P-256 替代 RSA-2048: 握手更快、证书链体积减半、符合现代 TLS 1.3 / QUIC 特征
+        key = ec.generate_private_key(ec.SECP256R1())
         if is_domain(host):
             name_attr = x509.NameAttribute(NameOID.COMMON_NAME, host)
             san: list = [x509.DNSName(host)]
@@ -470,12 +471,13 @@ RENEW_HOOK_NAME = "zeroproxy-reload.sh"
 # 内容与 install.sh / upgrade.sh 落盘的那一份**逐字一致** (三处都会写同一个文件,
 # 不能让面板和安装脚本各写一个版本 —— 那正是"漂移"最容易发生的地方)。
 RENEW_HOOK_BODY = """#!/bin/sh
-# ZeroProxy: Let's Encrypt 续期成功后让 nginx / Xray 用上新证书。
+# ZeroProxy: Let's Encrypt 续期成功后让 nginx / Xray / Hysteria 2 用上新证书。
 # 由 install.sh / upgrade.sh / 面板 services.install_cert 落盘, 内容保持一致。
 # (--webroot 签发不会自动 reload, 没有这个钩子就要等到下一次手动续期/apply)
 set -u
 systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
 systemctl restart xray 2>/dev/null || true
+systemctl restart hysteria2 2>/dev/null || true
 """
 
 

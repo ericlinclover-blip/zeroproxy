@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import secrets
@@ -33,9 +34,47 @@ QUIC_DEFAULTS = {
     "initConnReceiveWindow": 20971520,      # 20 MB
     "maxConnReceiveWindow": 67108864,       # 64 MB
     "maxIdleTimeout": "30s",
+    "udpIdleTimeout": "60s",
     "maxIncomingStreams": 1024,
     "disablePathMTUDiscovery": False,
 }
+
+
+def uses_panel_cert(state: dict) -> bool:
+    """当面板已具备真实 Let's Encrypt 证书且文件就位时, Hysteria 2 优先复用真证书 (客户端零 MITM)。."""
+    cert = state.get("cert") or {}
+    if cert.get("type") != "letsencrypt":
+        return False
+    cert_file = str(cert.get("cert_file") or "")
+    key_file = str(cert.get("key_file") or "")
+    return bool(cert_file and key_file and os.path.exists(cert_file) and os.path.exists(key_file))  # noqa: PTH110
+
+
+def cert_paths(state: dict) -> tuple[str, str]:
+    """返回 Hysteria 2 实际使用的 (cert_path, key_path)。."""
+    if uses_panel_cert(state):
+        cert = state["cert"]
+        return str(cert["cert_file"]), str(cert["key_file"])
+    p = paths()
+    return p["hysteria_cert"], p["hysteria_key"]
+
+
+def self_signed_cert_pin(state: dict) -> str:
+    """使用自签证书时返回其 DER SHA-256 指纹 (供客户端 pinSHA256 固定防 MITM); 使用 LE 证书或读不到返回空串。."""
+    if uses_panel_cert(state):
+        return ""
+    cert_file, _ = cert_paths(state)
+    if not os.path.exists(cert_file):  # noqa: PTH110
+        return ""
+    try:
+        from cryptography import x509  # noqa: PLC0415
+        from cryptography.hazmat.primitives.serialization import Encoding  # noqa: PLC0415
+
+        with open(cert_file, "rb") as fh:  # noqa: PTH123
+            parsed = x509.load_pem_x509_certificate(fh.read())
+        return hashlib.sha256(parsed.public_bytes(encoding=Encoding.DER)).hexdigest()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def obfs_config(state: dict) -> dict | None:
@@ -138,11 +177,12 @@ def build_hysteria_config(state: dict) -> str:
     if enabled and masq.get("enabled", True) and masq_url:
         masquerade = _MASQUERADE.replace("@URL@", _yaml_str(masq_url))
 
+    cert_file, key_file = cert_paths(state)
     conf = _TEMPLATE
     for key, value in {
         "LISTEN": _yaml_str(listen),
-        "CERT": paths()["hysteria_cert"],
-        "KEY": paths()["hysteria_key"],
+        "CERT": cert_file,
+        "KEY": key_file,
         "PASSWORD": state["hysteria_password"].replace("\\", "\\\\").replace('"', '\\"'),
         "MASQUERADE": masquerade,
     }.items():

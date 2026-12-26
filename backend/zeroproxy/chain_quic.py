@@ -225,6 +225,7 @@ def server_config(state: dict) -> str:
         "  initConnReceiveWindow: 20971520\n"
         "  maxConnReceiveWindow: 67108864\n"
         "  maxIdleTimeout: 30s\n"
+        "  udpIdleTimeout: 60s\n"
         "  disablePathMTUDiscovery: false\n"
     )
 

@@ -178,7 +178,9 @@ def render(  # noqa: C901, PLR0912, PLR0915
     add("    tproxy_port_protect: true")
     add("    auto_config_kernel_parameter: true")
     add("    log_level: info")
-    add("    tls_implementation: tls")
+    # 抗 TLS 指纹: 使用 uTLS 模拟 Chrome 自动指纹, 替代 Go 原生 tls 指纹
+    add("    tls_implementation: utls")
+    add("    utls_imitate: chrome_auto")
     add("}")
     add("")
 

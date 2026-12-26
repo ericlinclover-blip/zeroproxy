@@ -67,7 +67,10 @@ def _outbound_sockopt(state: dict | None = None) -> dict:
 
 def _reality_settings(state: dict) -> dict:
     r = state["reality"]
-    sids = [r["short_id"], ""] if r.get("short_id") else [""]
+    # 抗主动探测加固: 已分配有效 short_id 时绝不混入空串 "" 放行无 sid 握手;
+    # 仅在极老配置缺失 short_id 时回退 [""]。同时开启 60s 时间差防重放窗口。
+    short_id = str(r.get("short_id") or "").strip()
+    sids = [short_id] if short_id else [""]
     return {
         "show": False,
         "xver": 0,
@@ -77,6 +80,7 @@ def _reality_settings(state: dict) -> dict:
         # 显式放开握手版本下限。Xray 676eaf6 中留空也表示不设下限，  # noqa: RUF003
         # 并不会默认要求客户端达到服务端产品版本；此字段不能绕过 key_share 校验。  # noqa: RUF003
         "minClientVer": "0.0.0",
+        "maxTimeDiff": 60000,
         "shortIds": sids,
     }
 
@@ -120,6 +124,7 @@ def _xhttp_inbound(state: dict) -> dict:
         "host": host,
         "path": x.get("path") or XHTTP_PATH,
         "mode": mode,
+        "scMaxEachPostBytes": 1000000,
     }
     if x.get("padding"):
         xhttp_settings["xPaddingBytes"] = XHTTP_PADDING_RANGE
@@ -163,8 +168,26 @@ def _ws_inbound(state: dict) -> dict:
     }
 
 
+def _trojan_fallback_dest(state: dict) -> str:
+    """Trojan 入站已在 streamSettings 终结 TLS, fallbacks 转发的是明文 HTTP 请求。.
+
+    不能直接复用 reality.dest (其端口是 443 HTTPS) —— 把明文 HTTP 发到远程 443
+    会立刻收到 400 Plain HTTP sent to HTTPS port 暴露代理特征; 统一归一化到明文 80 端口。.
+    """
+    raw = str((state.get("reality") or {}).get("dest") or "").strip()
+    if not raw:
+        return "www.cloudflare.com:80"
+    if raw.startswith("["):
+        host = raw.partition("]")[0] + "]"
+        return f"{host}:80"
+    host = raw.rsplit(":", 1)[0] if ":" in raw else raw
+    return f"{host}:80"
+
+
 def _trojan_inbound(state: dict) -> dict:
     cert = state["cert"]
+    domain = str(state.get("domain") or "").strip()
+    has_domain = _is_domain(domain)
     return {
         "tag": "trojan",
         "listen": "0.0.0.0",  # noqa: S104
@@ -172,15 +195,20 @@ def _trojan_inbound(state: dict) -> dict:
         "protocol": "trojan",
         "settings": {
             "clients": [{"password": state["trojan_password"]}],
-            # 非代理连接 → 转发到伪装目标 (技术文档 §3.3 模块四: HTTPS 完美伪装)
-            "fallbacks": [{"dest": state["reality"]["dest"], "xver": 0}],
+            # 非代理连接 → 转发到明文 HTTP 80 端口伪装目标 (TLS 已在外层终结)
+            "fallbacks": [{"dest": _trojan_fallback_dest(state), "xver": 0}],
         },
         "streamSettings": {
             "network": "tcp",
             "security": "tls",
             "sockopt": _inbound_sockopt(state),
             "tlsSettings": {
-                "serverName": state["domain"] if _is_domain(state["domain"]) else "",
+                "serverName": domain if has_domain else "",
+                "minVersion": "1.2",
+                "maxVersion": "1.3",
+                "alpn": ["http/1.1", "h2"],
+                # 域名部署拒绝错误/空 SNI (防裸 IP 扫描套取证书域名); IP 模式保持放行
+                "rejectUnknownSni": has_domain,
                 # Xray 25+ 的 TLSCertConfig 里 `certificate`/`key` 已改为 []string
                 # (内联 PEM 内容), 证书路径必须用 certificateFile / keyFile。
                 "certificates": [
@@ -269,7 +297,7 @@ def _reality_stream(state: dict) -> dict:
     return {
         "network": "tcp",
         "security": "reality",
-        "sockopt": _inbound_sockopt(),
+        "sockopt": _inbound_sockopt(state),
         "tcpSettings": {"header": {"type": "none"}},
         "realitySettings": _reality_settings(state),
     }
@@ -408,7 +436,16 @@ def build_xray_config(state: dict) -> dict:  # noqa: C901, PLR0912, PLR0915
         "stats": {},
         "api": {"tag": "api", "services": ["StatsService"]},
         "policy": {
-            "levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True}},
+            "levels": {
+                "0": {
+                    "handshake": 4,
+                    "connIdle": 300,
+                    "uplinkOnly": 2,
+                    "downlinkOnly": 5,
+                    "statsUserUplink": True,
+                    "statsUserDownlink": True,
+                },
+            },
             "system": {
                 "statsInboundUplink": True,
                 "statsInboundDownlink": True,

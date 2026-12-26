@@ -34,7 +34,7 @@ from urllib.parse import quote, urlsplit
 
 import yaml
 
-from . import config
+from . import config, hysteria_config
 from .cidrs import PREVIEW_LOCAL_NETS as _PREVIEW_LOCAL_NETS
 from .config import WS_PATH, XHTTP_PATH
 
@@ -834,6 +834,11 @@ def _insecure(state: dict) -> bool:
     return state["cert"]["type"] != "letsencrypt"
 
 
+def _hysteria_insecure(state: dict) -> bool:
+    """Hysteria 2 与服务端同源判定: 复用真实 Let's Encrypt 证书时强制校验 (insecure=0), 自签时跳过 CA 校验。."""
+    return not hysteria_config.uses_panel_cert(state)
+
+
 def _node_name(node_id: str) -> str:
     meta = config.NODE_BY_ID.get(node_id)
     return f"ZeroProxy {meta['name']}" if meta else node_id
@@ -945,7 +950,7 @@ def share_links(state: dict) -> dict[str, str]:
         # 否则 Reality+Vision 双端不匹配会导致握手失败 (技术文档 §7.2)
         f"?encryption=none&flow=xtls-rprx-vision&security=reality&type=tcp"
         f"&pbk={_pbk(r['public_key'])}&sid={r['short_id']}"
-        f"&sni={_q(r['server_name'])}&fp=chrome"
+        f"&sni={_q(r['server_name'])}&fp=chrome&spx=%2F"
         f"#{_q(_node_name('vless-reality'))}"
     )
 
@@ -956,21 +961,21 @@ def share_links(state: dict) -> dict[str, str]:
         f"&path={_q(xhttp_path)}&host={_q(xhttp_host)}&mode={_q(x.get('mode') or 'auto')}"
         f"{xhttp_extra}"
         f"&pbk={_pbk(r['public_key'])}&sid={r['short_id']}"
-        f"&sni={_q(r['server_name'])}&fp=chrome"
+        f"&sni={_q(r['server_name'])}&fp=chrome&spx=%2F"
         f"#{_q(_node_name('vless-xhttp'))}"
     )
 
     links["vless-ws"] = (
         f"vless://{uuid}@{host}:443"
         f"?type=ws&security=tls&path={_q(WS_PATH)}"
-        f"&host={_q(host)}&sni={_q(host)}&fp=chrome"
+        f"&host={_q(host)}&sni={_q(host)}&fp=chrome&alpn=http%2F1.1"
         f"&allowInsecure={1 if _insecure(state) else 0}"
         f"#{_q(_node_name('vless-ws'))}"
     )
 
     links["trojan"] = (
         f"trojan://{_q(state['trojan_password'])}@{host}:{ports['trojan']}"
-        f"?type=tcp&security=tls&sni={_q(host)}"
+        f"?type=tcp&security=tls&sni={_q(host)}&fp=chrome"
         f"&allowInsecure={1 if _insecure(state) else 0}"
         f"#{_q(_node_name('trojan'))}"
     )
@@ -984,9 +989,12 @@ def share_links(state: dict) -> dict[str, str]:
     hy_obfs = _raw_obfs if isinstance(_raw_obfs, dict) else {}
     obfs_pw = str(hy_obfs.get("password") or "").strip() if hy_obfs.get("enabled") else ""
     obfs_q = f"&obfs=salamander&obfs-password={_q(obfs_pw)}" if obfs_pw else ""
+    hy_insecure = 1 if _hysteria_insecure(state) else 0
+    hy_pin = hysteria_config.self_signed_cert_pin(state) if hy_insecure else ""
+    pin_q = f"&pinSHA256={_q(hy_pin)}" if hy_pin else ""
     links["hysteria2"] = (
         f"hysteria2://{_q(state['hysteria_password'])}@{host}:{ports['hysteria']}"
-        f"?sni={_q(host)}&insecure=1"
+        f"?sni={_q(host)}&insecure={hy_insecure}{pin_q}"
         f"&mport={_q(hop_ports)}{obfs_q}"
         f"#{_q(_node_name('hysteria2'))}"
     )
@@ -1000,7 +1008,7 @@ def share_links(state: dict) -> dict[str, str]:
             f"vless://{uuid}@{host}:{int(entry['local_port'])}"
             f"?encryption=none&security=reality&type=tcp"
             f"&pbk={_pbk(r['public_key'])}&sid={r['short_id']}"
-            f"&sni={_q(r['server_name'])}&fp=chrome"
+            f"&sni={_q(r['server_name'])}&fp=chrome&spx=%2F"
             f"#{_q(chain_node_name(entry))}"
         )
 
@@ -1034,7 +1042,7 @@ def subscription_b64(state: dict) -> str:
 
 # ---------------------------------------------------------------- 订阅: Clash
 
-def _clash_proxy(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR0911
+def _clash_proxy(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR0911, PLR0912
     host = state["domain"]
     ports = state["ports"]
     r = state["reality"]
@@ -1134,11 +1142,17 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR09
             "udp": True,
             "tls": True,
             "servername": host,
+            "alpn": ["http/1.1"],
             "skip-cert-verify": _insecure(state),
             "client-fingerprint": "chrome",
             "network": "ws",
             "packet-encoding": "xudp",
-            "ws-opts": {"path": WS_PATH, "headers": {"Host": host}},
+            "ws-opts": {
+                "path": WS_PATH,
+                "headers": {"Host": host},
+                "max-early-data": 2048,
+                "early-data-header-name": "Sec-WebSocket-Protocol",
+            },
         })
     if node_id == "trojan":
         return _with_mptcp({
@@ -1149,19 +1163,25 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR09
             "password": state["trojan_password"],
             "udp": True,
             "sni": host,
+            "alpn": ["http/1.1", "h2"],
             "skip-cert-verify": _insecure(state),
             "client-fingerprint": "chrome",
         })
     if node_id == "hysteria2":
-        proxy = {
+        hy_insecure = _hysteria_insecure(state)
+        proxy: dict[str, Any] = {
             "name": _node_name(node_id),
             "type": "hysteria2",
             "server": host,
             "password": state["hysteria_password"],
             "sni": host,
-            "skip-cert-verify": True,
+            "alpn": ["h3"],
+            "skip-cert-verify": hy_insecure,
             "client-fingerprint": "chrome",
         }
+        hy_cc = str(state.get("hysteria_congestion") or "negotiated").strip()
+        if hy_cc in hysteria_config.BBR_PROFILES:
+            proxy["bbr-profile"] = hy_cc
         hop = _hysteria_hop_span(state)
         if "," in hop or "-" in hop:
             proxy["ports"] = hop
@@ -1657,6 +1677,11 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:  # noqa: C901, 
     if node_id == "vless-xhttp":
         if not SINGBOX_XHTTP:
             return None
+        # sing-box 上游 transport.type=http 仅兼容 XHTTP auto/stream-one (HTTP/2 单流),
+        # 服务端切到 packet-up / stream-up 时跳过输出, 避免向 sing-box 下发注定握手失败的死节点。
+        xmode = str(x.get("mode") or "auto").strip()
+        if xmode not in ("auto", "stream-one"):
+            return None
         return _with_mptcp({
             "type": "vless",
             "tag": tag,
@@ -1688,10 +1713,17 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:  # noqa: C901, 
             "server_port": 443,
             "uuid": state["uuid"],
             "packet_encoding": "xudp",
-            "transport": {"type": "ws", "path": WS_PATH, "headers": {"Host": host}},
+            "transport": {
+                "type": "ws",
+                "path": WS_PATH,
+                "headers": {"Host": host},
+                "max_early_data": 2048,
+                "early_data_header_name": "Sec-WebSocket-Protocol",
+            },
             "tls": {
                 "enabled": True,
                 "server_name": host,
+                "alpn": ["http/1.1"],
                 "insecure": _insecure(state),
                 "utls": {"enabled": True, "fingerprint": "chrome"},
             },
@@ -1706,17 +1738,23 @@ def _singbox_outbound(state: dict, node_id: str) -> dict | None:  # noqa: C901, 
             "tls": {
                 "enabled": True,
                 "server_name": host,
+                "alpn": ["http/1.1", "h2"],
                 "insecure": _insecure(state),
                 "utls": {"enabled": True, "fingerprint": "chrome"},
             },
         })
     if node_id == "hysteria2":
-        out = {
+        out: dict[str, Any] = {
             "type": "hysteria2",
             "tag": tag,
             "server": host,
             "password": state["hysteria_password"],
-            "tls": {"enabled": True, "server_name": host, "insecure": True},
+            "tls": {
+                "enabled": True,
+                "server_name": host,
+                "alpn": ["h3"],
+                "insecure": _hysteria_insecure(state),
+            },
         }
         ports_list = sorted(_hysteria_ports(state))
         if len(ports_list) == 1:

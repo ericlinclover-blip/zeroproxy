@@ -258,12 +258,13 @@ install_le_hook() {
   mkdir -p "$dir" || return 1
   cat > "$f" <<'HOOK'
 #!/bin/sh
-# ZeroProxy: Let's Encrypt 续期成功后让 nginx / Xray 用上新证书。
+# ZeroProxy: Let's Encrypt 续期成功后让 nginx / Xray / Hysteria 2 用上新证书。
 # 由 install.sh / upgrade.sh / 面板 services.install_cert 落盘, 内容保持一致。
 # (--webroot 签发不会自动 reload, 没有这个钩子就要等到下一次手动续期/apply)
 set -u
 systemctl reload nginx 2>/dev/null || systemctl restart nginx 2>/dev/null || true
 systemctl restart xray 2>/dev/null || true
+systemctl restart hysteria2 2>/dev/null || true
 HOOK
   chmod 755 "$f" || return 1
   [ -x "$f" ]
@@ -549,8 +550,11 @@ net.core.rmem_default = 262144
 net.core.wmem_default = 262144
 net.core.rmem_max = 67108864
 net.core.wmem_max = 67108864
+net.core.optmem_max = 65536
 net.core.netdev_max_backlog = 16384
 net.core.somaxconn = 8192
+net.ipv4.udp_rmem_min = 16384
+net.ipv4.udp_wmem_min = 16384
 net.ipv4.tcp_rmem = 4096 87380 67108864
 net.ipv4.tcp_wmem = 4096 65536 67108864
 net.ipv4.tcp_mtu_probing = 1

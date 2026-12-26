@@ -124,6 +124,7 @@ server {
     server_name @DOMAIN@;
 
     access_log /var/log/nginx/zeroproxy.access.log zeroproxy_safe if=$zeroproxy_loggable;
+    server_tokens off;
     add_header Strict-Transport-Security "max-age=31536000" always;
 
     ssl_certificate @CERTFILE@;
@@ -133,9 +134,15 @@ server {
     ssl_prefer_server_ciphers off;
     ssl_session_cache shared:zeroproxy:10m;
     ssl_session_timeout 1d;
+    ssl_session_tickets off;
 
     # VLESS-WebSocket 入站 (Xray 仅监听 127.0.0.1)
     location = @WSPATH@ {
+        # 抗主动探测: 普通 HTTP GET (无 Upgrade: websocket) 直接 404, 绝不透传 Xray 暴露 400 指纹
+        if ($http_upgrade !~* "^websocket$") {
+            return 404;
+        }
+        proxy_redirect off;
         proxy_pass http://zeroproxy_vless_ws;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
@@ -143,6 +150,9 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # 关闭缓冲与缓存: 消除 WebSocket 双向实时流延迟积压与卡顿
+        proxy_buffering off;
+        proxy_cache off;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
     }
@@ -199,11 +209,13 @@ server {
     server_name _;
 
     access_log /var/log/nginx/zeroproxy.access.log zeroproxy_safe if=$zeroproxy_loggable;
+    server_tokens off;
     add_header Strict-Transport-Security "max-age=31536000" always;
 
     ssl_certificate @PANEL_SELFCERT@;
     ssl_certificate_key @PANEL_SELFKEY@;
     ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_tickets off;
 
     location / {
 @PANEL_PROXY@
@@ -220,11 +232,13 @@ server {
     server_name @DOMAIN@;
 
     access_log /var/log/nginx/zeroproxy.access.log zeroproxy_safe if=$zeroproxy_loggable;
+    server_tokens off;
     add_header Strict-Transport-Security "max-age=31536000" always;
 
     ssl_certificate @CERTFILE@;
     ssl_certificate_key @KEYFILE@;
     ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_tickets off;
 
     location / {
 @PANEL_PROXY@

@@ -1276,7 +1276,8 @@ def test_settings_update_sni_and_port(client: Any, configured: Any, home: Any) -
     state = load_state()
     trojan_inbound = [i for i in xray_config.build_xray_config(state)["inbounds"] if i["tag"] == "trojan"][0]  # noqa: RUF015
     assert trojan_inbound["port"] == 9443  # noqa: PLR2004, S101
-    assert trojan_inbound["settings"]["fallbacks"][0]["dest"] == "www.cloudflare.com:443"  # noqa: S101
+    # Trojan 已在 streamSettings 终结 TLS, fallbacks 必须转向明文 HTTP 80 端口
+    assert trojan_inbound["settings"]["fallbacks"][0]["dest"] == "www.cloudflare.com:80"  # noqa: S101
 
 
 def test_settings_rejects_bad_input(client: Any, configured: Any) -> Any:  # noqa: ANN401, ARG001
