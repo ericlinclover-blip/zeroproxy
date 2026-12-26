@@ -6059,3 +6059,10 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - **macOS (v1.3.12)**：TUN 分离独立 cache/log + 冷启孤儿回收 + `ps comm` 校验与 `SIGKILL` 升级（`P1-22`）；`ConnectionController` 异步串行 `withOpLock` + 冷启代理清理同步 + 断连防复活（`P1-23`）；先落位 `.connected` 再刷遥测（`P1-24`）；`SingBoxEngine` `NSLock` + 首帧归零退避 + `NetworkWatcher` 串行队列（`P1-26`）；保留服务端 AI 默认选路（`P1-10`）；250 MiB 流式 SHA-256 + `downloadPath` + `codesign --strict` + `swap.sh` 超时中止（`P1-29`）。
   - **Windows (v1.0.4)**：先 `Connected` 再刷遥测（`P1-24`）；`iphlpapi` 物理网卡枚举过滤 Wintun/TUN 且 `down` 不误触探测（`P1-27`）；补 `PBT_APMRESUMEAUTOMATIC (18)` + 原子 `swap(false)` + 异步线程恢复 + 2 MiB 轮转服务文件日志 `%PROGRAMDATA%\ZeroProxy\service.log`（`P1-28`）；分块流式下载（<=256 MiB）+ 流式 SHA-256 + 拉起 NSIS 前停核拆代理并 `app.exit(0)`（`P1-29`）；重配对/`Revoked` 统一持 `op_lock` 清 `cached-singbox.json`、`hot_reload_config` 显式区分 `Revoked`（`P1-30`）。
 - **版本**: 面板 5.4.16 → **5.4.17**；Mac 客户端 1.3.11 → **1.3.12**；Windows 客户端 1.0.3 → **1.0.4**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.16 线见 §8.226。
+
+### 8.228 v5.5.0: Wave 3 结构净化 + Ed25519 发布签名 (Mac v1.3.13 / Windows v1.0.5) (2026-12-26)
+- **背景**: 承接 Wave 2-B（v5.4.17，P0/P1 全闭环），本版合入 Wave 3：P2/P3 逐项审计后可安全修复项、PERF-2/5/6、Ed25519 签名清单、README 瘦身与 CI 门禁补强。需真机验证的桌面 P2 与需设计的安装脚本项逐项登记保留，未盲改。
+- **性能**: PERF-2 看门狗签名快路径（无变化跳过全量 load_state）；PERF-5 macOS URLSession 池化；PERF-6 测试态 PBKDF2 降轮（生产 60 万轮断言钉死）。
+- **Ed25519 签名**: 新增 release_signing.py 验签（有效期/吊销/fail-closed，TRUSTED_KEYS 为空全拒）+ scripts/sign_release.py keygen/sign/verify + docs/release-signing.md。未生成真实私钥，保管方式与启用节奏待拍板，双端验签为后续小波。
+- **净化与门禁**: README 101.7KB→77.8KB（§12 拆至 docs/development-verification.md 完整保留）；windows/ui JS 入 CI、shellcheck 入 scripts/*.sh、local_gate 对齐 CI；后端小修 13 项 + 桌面小修 3 项（Pipe 排空、WS 退避重置、缓存原子写）。
+- **版本**: 面板 5.4.17 → **5.5.0**；Mac 客户端 1.3.12 → **1.3.13**；Windows 客户端 1.0.4 → **1.0.5**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.17 线见 §8.227。
