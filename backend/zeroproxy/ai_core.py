@@ -19,29 +19,97 @@ class HealthNet:
 
     @staticmethod
     def features(row):
-        """row: ai_telemetry 一行 dict -> 特征向量（与训练管线严格一致）。"""
-        lat = row.get("lat_avg_1m") or 0.0
-        jit = row.get("lat_jitter_1m") or 0.0
-        hs = row.get("hs_ok_rate_1h")
-        hs = 1.0 if hs is None else hs
-        base = row.get("lat_base") or max(lat, 1.0)
+        """row: ai_telemetry 一行 dict -> 特征向量（缺失不再填 0 / 1.0 假健康值）。"""
+        raw_lat = row.get("lat_avg_1m")
+        raw_jit = row.get("lat_jitter_1m")
+        raw_hs = row.get("hs_ok_rate_1h")
+        probe_ok = row.get("probe_ok")
+        failed = (probe_ok is False or probe_ok == 0) or (probe_ok is None and raw_lat is None)
+        base = row.get("lat_base")
+        if failed:
+            base_v = float(base) if base is not None and base > 0 else 100.0
+            lat = max(base_v * 4.0, 500.0) if raw_lat is None else float(raw_lat)
+            jit = 100.0 if raw_jit is None else float(raw_jit)
+            hs = 0.0 if raw_hs is None else min(float(raw_hs), 0.5)
+        else:
+            base_v = float(base) if base is not None and base > 0 else (
+                float(raw_lat) if raw_lat is not None and raw_lat > 0 else 107.3
+            )
+            lat = base_v if raw_lat is None else float(raw_lat)
+            jit = 8.9 if raw_jit is None else float(raw_jit)
+            hs = 0.5 if raw_hs is None else float(raw_hs)
         ts = row.get("ts") or 0
         hour = (ts // 60 % 1440) / 1440 * 2 * math.pi
-        return [lat / 500, jit / 100, hs, lat / max(base, 1) / 4,
+        return [lat / 500, jit / 100, hs, lat / max(base_v, 1.0) / 4,
                 math.sin(hour), math.cos(hour), min(lat / 100, 5) / 5, 1 - hs]
+
+    def _logit(self, x) -> float:
+        W1, b1, W2, b2, W3, b3 = self.layers
+        h1 = [max(0.0, sum(x[i] * W1[i][j] for i in range(len(x))) + b1[j])
+              for j in range(len(b1))]
+        h2 = [max(0.0, sum(h1[i] * W2[i][j] for i in range(len(h1))) + b2[j])
+              for j in range(len(b2))]
+        return sum(h2[i] * W3[i][0] for i in range(len(h2))) + b3[0]
 
     def predict(self, row):
         """返回故障概率 0-1；模型不可用返回 None。"""
         if not self.ok:
             return None
         x = [(v - m) / s for v, m, s in zip(self.features(row), self.mu, self.sd)]
-        W1, b1, W2, b2, W3, b3 = self.layers
-        h1 = [max(0.0, sum(x[i] * W1[i][j] for i in range(len(x))) + b1[j])
-              for j in range(len(b1))]
-        h2 = [max(0.0, sum(h1[i] * W2[i][j] for i in range(len(h1))) + b2[j])
-              for j in range(len(b2))]
-        z = sum(h2[i] * W3[i][0] for i in range(len(h2))) + b3[0]
+        z = max(-60.0, min(60.0, self._logit(x)))
         return 1.0 / (1.0 + math.exp(-z))
+
+    def explain(self, row):
+        """基于真实权重的特征消融归因 -> 连接场特征贡献条数据源（零假数）。"""
+        if not self.ok:
+            return []
+        x = [(v - m) / s for v, m, s in zip(self.features(row), self.mu, self.sd)]
+        z0 = self._logit(x)
+        groups = [
+            ("latency", "延迟水平", (0, 6)),
+            ("handshake", "握手率", (2, 7)),
+            ("jitter", "延迟抖动", (1,)),
+            ("baseline", "基线偏离", (3,)),
+            ("schedule", "时段节律", (4, 5)),
+        ]
+        deltas = []
+        for key, label, idxs in groups:
+            ablated = list(x)
+            for idx in idxs:
+                ablated[idx] = 0.0
+            delta = z0 - self._logit(ablated)
+            deltas.append((key, label, delta))
+        total = sum(abs(d) for _, _, d in deltas) or 1.0
+        eps = 0.05
+        out = []
+        for key, label, delta in deltas:
+            direction = "risk" if delta > eps else ("safe" if delta < -eps else "neutral")
+            out.append({
+                "key": key,
+                "label": label,
+                "impact": round(abs(delta) / total, 3),
+                "delta": round(delta, 4),
+                "direction": direction,
+            })
+        out.sort(key=lambda item: item["impact"], reverse=True)
+        return out
+
+
+def rule_baseline_prob(row):
+    """确定性规则基线（连续失败 / 1h 握手率 / 延迟突刺），用于与 MLP 同台比 AUC。"""
+    raw_lat = row.get("lat_avg_1m")
+    raw_hs = row.get("hs_ok_rate_1h")
+    probe_ok = row.get("probe_ok")
+    streak = row.get("hs_fail_streak") or 0
+    failed = (probe_ok is False or probe_ok == 0) or (probe_ok is None and raw_lat is None)
+    streak_score = min(max(int(streak), 0) / 3.0, 1.0)
+    hs_score = (1.0 - float(raw_hs)) if raw_hs is not None else (0.5 if failed else 0.0)
+    cur_score = 0.45 if failed else 0.0
+    spike = 0.0
+    base = row.get("lat_base")
+    if not failed and raw_lat is not None and base is not None and base > 0:
+        spike = min(max((float(raw_lat) / float(base) - 1.5) / 3.0, 0.0), 0.3)
+    return max(0.0, min(1.0, max(streak_score, hs_score, cur_score) + spike * 0.5))
 
 def shadow_metrics(pairs):
     """pairs: [(prob, label)] label 已回填部分 -> AUC/误报率/召回率。"""

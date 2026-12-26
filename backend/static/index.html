@@ -194,8 +194,8 @@
       <button type="button" class="btn ghost small" id="btn-first-device-reopen">显示「连接第一台设备」引导</button>
     </div>
     <section class="network-summary" id="network-summary" aria-label="网络概况与下一步">
-      <div><span class="muted fs-sm">路线检查</span><b id="summary-health">等待检查</b><small id="summary-proof">尚无验证证据</small></div>
-      <div><span class="muted fs-sm">设备状态</span><b id="summary-devices">正在读取</b><small id="summary-device-note"></small></div>
+      <div><span class="muted fs-sm">当前结论</span><b id="summary-health">等待检查</b><small id="summary-proof">尚无验证证据</small></div>
+      <div><span class="muted fs-sm">设备心跳</span><b id="summary-devices">正在读取</b><small id="summary-device-note"></small></div>
       <div><span class="muted fs-sm">下一步</span><a class="btn primary" id="summary-next" href="#sec-clients">连接第一台设备</a></div>
     </section>
 
@@ -209,7 +209,7 @@
         <div class="field-topology">
           <svg class="field-wires" viewBox="0 0 800 230" preserveAspectRatio="none" aria-hidden="true"><path class="wire-back" d="M65 150 C190 150 180 70 320 70 S510 160 570 130"/><path class="wire-device" d="M65 150 C190 150 180 70 320 70"/><path class="wire-main" d="M320 70 C460 70 510 160 570 130"/></svg>
           <button class="field-hop hop-device" id="field-device" aria-pressed="false"><span class="field-dot"></span><span class="hop-index">01 / CLIENT</span><strong>设备接入</strong><small id="field-device-status">设备端待检查</small></button>
-          <button class="field-hop hop-entry" id="field-entry"><span class="field-dot"></span><span class="hop-index">02 / ENTRY</span><strong id="field-entry-name">本机入口</strong><small id="field-entry-host">—</small><span class="hop-status" id="field-entry-status"></span></button>
+          <button class="field-hop hop-entry" id="field-entry"><span class="field-dot"></span><span class="hop-health-ring" id="field-entry-ring" aria-hidden="true"></span><span class="hop-index">02 / ENTRY</span><strong id="field-entry-name">本机入口</strong><small id="field-entry-host">—</small><span class="hop-status" id="field-entry-status"></span></button>
           <button class="field-hop hop-exit" id="field-exit"><span class="field-dot"></span><span class="hop-index">03 / EGRESS</span><strong id="field-exit-name">直接出网</strong><small id="field-exit-host">—</small><span class="hop-status" id="field-exit-status"></span></button>
         </div>
         <div class="field-metrics" aria-label="当前路线检查结果"><div><span>服务器探测耗时</span><strong id="field-latency">—</strong></div><div><span>验证层级</span><strong id="field-level">尚未检查</strong></div><div><span>结果时效</span><strong id="field-age">尚无结果</strong></div></div>
@@ -223,10 +223,22 @@
         <dl id="field-facts"></dl>
         <p id="field-evidence" class="field-evidence" role="status"></p>
         <div class="field-ai-panel hidden" id="field-ai-panel" aria-label="AI 神经核心">
-          <div class="field-ai-label">AI 故障概率 · 未来 15 分钟</div>
-          <div class="field-ai-prob" id="field-ai-prob">攒数据中</div>
-          <div class="field-ai-bar"><i id="field-ai-bar-fill"></i></div>
-          <div class="field-ai-advice" id="field-ai-advice">神经核心巡检中 · 全链路健康</div>
+          <div class="field-ai-head">
+            <div class="field-ai-label" id="field-ai-label">AI 影子评估 · 校准中</div>
+            <span class="field-ai-pulse" id="field-ai-pulse"><i class="ai-pulse-dot" aria-hidden="true"></i><span id="field-ai-pulse-text">等待首次推理</span></span>
+          </div>
+          <div class="field-ai-prob is-shadow" id="field-ai-prob">攒数据中</div>
+          <div class="field-ai-bar hidden" id="field-ai-bar"><i id="field-ai-bar-fill"></i></div>
+          <div class="field-ai-advice" id="field-ai-advice">神经核心攒数据中 · 仅观察不介入</div>
+          <div class="field-ai-trend-wrap">
+            <div class="field-ai-subhead"><span>近 60 分钟影子趋势</span><span id="field-ai-rate">速率 0 B/s · 粒子静止</span></div>
+            <svg class="field-ai-trend" id="field-ai-trend" viewBox="0 0 200 36" preserveAspectRatio="none" aria-hidden="true"></svg>
+            <div class="field-ai-trend-note" id="field-ai-trend-note">等待更多分钟采样</div>
+          </div>
+          <div class="field-ai-contrib-wrap">
+            <div class="field-ai-subhead"><span>特征贡献</span><span id="field-ai-contrib-note">基于真实遥测</span></div>
+            <div class="field-ai-contrib" id="field-ai-contrib"></div>
+          </div>
           <div class="field-ai-shadow" id="field-ai-shadow">影子模式攒数据中</div>
         </div>
         <div class="field-inspector-actions"><button class="btn primary" id="field-verify">验证连接</button><button class="btn hidden" id="field-apply-route">设为默认出口</button><button class="btn ghost" id="field-manage">管理此对象 ↗</button><a class="btn ghost" href="#diag-card" id="field-diagnose">定位异常 ↗</a></div>
@@ -235,8 +247,8 @@
     </section>
 
     <div class="kpi reveal">
-      <div class="k">
-        <div class="k-head"><div class="k-lab">启用节点</div><span class="k-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M10.8 7.2 6.2 16.8M13.2 7.2l4.6 9.6"/></svg></span></div>
+      <div class="k" id="kpi-nodes-card">
+        <div class="k-head"><div class="k-lab">握手通过</div><span class="k-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M10.8 7.2 6.2 16.8M13.2 7.2l4.6 9.6"/></svg></span></div>
         <div class="k-val" id="kpi-nodes">—</div>
         <div class="k-sub" id="kpi-nodes-sub">—</div>
       </div>

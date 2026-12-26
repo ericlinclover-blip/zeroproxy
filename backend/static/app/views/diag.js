@@ -178,9 +178,11 @@ export async function renderAiShadow() {
   const fmtPct = (v) => (typeof v === "number" ? `${Math.round(v * 100)}%` : "—");
   if ((body.samples || 0) > 0) {
     const ver = body.model_version ? `HealthNet ${body.model_version}` : "HealthNet";
-    el.textContent = `AUC ${fmtNum(body.auc)} · 误报 ${fmtPct(body.false_alarm)} · 召回 ${fmtPct(body.recall)} · 样本 ${body.samples} · ${ver}`;
+    const gate = body.qualified ? "已达启用门槛" : "影子校准中 · 未达启用门槛";
+    const basePart = typeof body.baseline_auc === "number" ? ` · 基线 ${fmtNum(body.baseline_auc)}` : "";
+    el.textContent = `${gate} · AUC ${fmtNum(body.auc)}${basePart} · 误报 ${fmtPct(body.false_alarm)} · 召回 ${fmtPct(body.recall)} · 样本 ${body.samples} · ${ver}`;
   } else {
-    el.textContent = "神经核心攒数据中 · 暂无预测";
+    el.textContent = "神经核心攒数据中 · 暂无已回填样本";
   }
 }
 

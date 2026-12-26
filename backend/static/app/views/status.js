@@ -247,22 +247,65 @@ function bindIpCopy(root) {
   });
 }
 
+function probeStats(nodes) {
+  const enabled = nodes.filter((n) => n.enabled);
+  const valid = !!(S.probeData && probeMatchesRouting(S.dash, S.probeData));
+  const list = valid ? (S.probeData.nodes || []) : [];
+  const byId = new Map(list.map((p) => [p.node, p]));
+  let ok = 0;
+  let fail = 0;
+  for (const n of enabled) {
+    const p = byId.get(n.id);
+    if (p?.ok === true) ok += 1;
+    else if (p?.ok === false) fail += 1;
+  }
+  return { enabled, byId, ok, fail, tested: ok + fail, total: nodes.length };
+}
+
 export function renderKpis() {
   document.dispatchEvent(new CustomEvent("zp:proof-updated"));
   if (!S.dash) return;
   const nodes = S.dash.nodes || [];
-  const on = nodes.filter((n) => n.enabled).length;
+  const ps = probeStats(nodes);
+  const on = ps.enabled.length;
   const probes = ((probeMatchesRouting(S.dash, S.probeData) && S.probeData && S.probeData.nodes) || []).filter((p) => p.ok === true && p.ms);
   const ms = probes.map((p) => p.ms);
 
   const kn = $("#kpi-nodes");
+  const kCard = $("#kpi-nodes-card");
   if (kn) {
-    setHtml(kn, `${on}<small> / ${nodes.length}</small>`);
-    setHtml($("#kpi-nodes-sub"), nodes.length
-      ? nodes.slice(0, 14).map((n) => `<span class="dot ${nodeStateClass(n)}" title="${escAttr(
-          n.name + " · " + nodeStateText(n))}"></span>`).join("") +
-        (on === nodes.length ? " 全部启用" : ` 已停用 ${nodes.length - on} 个`)
-      : "—");
+    let valHtml = `0<small> / ${nodes.length}</small>`;
+    let subHtml = "暂无启用节点";
+    let cardState = "off";
+    if (on > 0 && ps.tested > 0) {
+      valHtml = `${ps.ok}<small> / ${on}</small>`;
+      const dots = ps.enabled.slice(0, 14).map((n) => {
+        const p = ps.byId.get(n.id);
+        const cls = p?.ok === true ? "running" : p?.ok === false ? "failed" : "other";
+        const tip = p?.ok === true ? "握手通过" : p?.ok === false ? "握手失败" : "待测速";
+        return `<span class="dot ${cls}" title="${escAttr(n.name + " · " + tip)}"></span>`;
+      }).join("");
+      if (ps.ok === 0 && ps.fail > 0) {
+        subHtml = dots + ` 全部握手失败 · 已启用 ${on}/${nodes.length}`;
+        cardState = "bad";
+      } else if (ps.fail > 0) {
+        subHtml = dots + ` ${ps.fail} 个握手失败 · 已启用 ${on}/${nodes.length}`;
+        cardState = "warn";
+      } else {
+        subHtml = dots + ` 全部握手正常 · 已启用 ${on}/${nodes.length}`;
+        cardState = "ok";
+      }
+    } else if (on > 0) {
+      valHtml = `—<small> / ${on}</small>`;
+      const dots = ps.enabled.slice(0, 14).map((n) =>
+        `<span class="dot other" title="${escAttr(n.name + " · 待测速")}"></span>`
+      ).join("");
+      subHtml = dots + ` 待测速 · 已启用 ${on}/${nodes.length}`;
+      cardState = "idle";
+    }
+    if (kCard) kCard.dataset.state = cardState;
+    setHtml(kn, valHtml);
+    setHtml($("#kpi-nodes-sub"), subHtml);
   }
   const eg = $("#kpi-egress");
   if (eg) {
@@ -294,7 +337,9 @@ export function renderKpis() {
     setHtml(kl, ms.length ? `${Math.round(ms.reduce((a, b) => a + b, 0) / ms.length)}<small> ms</small>` : "—");
     $("#kpi-lat-sub").textContent = ms.length
       ? `最快 ${Math.min(...ms)} – 最慢 ${Math.max(...ms)}ms · ${ms.length}/${on} 个节点有结果`
-      : "点「节点测速」后更新";
+      : (ps.tested > 0 && ps.ok === 0 && ps.fail > 0)
+        ? `0/${on} 节点握手成功 · 建议点「诊断」排查`
+        : "点「节点测速」后更新";
     renderLatSpark(ms);
   }
   const ku = $("#kpi-uptime");
@@ -332,8 +377,19 @@ export function renderSidebar() {
   set("#side-ver", srv.panel_version ? `v${srv.panel_version}` : "—");
 
   const nodes = S.dash.nodes || [];
-  const on = nodes.filter((n) => n.enabled).length;
-  set("#nav-nodes", nodes.length ? `${on}/${nodes.length}` : "—");
+  const ps = probeStats(nodes);
+  const navNodes = $("#nav-nodes");
+  if (navNodes) {
+    if (ps.tested > 0) {
+      navNodes.textContent = `${ps.ok}/${ps.enabled.length}`;
+      navNodes.style.color = ps.ok === 0 ? "var(--err)" : ps.fail > 0 ? "var(--warn)" : "var(--ok)";
+      navNodes.title = `握手通过 ${ps.ok}/${ps.enabled.length} · 已启用 ${ps.enabled.length}/${nodes.length}`;
+    } else {
+      navNodes.textContent = nodes.length ? `${ps.enabled.length}/${nodes.length}` : "—";
+      navNodes.style.color = "";
+      navNodes.title = nodes.length ? `已启用 ${ps.enabled.length}/${nodes.length} · 尚未测速` : "";
+    }
+  }
   const up = S.updateInfo || {};
   set("#nav-update", up.update_available ? "新" : up.running ? "…" : "");
 

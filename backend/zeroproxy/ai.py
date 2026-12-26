@@ -62,6 +62,8 @@ CLEANUP_INTERVAL = 3600
 LABEL_DELAY = 900
 #: 建议条概率阈值 (契约: prob > 0.85 → 显示一键切换建议; Phase 0 只建议不执行)
 SUGGEST_PROB = 0.85
+#: 影子评估放开概率大数字与切换建议的最低已回填样本数 (F7)
+MIN_QUALIFIED_SAMPLES = 20
 #: 抖动窗口 (样本数) 与基线窗口 (样本数)
 JITTER_WINDOW = 10
 BASELINE_WINDOW = 60
@@ -85,6 +87,7 @@ CREATE TABLE IF NOT EXISTS ai_telemetry (
     is_current_exit  INTEGER,
     protocol         TEXT,
     exit_ip_changed  INTEGER,
+    probe_ok         INTEGER,
     PRIMARY KEY (ts, node_id)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS ai_prediction (
@@ -148,13 +151,16 @@ def _reset_model_cache() -> None:
 
 
 def _connect() -> sqlite3.Connection:
-    """连 ai.db (WAL) 并确保两表存在 —— 每周期都 IF NOT EXISTS, 删表照常。."""
+    """连 ai.db (WAL) 并确保两表存在 —— 每周期都 IF NOT EXISTS, 旧库幂等补列。."""
     p = config.paths()
     Path(p["ai_dir"]).mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(p["ai_db"], timeout=5.0)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_SCHEMA)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_telemetry)").fetchall()}
+    if "probe_ok" not in cols:
+        conn.execute("ALTER TABLE ai_telemetry ADD COLUMN probe_ok INTEGER")
     with contextlib.suppress(OSError):
         Path(p["ai_db"]).chmod(0o600)
     return conn
@@ -184,30 +190,46 @@ class _CycleMemory:
         self.last_ip_seen = False
 
 
+def _row_probe_ok(lat: float | None, probe_ok: int | None) -> bool | None:
+    """单行遥测的统一健康判定: 1→True, 0→False, -1→None, 旧行(NULL)退回 lat 非空。."""
+    if probe_ok == 1:
+        return True
+    if probe_ok == 0:
+        return False
+    if probe_ok == -1:
+        return None
+    return lat is not None
+
+
 def _hs_history_stats(
     conn: sqlite3.Connection, node_id: str, ts: int,
 ) -> tuple[float | None, int | None, int | None]:
     """近 1 小时握手成功率 / 连续失败次数 / 距上次失败分钟数 (从本表历史派生)。.
 
-    lat NULL = 探测失败。无历史行 → 全 None (诚实: 还没攒够数据, 不造 1.0)。
-    连续失败次数只数历史尾部; 当前分钟是否失败由调用方叠加。
+    以 probe_ok 为准 (Hysteria 2 监听正常无 ms 仍算健康; probe_ok=-1 跳过不计);
+    旧行无 probe_ok 时退回 lat 非空。无有效历史行 → 全 None (诚实不造 1.0)。
     """
     rows = conn.execute(
-        "SELECT ts, lat_avg_1m FROM ai_telemetry"
+        "SELECT ts, lat_avg_1m, probe_ok FROM ai_telemetry"
         " WHERE node_id = ? AND ts >= ? AND ts < ? ORDER BY ts",
         (node_id, ts - 3600, ts),
     ).fetchall()
-    if not rows:
+    valid = [
+        (t, status)
+        for t, lat, pok in rows
+        if (status := _row_probe_ok(lat, pok)) is not None
+    ]
+    if not valid:
         return None, None, None
-    ok = sum(1 for _, lat in rows if lat is not None)
-    hs_ok = ok / len(rows)
+    ok = sum(1 for _, status in valid if status)
+    hs_ok = ok / len(valid)
     streak = 0
-    for _, lat in reversed(rows):
-        if lat is None:
+    for _, status in reversed(valid):
+        if not status:
             streak += 1
         else:
             break
-    fail_times = [t for t, lat in rows if lat is None]
+    fail_times = [t for t, status in valid if not status]
     mins_since = (ts - max(fail_times)) // 60 if fail_times else None
     return hs_ok, streak, mins_since
 
@@ -215,9 +237,11 @@ def _hs_history_stats(
 def _backfill_labels(conn: sqlite3.Connection, *, now: int) -> int:
     """给到期预测回填标签, 返回回填条数。.
 
-    规则 (规格): 预测 ts ≤ now-15min 且 label NULL → 看该节点 [ts, ts+15min]
-    窗口内的遥测: 任一 lat NULL → 1 (真故障); 全在且正常 → 0;
-    窗口无行 (面板宕机, 没有观察依据) → 留 NULL, 不猜。
+    规则 (F6 修正): 预测 ts ≤ now-15min 且 label NULL → 看该节点 (ts, ts+15min]
+    窗口内有效遥测 (排除 probe_ok=-1 未观测):
+    - 任一 probe_ok=0 (或旧行 probe_ok IS NULL 且 lat IS NULL) → 1 (真故障)
+    - Hysteria 2 监听正常 (probe_ok=1, lat IS NULL) 不标故障 → 0
+    - 窗口无有效行 → 留 NULL, 诚实不猜。
     """
     due = now - LABEL_DELAY
     rows = conn.execute(
@@ -226,14 +250,16 @@ def _backfill_labels(conn: sqlite3.Connection, *, now: int) -> int:
     ).fetchall()
     filled = 0
     for ts, node_id in rows:
-        total, nulls = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN lat_avg_1m IS NULL THEN 1 ELSE 0 END), 0)"
+        total, fails = conn.execute(
+            "SELECT"
+            " COALESCE(SUM(CASE WHEN probe_ok IS NULL OR probe_ok IN (0, 1) THEN 1 ELSE 0 END), 0),"
+            " COALESCE(SUM(CASE WHEN probe_ok = 0 OR (probe_ok IS NULL AND lat_avg_1m IS NULL) THEN 1 ELSE 0 END), 0)"
             " FROM ai_telemetry WHERE node_id = ? AND ts > ? AND ts <= ?",
             (node_id, ts, ts + LABEL_DELAY),
         ).fetchone()
         if not total:
-            continue  # 窗口无行 → 留 NULL (诚实)
-        label = 1 if nulls else 0
+            continue  # 窗口无有效观察 → 留 NULL (诚实)
+        label = 1 if fails else 0
         conn.execute(
             "UPDATE ai_prediction SET label = ? WHERE ts = ? AND node_id = ?",
             (label, ts, node_id),
@@ -411,6 +437,79 @@ def _node_conn_counts(state: dict[str, Any]) -> dict[str, int | None]:
     return out
 
 
+def _record_node_sample(  # noqa: PLR0913 — 分钟采集单节点上下文
+    conn: sqlite3.Connection,
+    model: ai_core.HealthNet | None,
+    mem: _CycleMemory,
+    *,
+    ts: int,
+    nid: str,
+    result: dict[str, Any] | None,
+    up_bps: float | None,
+    down_bps: float | None,
+    conn_count: int | None,
+    is_exit: bool,
+    exit_ip_changed: int,
+) -> tuple[int, int]:
+    """写入单节点遥测行与可选影子预测, 返回 (rows_written, preds_written)。."""
+    raw_ok = result.get("ok") if result else None
+    probe_ok = 1 if raw_ok is True else (0 if raw_ok is False else -1)
+    ms = result.get("ms") if result else None
+    lat = float(ms) if (probe_ok == 1 and ms is not None) else None
+
+    win = mem.lat_window.setdefault(nid, deque(maxlen=JITTER_WINDOW))
+    base = mem.lat_base.setdefault(nid, deque(maxlen=BASELINE_WINDOW))
+    jitter = _stdev(list(win))
+    lat_base = (sum(base) / len(base)) if base else None
+    if lat is not None:
+        win.append(lat)
+        base.append(lat)
+
+    hist_ok, hist_streak, mins_since = _hs_history_stats(conn, nid, ts)
+    if probe_ok == 0:
+        streak: int | None = (hist_streak or 0) + 1
+        mins_since = 0
+    elif probe_ok == 1:
+        streak = 0
+    else:
+        streak = hist_streak
+
+    conn.execute(
+        "INSERT OR REPLACE INTO ai_telemetry"
+        " (ts, node_id, lat_avg_1m, lat_p95_1m, lat_jitter_1m,"
+        " hs_ok_rate_1h, hs_fail_streak, mins_since_fail, up_bps, down_bps,"
+        " conn_count, is_current_exit, protocol, exit_ip_changed, probe_ok)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            ts, nid, lat, lat, jitter, hist_ok, streak, mins_since,
+            up_bps, down_bps, conn_count, 1 if is_exit else 0,
+            NODE_BY_ID[nid]["protocol"], exit_ip_changed, probe_ok,
+        ),
+    )
+    preds = 0
+    if model is not None and model.ok and probe_ok in (0, 1):
+        prob = model.predict(
+            {
+                "ts": ts,
+                "lat_avg_1m": lat,
+                "lat_jitter_1m": jitter,
+                "hs_ok_rate_1h": hist_ok,
+                "hs_fail_streak": streak,
+                "lat_base": lat_base,
+                "probe_ok": probe_ok,
+            },
+        )
+        if prob is not None:
+            conn.execute(
+                "INSERT OR REPLACE INTO ai_prediction"
+                " (ts, node_id, model, prob, label)"
+                " VALUES (?,?,?,?,NULL)",
+                (ts, nid, model.version, prob),
+            )
+            preds = 1
+    return 1, preds
+
+
 def minute_cycle(
     state: dict[str, Any],
     model: ai_core.HealthNet | None,
@@ -445,63 +544,23 @@ def minute_cycle(
     if cur_ip:
         mem.last_ip = cur_ip
 
+    nodes_cfg = state.get("nodes") or {}
     conn = _connect()
     try:
         rows = 0
         preds = 0
         for nid in NODE_IDS:
             r = results.get(nid)
-            ok = bool(r and r.get("ok"))
-            ms = r.get("ms") if r else None
-            lat = float(ms) if (ok and ms is not None) else None
-
-            win = mem.lat_window.setdefault(nid, deque(maxlen=JITTER_WINDOW))
-            base = mem.lat_base.setdefault(nid, deque(maxlen=BASELINE_WINDOW))
-            jitter = _stdev(list(win))
-            lat_base = (sum(base) / len(base)) if base else None
-            if lat is not None:
-                win.append(lat)
-                base.append(lat)
-
-            hist_ok, hist_streak, mins_since = _hs_history_stats(conn, nid, ts)
-            streak = (hist_streak or 0) + 1 if lat is None else 0
-            if lat is None:
-                mins_since = 0  # 本分钟就是失败
-            # 历史从未失败 (mins_since None 且本分钟成功) → 保持 None, 诚实
-
-            conn.execute(
-                "INSERT OR REPLACE INTO ai_telemetry"
-                " (ts, node_id, lat_avg_1m, lat_p95_1m, lat_jitter_1m,"
-                " hs_ok_rate_1h, hs_fail_streak, mins_since_fail, up_bps, down_bps,"
-                " conn_count, is_current_exit, protocol, exit_ip_changed)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    ts, nid, lat, lat, jitter, hist_ok, streak, mins_since,
-                    up[nid], down[nid], conn_counts.get(nid),
-                    1 if nid == exit_node else 0,
-                    NODE_BY_ID[nid]["protocol"], exit_ip_changed,
-                ),
+            # F6: 停用节点不进遥测/训练/评估样本, 杜绝停用节点被标为故障正例
+            if not bool(nodes_cfg.get(nid, True)) or (r and r.get("kind") == "off"):
+                continue
+            r_cnt, p_cnt = _record_node_sample(
+                conn, model, mem, ts=ts, nid=nid, result=r,
+                up_bps=up[nid], down_bps=down[nid], conn_count=conn_counts.get(nid),
+                is_exit=nid == exit_node, exit_ip_changed=exit_ip_changed,
             )
-            rows += 1
-
-            if model is not None and model.ok:
-                prob = model.predict(
-                    {
-                        "ts": ts,
-                        "lat_avg_1m": lat,
-                        "lat_jitter_1m": jitter,
-                        "hs_ok_rate_1h": hist_ok,
-                        "lat_base": lat_base,
-                    },
-                )
-                if prob is not None:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO ai_prediction"
-                        " (ts, node_id, model, prob, label)"
-                        " VALUES (?,?,?,?,NULL)",
-                        (ts, nid, model.version, prob),
-                    )
-                    preds += 1
+            rows += r_cnt
+            preds += p_cnt
 
         labels = _backfill_labels(conn, now=ts)
         conn.commit()
@@ -599,24 +658,181 @@ def _shadow_conn_counts(conn: sqlite3.Connection, now: int) -> dict[str, Any]:
     return {"total": sum(seen) if seen else None, "by_node": by_node}
 
 
+def _shadow_baseline_auc(conn: sqlite3.Connection, since: int) -> float | None:
+    """同窗口已回填样本的规则基线 AUC (与 MLP 同台比较, F7 门槛依据)。."""
+    joined = conn.execute(
+        "SELECT p.label, t.lat_avg_1m, t.hs_ok_rate_1h, t.hs_fail_streak, t.probe_ok"
+        " FROM ai_prediction p"
+        " LEFT JOIN ai_telemetry t ON p.ts = t.ts AND p.node_id = t.node_id"
+        " WHERE p.ts >= ? AND p.label IS NOT NULL",
+        (since,),
+    ).fetchall()
+    if not joined:
+        return None
+    pairs = [
+        (
+            ai_core.rule_baseline_prob(
+                {
+                    "lat_avg_1m": lat,
+                    "hs_ok_rate_1h": hs,
+                    "hs_fail_streak": streak,
+                    "probe_ok": pok,
+                },
+            ),
+            label,
+        )
+        for label, lat, hs, streak, pok in joined
+    ]
+    return ai_core.shadow_metrics(pairs).get("auc")
+
+
+def _shadow_node_health(
+    conn: sqlite3.Connection,
+    now: int,
+    latest_prob: dict[str, float],
+) -> dict[str, dict[str, Any]]:
+    """每节点最新遥测健康快照 (供连接场节点健康环绑真实数据)。."""
+    rows = conn.execute(
+        "SELECT t.node_id, t.ts, t.lat_avg_1m, t.hs_ok_rate_1h, t.hs_fail_streak, t.probe_ok"
+        " FROM ai_telemetry t"
+        " JOIN (SELECT node_id, MAX(ts) AS mts FROM ai_telemetry"
+        "  WHERE ts >= ? GROUP BY node_id) m"
+        " ON t.node_id = m.node_id AND t.ts = m.mts",
+        (now - 86400,),
+    ).fetchall()
+    out: dict[str, dict[str, Any]] = {}
+    for nid, ts, lat, hs, streak, pok in rows:
+        if nid not in NODE_BY_ID:
+            continue
+        out[nid] = {
+            "prob": latest_prob.get(nid),
+            "probe_ok": _row_probe_ok(lat, pok),
+            "lat_ms": round(lat, 1) if isinstance(lat, (int, float)) else None,
+            "hs_ok_rate_1h": round(hs, 3) if isinstance(hs, (int, float)) else None,
+            "hs_fail_streak": streak,
+            "updated_ts": ts,
+        }
+    return out
+
+
+def _shadow_contributions(
+    conn: sqlite3.Connection,
+    model: ai_core.HealthNet,
+    target: str,
+    now: int,
+) -> list[dict[str, Any]]:
+    """目标节点最新遥测的特征归因 (来自 HealthNet.explain, 无样本返回空列表)。."""
+    if not model.ok:
+        return []
+    row = conn.execute(
+        "SELECT ts, lat_avg_1m, lat_jitter_1m, hs_ok_rate_1h, hs_fail_streak, probe_ok"
+        " FROM ai_telemetry WHERE node_id = ? AND ts >= ? ORDER BY ts DESC LIMIT 1",
+        (target, now - 86400),
+    ).fetchone()
+    if not row:
+        return []
+    ts, lat, jit, hs, streak, pok = row
+    base_row = conn.execute(
+        "SELECT AVG(lat_avg_1m) FROM ("
+        " SELECT lat_avg_1m FROM ai_telemetry"
+        " WHERE node_id = ? AND ts < ? AND lat_avg_1m IS NOT NULL"
+        " ORDER BY ts DESC LIMIT ?)",
+        (target, ts, BASELINE_WINDOW),
+    ).fetchone()
+    lat_base = float(base_row[0]) if base_row and base_row[0] is not None else None
+    return model.explain(
+        {
+            "ts": ts,
+            "lat_avg_1m": lat,
+            "lat_jitter_1m": jit,
+            "hs_ok_rate_1h": hs,
+            "hs_fail_streak": streak,
+            "lat_base": lat_base,
+            "probe_ok": pok,
+        },
+    )
+
+
+def _shadow_traffic_rate(conn: sqlite3.Connection, now: int) -> float | None:
+    """最近一次分钟采集的整机实时速率 (bytes/s), 无数据返回 None。."""
+    row = conn.execute(
+        "SELECT MAX(ts) FROM ai_telemetry WHERE ts >= ?"
+        " AND (up_bps IS NOT NULL OR down_bps IS NOT NULL)",
+        (now - 7200,),
+    ).fetchone()
+    if not row or row[0] is None:
+        return None
+    total = conn.execute(
+        "SELECT SUM(COALESCE(up_bps, 0) + COALESCE(down_bps, 0))"
+        " FROM ai_telemetry WHERE ts = ?",
+        (row[0],),
+    ).fetchone()[0]
+    return round(float(total) / CYCLE_INTERVAL, 1) if total is not None else None
+
+
+def _shadow_latest_infer_ts(conn: sqlite3.Connection, target: str | None, now: int) -> int | None:
+    """目标节点 (或全局) 最近一次推理时间戳 (供连接场推理脉冲与时效绑定)。."""
+    if target is not None:
+        row = conn.execute(
+            "SELECT MAX(ts) FROM ai_prediction WHERE node_id = ? AND ts >= ?",
+            (target, now - 86400),
+        ).fetchone()
+        if row and row[0] is not None:
+            return int(row[0])
+    row = conn.execute(
+        "SELECT MAX(ts) FROM ai_prediction WHERE ts >= ?",
+        (now - 86400,),
+    ).fetchone()
+    return int(row[0]) if row and row[0] is not None else None
+
+
+def _shadow_apply_metrics(
+    out: dict[str, Any],
+    rows: list[tuple[Any, Any]],
+    latest_prob: dict[str, float],
+    state: dict[str, Any],
+) -> None:
+    """回填影子指标、F7 展示资格与可选切换建议 (Phase 0 只建议不执行)。."""
+    if rows:
+        metrics = ai_core.shadow_metrics([(p, y) for p, y in rows])
+        out["samples"] = metrics.get("samples", 0)
+        out["positives"] = metrics.get("positives", 0)
+        out["auc"] = metrics.get("auc")
+        out["false_alarm"] = metrics.get("false_alarm_at_0.85")
+        out["recall"] = metrics.get("recall_at_0.85")
+        if metrics.get("samples"):
+            out["state"] = "ok"
+    auc = out["auc"]
+    base_auc = out["baseline_auc"]
+    threshold = max(base_auc if isinstance(base_auc, float) else 0.5, 0.5)
+    out["qualified"] = bool(
+        out["samples"] >= MIN_QUALIFIED_SAMPLES
+        and isinstance(auc, float)
+        and auc > threshold,
+    )
+    prob = out["prob"]
+    if out["qualified"] and isinstance(prob, float) and prob > SUGGEST_PROB and out["prob_node"]:
+        nodes_cfg = state.get("nodes") or {}
+        alts = [
+            (p, nid) for nid, p in latest_prob.items()
+            if nid != out["prob_node"] and bool(nodes_cfg.get(nid, True))
+        ]
+        if alts:
+            best = min(alts)
+            out["suggestion"] = {"node_id": best[1], "name": NODE_BY_ID[best[1]]["name"]}
+
+
 def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
-    """近 N 天影子预测质量汇总 (GET /api/ai/shadow 数据源, 连接场契约版)。.
+    """近 N 天影子预测质量汇总 (GET /api/ai/shadow 数据源, 连接场契约 + F7 门控)。.
 
-    返回形态 (契约: outputs/ZeroProxy-AI连接场-数据对接契约-2026-12-26.md):
-    - prob / prob_node / prob_series_60m: 目标节点最新故障概率 + 近 60 分钟
-      序列 (升序)。目标节点 = node 参数 (前端连接场当前查看的节点); 无参数
-      取最近 is_current_exit=1 的节点; 都无 → None (诚实空态, 前端隐藏 AI 层)。
-    - auc / false_alarm / recall / samples / positives / predicted: 近 `days`
-      天预测质量 (只统计 label 已回填部分)。
-    - model_version: 已加载权重版本 (None = 模型缺失)。
-    - suggestion: prob>0.85 时给 {node_id, name} 最优备选 (启用且有预测数据、
-      prob 最低者); 否则 None。Phase 0 只建议不执行。
-    - connections: 每节点最近 conn_count + total (连接场「粒子密度」数据源;
-      未采集到 → None)。
-    - enabled / state / telemetry_rows: 开关与诚实空态标记 (state="攒数据中")。
-
-    库缺失/损坏/模型缺失一律诚实返回零值态, 不抛错 —— 前端连接场与诊断卡
-    据此降级 (AI 层隐藏, 零回归)。
+    返回形态:
+    - prob / prob_node / prob_series_60m / latest_infer_ts: 目标节点最新预测与序列。
+    - auc / baseline_auc / qualified / false_alarm / recall / samples / positives / predicted:
+      近 `days` 天预测质量与规则基线对比; 仅当样本≥MIN_QUALIFIED_SAMPLES 且
+      AUC 严格高于规则基线 (>0.5) 时 qualified=True。
+    - suggestion: 仅在 qualified=True 且 prob>0.85 时给最优备选 (F7 降噪硬门禁)。
+    - node_health / contributions / traffic_rate_bps / connections: 连接场可视化升级真实数据。
+    - enabled / state / telemetry_rows: 开关与诚实空态标记。
     """
     now = int(time.time())
     since = now - days * 86400
@@ -629,21 +845,27 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
         "prob": None,
         "prob_node": None,
         "prob_series_60m": [],
+        "latest_infer_ts": None,
         "samples": 0,
         "positives": 0,
         "predicted": 0,
         "auc": None,
+        "baseline_auc": None,
+        "qualified": False,
+        "min_qualified_samples": MIN_QUALIFIED_SAMPLES,
         "false_alarm": None,
         "recall": None,
         "suggestion": None,
         "connections": {"total": None, "by_node": dict.fromkeys(NODE_IDS)},
+        "node_health": {},
+        "contributions": [],
+        "traffic_rate_bps": None,
         "telemetry_rows": 0,
         "state": "攒数据中",
     }
     model = load_model()
     out["model_version"] = model.version if model.ok else None
     state: dict[str, Any] = {}
-    # state 读不动 (首启/损坏) 不影响指标本体: enabled 保持缺省 True
     with contextlib.suppress(Exception):
         with config.locked():
             state = config.load_state()
@@ -663,6 +885,7 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
                 "SELECT prob, label FROM ai_prediction WHERE ts >= ? AND label IS NOT NULL",
                 (since,),
             ).fetchall()
+            out["baseline_auc"] = _shadow_baseline_auc(conn, since)
             latest_prob = _shadow_latest_probs(conn, now)
             target = _shadow_resolve_target(conn, target)
             if target is not None:
@@ -670,29 +893,14 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
                 if target in latest_prob:
                     out["prob"] = latest_prob[target]
                 out["prob_series_60m"] = _shadow_node_series(conn, target, now)
+                out["contributions"] = _shadow_contributions(conn, model, target, now)
+            out["latest_infer_ts"] = _shadow_latest_infer_ts(conn, target, now)
             out["connections"] = _shadow_conn_counts(conn, now)
+            out["node_health"] = _shadow_node_health(conn, now, latest_prob)
+            out["traffic_rate_bps"] = _shadow_traffic_rate(conn, now)
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 — 库缺失/损坏 → 全零诚实态
         return out
-    if rows:
-        metrics = ai_core.shadow_metrics([(p, y) for p, y in rows])
-        out["samples"] = metrics.get("samples", 0)
-        out["positives"] = metrics.get("positives", 0)
-        out["auc"] = metrics.get("auc")
-        out["false_alarm"] = metrics.get("false_alarm_at_0.85")
-        out["recall"] = metrics.get("recall_at_0.85")
-        if metrics.get("samples"):
-            out["state"] = "ok"
-    # 建议条 (契约: prob>0.85 显示一键切换建议; Phase 0 只建议不执行)
-    prob = out["prob"]
-    if isinstance(prob, float) and prob > SUGGEST_PROB and out["prob_node"]:
-        nodes_cfg = state.get("nodes") or {}
-        alts = [
-            (p, nid) for nid, p in latest_prob.items()
-            if nid != out["prob_node"] and bool(nodes_cfg.get(nid, True))
-        ]
-        if alts:
-            best = min(alts)
-            out["suggestion"] = {"node_id": best[1], "name": NODE_BY_ID[best[1]]["name"]}
+    _shadow_apply_metrics(out, rows, latest_prob, state)
     return out

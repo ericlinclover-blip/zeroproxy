@@ -272,16 +272,44 @@ export function renderFirstDeviceCard() {
 }
 
 export function renderNetworkSummary() {
+  const box = $("#network-summary");
   if (!S.dash || !$("#summary-health")) return;
   const nodes = (S.dash.nodes || []).filter((n) => n.enabled);
   const data = S.probeData;
   const fresh = data?.checked_at && Date.now() / 1000 - data.checked_at <= 300 &&
     (!data.chain_revision || data.chain_revision === S.dash.chain?.probe_revision);
   const results = fresh ? (data.nodes || []).filter((p) => nodes.some((n) => n.id === p.node)) : [];
+  const okAll = results.filter((p) => p.ok === true).length;
   const verified = results.filter((p) => p.ok === true && p.kind === "deep").length;
   const failed = results.filter((p) => p.ok === false).length;
-  $("#summary-health").textContent = !nodes.length ? "没有启用的节点" : failed ? `${failed} 条路线检查失败` : verified ? `${verified} 条路线通过服务器出网检查` : "设备端出网尚未验证";
-  $("#summary-proof").textContent = fresh ? `服务器检查 · ${new Date(data.checked_at * 1000).toLocaleTimeString("zh-CN")} · 不代表设备端结果` : "无近期出网证据；可先检查当前路线";
+
+  let verdict = "idle";
+  let headline = `待测速 · 已启用 ${nodes.length} 个节点`;
+  let proof = "尚无近期测速结果 · 点「节点测速」核验真实连通性";
+  if (!nodes.length) {
+    verdict = "warn";
+    headline = "没有启用的节点";
+    proof = "先在下方节点表启用至少一个节点";
+  } else if (failed && okAll === 0) {
+    verdict = "bad";
+    headline = `0/${nodes.length} 节点握手失败 · 当前不可用`;
+    proof = `已启用 ${nodes.length} 个节点，但握手全部失败 · 建议立即运行一键诊断`;
+  } else if (failed) {
+    verdict = "warn";
+    headline = `${okAll}/${nodes.length} 节点握手通过 · ${failed} 个失败`;
+    proof = `服务器检查 · ${new Date(data.checked_at * 1000).toLocaleTimeString("zh-CN")} · 请检查异常节点`;
+  } else if (verified) {
+    verdict = "ok";
+    headline = `${verified}/${nodes.length} 节点通过出网检查`;
+    proof = `服务器检查 · ${new Date(data.checked_at * 1000).toLocaleTimeString("zh-CN")} · 不代表设备端结果`;
+  } else if (okAll) {
+    verdict = "warn";
+    headline = `${okAll}/${nodes.length} 节点端口可达 · 待深度验证`;
+    proof = `服务器检查 · ${new Date(data.checked_at * 1000).toLocaleTimeString("zh-CN")} · 不代表设备端结果`;
+  }
+  if (box) box.dataset.verdict = verdict;
+  $("#summary-health").textContent = headline;
+  $("#summary-proof").textContent = proof;
   const ds = S.dash.devices || {};
   const needs = (ds.items || []).filter((d) => !d.online || d.syncing || d.report?.covered === "none" || String(d.report?.ipv6) === "0" || (d.downloaded_rev && d.downloaded_rev !== d.applied_rev)).length;
   const sumDev = $("#summary-devices");
@@ -289,8 +317,8 @@ export function renderNetworkSummary() {
   sumDev.title = "在线 = 最近有心跳回报的设备；已登记 = 已配对录入面板的设备（不一定在线）。与「设备」页、导航徽章同一口径。";
   $("#summary-device-note").textContent = needs ? `${needs} 台需核对离线、接管或应用状态` : "外部手机/电脑客户端无法由面板确认在线";
   const next = $("#summary-next");
-  next.href = !ds.count || needs ? "#sec-clients" : failed ? "#diag-card" : "#connection-field";
-  next.textContent = !ds.count ? "连接第一台设备" : needs ? "查看需要处理的设备" : failed ? "定位失败步骤" : "检查当前路线";
+  next.href = failed ? "#diag-card" : !ds.count || needs ? "#sec-clients" : "#connection-field";
+  next.textContent = failed ? "运行诊断排查" : !ds.count ? "连接第一台设备" : needs ? "查看需要处理的设备" : "检查当前路线";
 }
 
 function revealBlocks() {

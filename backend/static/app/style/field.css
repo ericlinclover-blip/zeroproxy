@@ -282,13 +282,13 @@ html[data-sweep]::view-transition-old(sweep-keep):only-child { display: block; }
 /* Logical above-the-fold hierarchy */
 .dash-topbar { order: 1; }
 #dash-banner, #operation-notice, #network-change-panel, #apply-strip { order: 2; }
-.kpi { order: 3; }
+#network-summary { order: 3; }
 #smart-triage { order: 4; }
-#sec-nodes { order: 5; }
-#connection-field { order: 6; }
-#network-summary { order: 7; }
-#sec-traffic { order: 8; }
-#chain-intro { order: 9; }
+.kpi { order: 5; }
+#connection-field { order: 7; }
+#sec-nodes { order: 8; }
+#sec-traffic { order: 9; }
+#chain-intro { order: 10; }
 /* Devices: Clients hero full-width, Subscriptions + WireGuard symmetrical pair */
 #sec-clients { order: 3; }
 #sec-subs { order: 4; }
@@ -1239,8 +1239,18 @@ dialog.modal-mask:not([open]) { display: none; }
   .field-wires path { stroke: CanvasText; }
 }
 
+#kpi-nodes-card[data-state="ok"] .k-val { color: var(--ok); }
+#kpi-nodes-card[data-state="warn"] .k-val { color: var(--warn); }
+#kpi-nodes-card[data-state="bad"] .k-val { color: var(--err); }
+#network-summary[data-verdict="bad"] { border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
+#network-summary[data-verdict="bad"] #summary-health { color: var(--err); }
+#network-summary[data-verdict="warn"] { border-color: color-mix(in srgb, var(--warn) 42%, var(--border)); }
+#network-summary[data-verdict="warn"] #summary-health { color: var(--warn); }
+#network-summary[data-verdict="ok"] { border-color: color-mix(in srgb, var(--ok) 42%, var(--border)); }
+#network-summary[data-verdict="ok"] #summary-health { color: var(--ok); }
+
 /* First-device 3-step onboarding card (v5.1.0, static, zero new motion) */
-.first-device-card { grid-column: 1 / -1; order: 2; }
+.first-device-card { grid-column: 1 / -1; order: 6; }
 .first-device-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .first-device-head h2 { margin: 0; font-size: var(--fs-lg); }
 .first-device-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -1252,18 +1262,13 @@ dialog.modal-mask:not([open]) { display: none; }
 .first-device-tile p { margin: 0; font-size: var(--fs-xs); color: var(--sub); line-height: 1.55; }
 .first-device-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .first-device-actions .btn { min-height: 44px; }
-.first-device-reopen { grid-column: 1 / -1; order: 2; display: flex; justify-content: flex-end; }
+.first-device-reopen { grid-column: 1 / -1; order: 6; display: flex; justify-content: flex-end; }
 @media (max-width: 600px) {
   .first-device-grid { grid-template-columns: minmax(0, 1fr); }
   .first-device-actions .btn { width: 100%; justify-content: center; }
 }
 
-/* ---------- AI 神经核心层 (连接场 Phase 0, 2026-12-26) ----------
- * canvas 是 .field-canvas 的背景层: z-index:-1 依赖父级 isolation:isolate,
- * 只盖在连接场底色之上、现有内容之下 —— AI 关闭/接口失败时整层隐藏
- * (ai-layer-on 类移除 → opacity 0), 退化为现有连接场, 零回归。
- * AI 概率面板插在 .field-inspector 内, 隐藏走全局 .hidden 工具类。
- * 数据绑定契约: outputs/ZeroProxy-AI连接场-数据对接契约-2026-12-26.md */
+/* ---------- AI 神经核心层 (Phase 0 + Wave 1 F7 降噪 & 五大真实数据可视化升级) ---------- */
 .field-ai-canvas {
   position: absolute; inset: 0;
   width: 100%; height: 100%;
@@ -1274,18 +1279,65 @@ dialog.modal-mask:not([open]) { display: none; }
 }
 .connection-field.ai-layer-on .field-ai-canvas { opacity: 1; }
 
+/* 节点健康光环 (02 / ENTRY): 与 .field-dot 同心叠加, 仅 AI 层启用且有真实数据时点亮 */
+@keyframes zp-health-ring {
+  0%, 100% { transform: scale(1); opacity: 0.78; }
+  50% { transform: scale(1.65); opacity: 0.14; }
+}
+.hop-health-ring {
+  position: absolute;
+  left: 0; top: 0;
+  width: 24px; height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  pointer-events: none;
+  opacity: 0;
+}
+.connection-field.ai-layer-on .hop-health-ring.ring-live {
+  opacity: 0.85;
+  animation: zp-health-ring var(--ring-dur, 4s) ease-in-out infinite;
+}
+.hop-health-ring.ring-ok { border-color: #2ee6a8; box-shadow: 0 0 12px rgba(46, 230, 168, 0.45); }
+.hop-health-ring.ring-warn { border-color: #ffb020; box-shadow: 0 0 12px rgba(255, 176, 32, 0.45); }
+.hop-health-ring.ring-bad { border-color: #ff4d5e; box-shadow: 0 0 12px rgba(255, 77, 94, 0.5); }
+.hop-health-ring.ring-shadow { border-color: #7fb2e5; box-shadow: 0 0 10px rgba(127, 178, 229, 0.35); }
+@media (max-width: 600px) {
+  .hop-health-ring { left: 6.5px; top: 12.5px; margin: -12px 0 0 -12px; }
+}
+
 .field-ai-panel {
-  display: flex; flex-direction: column; gap: 7px;
+  display: flex; flex-direction: column; gap: 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--card-2);
   padding: 12px 14px;
 }
-.field-ai-label { font: 600 10px var(--mono); letter-spacing: 0.12em; color: var(--sub); }
+.field-ai-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.field-ai-label { font: 600 10.5px var(--mono); letter-spacing: 0.08em; color: var(--sub); }
+@keyframes zp-infer-flash {
+  0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(127, 178, 229, 0.75); }
+  70% { transform: scale(1.25); box-shadow: 0 0 0 8px rgba(127, 178, 229, 0); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(127, 178, 229, 0); }
+}
+.field-ai-pulse {
+  display: inline-flex; align-items: center; gap: 5px;
+  font: 500 10.5px var(--mono); color: var(--sub);
+}
+.ai-pulse-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: #7fb2e5; display: inline-block; flex-shrink: 0;
+}
+.field-ai-pulse.pulsing .ai-pulse-dot { animation: zp-infer-flash 1.1s ease-out 1; }
 .field-ai-prob {
-  font: 700 30px/1 var(--mono);
+  font: 700 28px/1.1 var(--mono);
   font-variant-numeric: tabular-nums; letter-spacing: -0.02em;
   transition: color 0.6s;
+}
+.field-ai-prob.is-shadow {
+  font-size: 16px; font-weight: 650; color: var(--text); letter-spacing: 0;
 }
 .field-ai-bar { height: 5px; border-radius: var(--radius-pill); background: var(--bg-soft); overflow: hidden; }
 .field-ai-bar > i {
@@ -1295,6 +1347,33 @@ dialog.modal-mask:not([open]) { display: none; }
 }
 .field-ai-advice { font-size: 11.5px; color: var(--sub); line-height: 1.45; }
 .field-ai-advice.warn { color: var(--warn); font-weight: 600; }
+.field-ai-subhead {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font: 500 10.5px var(--mono); color: var(--sub); margin-bottom: 4px;
+}
+.field-ai-trend-wrap, .field-ai-contrib-wrap {
+  border-top: 1px solid var(--border-soft); padding-top: 7px;
+}
+.field-ai-trend {
+  display: block; width: 100%; height: 34px; overflow: visible;
+}
+.field-ai-trend-note, .field-ai-empty {
+  font-size: 10.5px; color: var(--sub); margin-top: 2px;
+}
+.field-ai-contrib { display: flex; flex-direction: column; gap: 5px; }
+.ai-contrib-row {
+  display: grid; grid-template-columns: 64px minmax(0, 1fr) 34px;
+  align-items: center; gap: 6px; font-size: 11px; color: var(--sub);
+}
+.ai-contrib-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-contrib-bar {
+  display: block; height: 5px; border-radius: var(--radius-pill);
+  background: var(--bg-soft); overflow: hidden;
+}
+.ai-contrib-bar > i { display: block; height: 100%; border-radius: var(--radius-pill); background: #7fb2e5; }
+.ai-contrib-bar > i.risk { background: var(--err); }
+.ai-contrib-bar > i.safe { background: var(--ok); }
+.ai-contrib-pct { font-family: var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
 .field-ai-shadow {
   font: 10.5px/1.5 var(--mono); color: var(--sub);
   border-top: 1px solid var(--border-soft); padding-top: 8px;
@@ -1408,7 +1487,15 @@ dialog.modal-mask:not([open]) { display: none; }
 @media (max-width: 600px) {
   .ping, .node-card .meta, .node-card .nc-addr .state,
   .hop .meta, .hop .who, .chain-entry .meta, .wire { font-size: 12px; }
+  .field-ai-pulse, .field-ai-subhead, .field-ai-trend-note,
+  .field-ai-empty, .ai-contrib-row { font-size: 12px; }
   .danger-zone { flex-shrink: 0; }
   .danger-zone > summary { white-space: nowrap; font-size: 12px; }
-  body { padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+  /* F14: 390px 移动端底部安全留白与滚动内边距 —— 防止浮动底栏裁切维护页末行「端口跳跃」与审计表 */
+  html { scroll-padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px)); }
+  .wrap { padding: 10px 14px calc(128px + env(safe-area-inset-bottom, 0px)); }
+  body { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+  #sec-sys .kv { flex-wrap: wrap; row-gap: 4px; padding-block: 6px; }
+  #sec-sys .kv > :last-child { max-width: 100%; }
+  .footer { margin-bottom: 16px; }
 }

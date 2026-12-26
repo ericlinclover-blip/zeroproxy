@@ -44,7 +44,7 @@ def test_ai_db_schema_wal_and_paths(home: Any) -> None:  # noqa: ANN401
         }
         assert {"ai_telemetry", "ai_prediction"} <= tables  # noqa: S101
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"  # noqa: S101
-        assert len(conn.execute("PRAGMA table_info(ai_telemetry)").fetchall()) == 14  # noqa: S101, PLR2004
+        assert len(conn.execute("PRAGMA table_info(ai_telemetry)").fetchall()) == 15  # noqa: S101, PLR2004
         assert len(conn.execute("PRAGMA table_info(ai_prediction)").fetchall()) == 5  # noqa: S101, PLR2004
     finally:
         conn.close()
@@ -190,16 +190,16 @@ def test_shadow_report_contract_suggestion_honesty(home: Any) -> None:  # noqa: 
     assert rep0["state"] == "攒数据中"  # noqa: S101
     assert rep0["suggestion"] is None  # noqa: S101
 
-    # 2) 手工造数: vless-reality 为出口 + prob 0.92 (label 1); trojan 0.10 (label 0);
-    #    hysteria2 0.55 (未回填)。期望: 建议 → trojan (启用且 prob 最低备选)。
+    # 2) 手工造数: 未达资格门槛 (样本=2 < MIN_QUALIFIED_SAMPLES) 时即使 prob=0.92
+    #    也不得产出 suggestion (F7 硬门禁)。
     now = int(time.time())
     ts = now - now % 60
     conn = ai._connect()  # noqa: SLF001
     conn.execute(
         "INSERT INTO ai_telemetry"
-        " (ts, node_id, lat_avg_1m, conn_count, is_current_exit, protocol)"
-        " VALUES (?,?,?,?,?,?)",
-        (ts, "vless-reality", 42.0, 7, 1, "vless-reality"),
+        " (ts, node_id, lat_avg_1m, conn_count, is_current_exit, protocol, probe_ok)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (ts, "vless-reality", 42.0, 7, 1, "vless-reality", 1),
     )
     for nid, p, label in [
         ("vless-reality", 0.92, 1), ("trojan", 0.10, 0), ("hysteria2", 0.55, None),
@@ -215,22 +215,24 @@ def test_shadow_report_contract_suggestion_honesty(home: Any) -> None:  # noqa: 
     rep = ai.shadow_report(node="vless-reality")
     assert {  # noqa: S101
         "ok", "enabled", "model_version", "prob", "prob_node", "prob_series_60m",
-        "auc", "false_alarm", "recall", "samples", "suggestion", "connections",
-        "state",
+        "latest_infer_ts", "auc", "baseline_auc", "qualified", "false_alarm",
+        "recall", "samples", "suggestion", "connections", "node_health",
+        "contributions", "traffic_rate_bps", "state",
     } <= set(rep)
     assert rep["model_version"]  # noqa: S101  # 真实权重随仓部署
     assert rep["prob"] == 0.92  # noqa: S101, PLR2004
     assert rep["prob_node"] == "vless-reality"  # noqa: S101
+    assert rep["latest_infer_ts"] == ts  # noqa: S101
     assert len(rep["prob_series_60m"]) >= 1  # noqa: S101
-    assert rep["suggestion"] == {  # noqa: S101
-        "node_id": "trojan",
-        "name": config.NODE_BY_ID["trojan"]["name"],
-    }
+    assert rep["qualified"] is False  # noqa: S101  # 样本不足 → 未达资格
+    assert rep["suggestion"] is None  # noqa: S101  # F7: 未达资格禁出切换建议
     assert rep["samples"] == 2  # noqa: S101, PLR2004
     assert rep["auc"] == 1.0  # noqa: S101
     assert rep["state"] == "ok"  # noqa: S101
     assert rep["connections"]["by_node"]["vless-reality"] == 7  # noqa: S101, PLR2004
     assert rep["connections"]["total"] == 7  # noqa: S101, PLR2004
+    assert rep["node_health"]["vless-reality"]["probe_ok"] is True  # noqa: S101
+    assert len(rep["contributions"]) == 5  # noqa: S101, PLR2004
 
     # 3) 无 node 参数 → 自动解析最近出口节点
     rep2 = ai.shadow_report()
@@ -240,24 +242,65 @@ def test_shadow_report_contract_suggestion_honesty(home: Any) -> None:  # noqa: 
     rep4 = ai.shadow_report(node="missing")
     assert rep4["prob_node"] == "vless-reality"  # noqa: S101
 
-    # 5) prob ≤ 0.85 → 无建议 (Phase 0 只建议在阈值之上)
-    conn = ai._connect()  # noqa: SLF001
-    conn.execute(
-        "UPDATE ai_prediction SET prob = 0.50"
-        " WHERE ts = ? AND node_id = 'vless-reality'",
-        (ts,),
-    )
-    conn.commit()
-    conn.close()
-    rep3 = ai.shadow_report(node="vless-reality")
-    assert rep3["suggestion"] is None  # noqa: S101
-
-    # 6) 开关关 → enabled 如实传导 (前端据此隐藏 AI 层)
+    # 5) 开关关 → enabled 如实传导 (前端据此隐藏 AI 层)
     state = config.load_state()
     state["ai"]["enabled"] = False
     config.save_state(state)
     rep5 = ai.shadow_report()
     assert rep5["enabled"] is False  # noqa: S101
+
+
+def test_shadow_report_qualified_suggestion_gate(home: Any) -> None:  # noqa: ANN401, ARG001
+    """F7: 攒足样本且 AUC 严格赢过规则基线 → qualified=True, prob>0.85 恢复建议; ≤0.85 无建议。."""
+    now = int(time.time())
+    ts = now - now % 60
+    conn = ai._connect()  # noqa: SLF001
+    conn.execute(
+        "INSERT INTO ai_telemetry (ts, node_id, lat_avg_1m, is_current_exit, probe_ok)"
+        " VALUES (?,?,?,?,?)",
+        (ts, "vless-reality", 80.0, 1, 1),
+    )
+    conn.execute(
+        "INSERT INTO ai_prediction (ts, node_id, model, prob, label) VALUES (?,?,?,?,?)",
+        (ts, "vless-reality", "proto-0.1", 0.92, 1),
+    )
+    conn.execute(
+        "INSERT INTO ai_prediction (ts, node_id, model, prob, label) VALUES (?,?,?,?,?)",
+        (ts, "trojan", "proto-0.1", 0.10, 0),
+    )
+    for i in range(1, ai.MIN_QUALIFIED_SAMPLES + 2):
+        t_i = ts - i * 60
+        is_pos = i % 2 == 1
+        conn.execute(
+            "INSERT OR REPLACE INTO ai_telemetry"
+            " (ts, node_id, lat_avg_1m, hs_ok_rate_1h, hs_fail_streak, probe_ok)"
+            " VALUES (?,?,?,?,?,?)",
+            (t_i, "vless-reality", 80.0, 0.99, 0, 1),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO ai_prediction (ts, node_id, model, prob, label)"
+            " VALUES (?,?,?,?,?)",
+            (t_i, "vless-reality", "proto-0.1", 0.90 if is_pos else 0.05, 1 if is_pos else 0),
+        )
+    conn.commit()
+    conn.close()
+
+    rep_q = ai.shadow_report(node="vless-reality")
+    assert rep_q["qualified"] is True  # noqa: S101
+    assert rep_q["suggestion"] == {  # noqa: S101
+        "node_id": "trojan",
+        "name": config.NODE_BY_ID["trojan"]["name"],
+    }
+
+    # prob ≤ 0.85 → 即使 qualified=True 也不出切换建议
+    conn = ai._connect()  # noqa: SLF001
+    conn.execute(
+        "UPDATE ai_prediction SET prob = 0.50 WHERE ts = ? AND node_id = 'vless-reality'",
+        (ts,),
+    )
+    conn.commit()
+    conn.close()
+    assert ai.shadow_report(node="vless-reality")["suggestion"] is None  # noqa: S101
 
 
 def test_shadow_endpoint_auth_and_params(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
@@ -385,3 +428,110 @@ def test_ai_core_silent_disable_and_metrics(tmp_path: Any) -> None:  # noqa: ANN
     assert met["recall_at_0.85"] == 1.0  # noqa: S101
     assert met["false_alarm_at_0.85"] == 0.0  # noqa: S101
     assert ai_core.shadow_metrics([])["samples"] == 0  # noqa: S101
+
+
+def test_f6_probe_failure_raises_prob_and_hy2_disabled_not_polluted(
+    home: Any, monkeypatch: Any,  # noqa: ANN401, ARG001
+) -> None:
+    """F6 语义回归: 探测失败 prob 上升而非下降; Hysteria 2 监听正常不标故障; 停用节点不入样本。."""
+    real = ai_core.HealthNet(str(_WEIGHTS))
+    assert real.ok  # noqa: S101
+
+    # 1) 人为探测失败 (probe_ok=0, lat=None) 故障概率必须严格高于健康样本 (验收六问 #4)
+    p_ok = real.predict({
+        "ts": 1766700000, "lat_avg_1m": 80.0, "lat_jitter_1m": 6.0,
+        "hs_ok_rate_1h": 0.99, "lat_base": 80.0, "probe_ok": 1,
+    })
+    p_fail = real.predict({
+        "ts": 1766700000, "lat_avg_1m": None, "lat_jitter_1m": None,
+        "hs_ok_rate_1h": 0.99, "lat_base": 80.0, "probe_ok": 0,
+    })
+    p_fail_no_hist = real.predict({
+        "ts": 1766700000, "lat_avg_1m": None, "lat_jitter_1m": None,
+        "hs_ok_rate_1h": None, "lat_base": 80.0, "probe_ok": 0,
+    })
+    assert p_ok is not None and p_fail is not None and p_fail_no_hist is not None  # noqa: PT018, S101
+    assert p_fail > p_ok  # noqa: S101
+    assert p_fail_no_hist > p_ok  # noqa: S101
+    assert p_fail > 0.5  # noqa: S101, PLR2004
+
+    # 特征归因 + 规则基线
+    contrib = real.explain({
+        "ts": 1766700000, "lat_avg_1m": 80.0, "lat_jitter_1m": 6.0,
+        "hs_ok_rate_1h": 0.99, "lat_base": 80.0, "probe_ok": 1,
+    })
+    assert len(contrib) == 5  # noqa: S101, PLR2004
+    base_fail = ai_core.rule_baseline_prob({"probe_ok": 0, "hs_fail_streak": 2})
+    base_ok = ai_core.rule_baseline_prob(
+        {"probe_ok": 1, "lat_avg_1m": 80.0, "hs_ok_rate_1h": 1.0, "hs_fail_streak": 0},
+    )
+    assert base_fail > base_ok  # noqa: S101
+
+    # 2) Hysteria 2 浅探测 (ok=True, ms=None) 不得标故障; 停用节点 (trojan) 不入样本
+    state = config.load_state()
+    state["nodes"]["trojan"] = False
+    t0 = int(time.time())
+    t0 -= t0 % 60
+    probe = {
+        "nodes": [
+            {"node": "vless-reality", "ok": True, "kind": "tcp", "ms": 42.0},
+            {"node": "vless-xhttp", "ok": True, "kind": "tcp", "ms": 45.0},
+            {"node": "vless-ws", "ok": False, "kind": "tls", "ms": None},
+            {"node": "trojan", "ok": None, "kind": "off", "ms": None},
+            {"node": "hysteria2", "ok": True, "kind": "udp", "ms": None},
+        ],
+    }
+    monkeypatch.setattr(services, "probe_all", lambda s: probe)  # noqa: ARG005
+    monkeypatch.setattr(services, "xray_stats", lambda s: {"by_node": {}})  # noqa: ARG005
+    monkeypatch.setattr(services, "public_ip", dict)
+    monkeypatch.setattr(ai, "_node_conn_counts", lambda s: {})  # noqa: ARG005
+
+    mem = ai._CycleMemory()  # noqa: SLF001
+    r1 = ai.minute_cycle(state, real, mem, now=t0)
+    assert r1["rows"] == len(config.NODE_IDS) - 1  # noqa: S101  # trojan 停用不入库
+    r2 = ai.minute_cycle(state, real, mem, now=t0 + 60)
+    assert r2["rows"] == len(config.NODE_IDS) - 1  # noqa: S101
+    # 15 分钟后回填 t0 标签
+    ai.minute_cycle(state, real, mem, now=t0 + 960)
+
+    conn = ai._connect()  # noqa: SLF001
+    try:
+        trojan_rows = conn.execute(
+            "SELECT COUNT(*) FROM ai_telemetry WHERE node_id = 'trojan'",
+        ).fetchone()[0]
+        assert trojan_rows == 0  # noqa: S101
+        labels = dict(
+            conn.execute(
+                "SELECT node_id, label FROM ai_prediction WHERE ts = ?", (t0,),
+            ).fetchall(),
+        )
+        assert "trojan" not in labels  # noqa: S101
+        assert labels["hysteria2"] == 0  # noqa: S101  # UDP 监听正常绝不标故障
+        assert labels["vless-ws"] == 1  # noqa: S101  # 探测失败正确标故障
+    finally:
+        conn.close()
+
+
+def test_f6_legacy_ai_db_migrates_probe_ok_column(home: Any) -> None:  # noqa: ANN401
+    """旧版 14 列 ai_telemetry 库经 _connect() 自动无感迁移出 probe_ok 列。."""
+    import sqlite3  # noqa: PLC0415
+
+    db = home / "data" / "ai" / "ai.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    raw = sqlite3.connect(db)
+    raw.execute(
+        "CREATE TABLE ai_telemetry (ts INTEGER NOT NULL, node_id TEXT NOT NULL,"
+        " lat_avg_1m REAL, lat_p95_1m REAL, lat_jitter_1m REAL, hs_ok_rate_1h REAL,"
+        " hs_fail_streak INTEGER, mins_since_fail INTEGER, up_bps REAL, down_bps REAL,"
+        " conn_count INTEGER, is_current_exit INTEGER, protocol TEXT, exit_ip_changed INTEGER,"
+        " PRIMARY KEY (ts, node_id)) WITHOUT ROWID",
+    )
+    raw.commit()
+    raw.close()
+
+    conn = ai._connect()  # noqa: SLF001
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_telemetry)").fetchall()}
+        assert "probe_ok" in cols  # noqa: S101
+    finally:
+        conn.close()

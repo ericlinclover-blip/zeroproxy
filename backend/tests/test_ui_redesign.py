@@ -203,10 +203,11 @@ def test_floating_glass_dock_gliding_lens_and_bento_symmetry() -> Any:  # noqa: 
     assert ".glass-lens.traveling" in field  # noqa: S101
     assert ".switch.droplet-flip" in field  # noqa: S101
 
-    # 12-column Bento grid with logical order + symmetrical 2x2 Panel Settings & 6+6 Diag/Devices
+    # 12-column Bento grid with Wave 1 honest order (verdict -> field -> nodes) + symmetrical 2x2 Panel Settings & 6+6 Diag/Devices
     assert "grid-template-columns: repeat(12, minmax(0, 1fr));" in field  # noqa: S101
-    assert "#sec-nodes { order: 5; }" in field  # noqa: S101
-    assert "#connection-field { order: 6; }" in field  # noqa: S101
+    assert "#network-summary { order: 3; }" in field  # noqa: S101
+    assert "#connection-field { order: 7; }" in field  # noqa: S101
+    assert "#sec-nodes { order: 8; }" in field  # noqa: S101
     assert "#sec-subs { grid-column: 1 / 7;" in field  # noqa: S101
     assert "#sec-wireguard { grid-column: 7 / 13;" in field  # noqa: S101
     assert "#diag-card { grid-column: 1 / 7;" in field  # noqa: S101
@@ -319,3 +320,30 @@ def test_kpi_diff_render_guard() -> Any:  # noqa: ANN401
     assert "setHtml(st," in mark  # noqa: S101
     assert "esc(msg" in mark  # noqa: S101
     assert ".innerHTML" not in mark  # noqa: S101
+
+
+def test_wave1_honest_kpi_ai_noise_reduction_and_mobile_clearance() -> Any:  # noqa: ANN401
+    """Wave 1 (F1/F7/F14 + 连接场 AI 可视化升级) 契约守卫。."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    status_js = (VIEWS / "status.js").read_text(encoding="utf-8")
+    dash_js = (VIEWS / "dashboard.js").read_text(encoding="utf-8")
+    field_ai_js = (VIEWS / "field-ai.js").read_text(encoding="utf-8")
+    field_css = (STYLE / "field.css").read_text(encoding="utf-8")
+
+    # F1: KPI 1 改为握手通过数, 不再用「全部启用」冒充可用
+    assert '<div class="k-lab">握手通过</div>' in html  # noqa: S101
+    assert "全部握手失败" in status_js  # noqa: S101
+    assert "全部启用" not in status_js  # noqa: S101
+    assert "节点握手失败 · 当前不可用" in dash_js  # noqa: S101
+
+    # F7 + Eric 可视化升级: 节点健康环 / 推理脉冲 / 影子趋势 / 特征贡献 / 零流量粒子静止
+    for elem_id in ("field-entry-ring", "field-ai-pulse", "field-ai-trend", "field-ai-contrib", "field-ai-rate"):
+        assert f'id="{elem_id}"' in html  # noqa: S101
+    assert "shadow.qualified === true" in field_ai_js  # noqa: S101
+    assert "影子评估中" in field_ai_js  # noqa: S101
+    assert "if (!reduced && sf > 0)" in field_ai_js  # noqa: S101
+    assert "Math.random()" not in field_ai_js  # noqa: S101  # 零随机假放电
+
+    # F14: 390px 底部安全留白与滚动内边距
+    assert "scroll-padding-bottom:" in field_css  # noqa: S101
+    assert "#sec-sys .kv" in field_css  # noqa: S101

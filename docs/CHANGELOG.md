@@ -5951,3 +5951,18 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **两个根因诊断**: ①「上游稳定版 v5.4.10 · 可升级」前缀不被翻译 —— PATTERNS 规则 343 通用 ` · ` 分割器 `^(.*?) · (.*?)$` 抢先匹配, 用 FRAGMENTS「上游稳定版」→ "Upstream stable" 让 $1 递归翻译解决, 不移动规则位置; ②WireGuard 全角标点 —— 空状态整句未译 + 「下载。」经 FRAGMENTS 只得 "download.", DICT 精确键补全。
 - **验证**: 29/29 真实形态 lookup 测试零全角残留 (w5_wg_forms2.mjs); 全量覆盖回归 41/41 (w5_lookup_probe2.mjs); 6 个改动 JS 文件 dynamic-import 语法检查通过; 五区 EN 审计 (outputs/w5-verify/ 截图 + residuals.json) 唯一 CJK 残留 = 语言按钮「中」(设计如此), pill 已消失; 切回中文反向扫描 86 个非 CJK 节点全为 URL/计数/标点, 无英文短语残留; 反向残留定向测试 3/3 PASS (w5_reverse_check.cjs: #btn-probe CN后=节点测速 / #btn-diag=诊断 / #btn-diag-all=全部运行)。全量 pytest 与基线一致 (993 passed / 17 skipped)。
 - **版本**: 面板 5.4.9 → **5.4.10**; Mac 客户端 **1.3.10** / Windows 客户端 **1.0.1** / 路由器客户端脚本 **1.4.71** / zpcore **1.4.4** 不变。锚点出自 version.json, bump_version.py + sync_versions.py 同步 (9 锚点复核一致)。AI 核心 (AUC 近 0) 如实保留未动。5.4.9 线见 §8.219。
+
+### 8.221 v5.4.11: Wave 1 —— 诚实 KPI 与网络层级重构 + AI 标签语义止血/降噪 + 连接场真实数据可视化升级 + 移动端 390px 防裁切 (2026-12-26)
+- **背景**: 全面升级改造 Wave 1（F1 / F6 / F7 / F14 + Eric 追加连接场 AI 可视化升级），在 5.4.10（F2）基础上解决首屏口径失真、AI 标签与缺失值语义反转、未达标概率误导、以及移动端 390px 底部裁切问题。
+- **F1 诚实 KPI 与网络页信息层级重构** (`index.html`, `views/status.js`, `views/dashboard.js`, `style/field.css`):
+  - KPI 第一张由「启用节点 `5/5 · 全部启用`」改为「握手通过 `n/5`」，启用数降为副文案；未测速显示 `— / n · 待测速`，0/5 握手失败明确标红「全部握手失败」并引导诊断，绝不以绿色「全部启用」充当主结论；导航角标 `#nav-nodes` 同步握手口径。
+  - 网络页顺序重排为：**结论条 (`#network-summary`, order 3) → 智能告警 (`#smart-triage`, order 4) → KPI (order 5) → 首设备引导 (order 6，接入或收起后自动让位) → 三跳连接场 (`#connection-field`, order 7) → 节点表 (`#sec-nodes`, order 8)**。
+- **F6 AI 缺失值与标签污染止血** (`ai.py`, `ai_core.py`, `tests/test_ai.py`):
+  - `ai_telemetry` 新增 `probe_ok` 列（旧库经 `_connect()` 幂等 `ALTER TABLE` 无感迁移），区分 `1`（探活成功，含 Hysteria 2 UDP 监听正常无 ms）、`0`（探活失败）、`-1`（未观测/环境不支持）；停用节点（`kind == "off"` 或 `state["nodes"][nid]` 为假）不再写入遥测与预测样本；`_hs_history_stats` 与 `_backfill_labels` 均以 `probe_ok` 为准，Hysteria 2 正常监听不再被回填为故障正例。
+  - `ai_core.HealthNet.features()` 停止把缺失延迟填成 `0.0`、缺失握手率填成 `1.0`；探测失败时故障概率单调上升而非下降。新增确定性规则基线 `rule_baseline_prob()` 与基于真实权重的消融归因 `HealthNet.explain()`。
+- **F7 AI UI 降噪 + Eric 连接场 AI 可视化升级** (`ai.py`, `views/field-ai.js`, `views/diag.js`, `index.html`, `style/field.css`):
+  - `GET /api/ai/shadow` 扩展返回 `baseline_auc`、`qualified`（需 `samples ≥ 20` 且 `auc > max(baseline_auc, 0.5)`）、`latest_infer_ts`、`node_health`、`contributions`、`traffic_rate_bps`；未达资格时前后端双门禁禁止输出切换建议、概率大数字与高强度告警文案，统一中性展示「影子评估中」与 `AUC vs 基线`。
+  - 连接场五大真实数据可视化层落地，严禁假动画：①推理脉冲（仅 `latest_infer_ts` 前进触发扩散波 + 脉冲徽章时效）；②节点健康环（ENTRY 外圈呼吸环，未达标时绑真实探活状态而非低质量 prob）；③特征贡献（`HealthNet.explain()` 消融归因条）；④近 60 分钟影子趋势迷你折线；⑤流量粒子严格绑定实时速率（0 B/s 完全静止，移除随机假放电）。
+- **F14 移动端 390px 底部防裁切** (`style/field.css`): 补齐 `scroll-padding-bottom`、`.wrap` / `body` 底部安全留白与 `#sec-sys .kv` 窄屏换行，确保 390px 滚动到底部时维护页末行（「端口跳跃」等）与审计表完整可见、不被浮动底栏遮挡。
+- **i18n 与契约守卫**: `i18n-dict.js` 补齐全部 Wave 1 文案精确 `DICT` + 置顶 `PATTERNS`（零 `FRAGMENTS_RATCHET` 增长）；`test_ai.py` 与 `test_ui_redesign.py` 补全 F1/F6/F7/F14 回归用例。
+- **版本**: 面板 5.4.10 → **5.4.11**；Mac **1.3.10** / Windows **1.0.1** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.10 线见 §8.220。
