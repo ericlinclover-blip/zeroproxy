@@ -5975,5 +5975,10 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   3. **节点即神经元**：`field.js` 挂载 5 个真实节点神经元（VLESS Reality / XHTTP / WS / Trojan / Hysteria 2），支持直接点选切换；每个节点左缘带健康激活环（强度由实时健康/风险映射），故障节点入出突触均变红断裂（断口 + 红刻痕，阻断粒子穿越）。
   4. **推理脉冲沿突触扩散**：真实推理时间戳前进时，核心放电并沿每条突触向 5 节点发射光波，抵达健康神经元时点亮激活环并延续至出网，遇到故障节点则在断口处火花截断。
   5. **暗色高级感与克制发光**：深曜石底（`#070b14`）、精密细框、克制光晕；移动端（≤600px）自动折叠为 4 阶纵向栈（44px 触控 + ≥12px 字号 + 零横滚）；F7 降噪与 AI 断网静态直通降级保持不变。
-- **i18n 与契约测试**：`i18n-dict.js` 补齐 7 条精确 DICT；`test_ui_redesign.py` 新增无 `field-wires`、融合节点与断口突触守卫。
-- **版本**: 面板 5.4.11 → **5.4.12**；Mac **1.3.10** / Windows **1.0.1** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.11 线见 §8.221。
+- **i18n 与契约测试**：`i18n-dict.js` 补齐精确 DICT / PATTERNS / DETAIL_TEMPLATES；`test_ui_redesign.py` 与 `test_ai.py` 补全连接场融合与 AI 中央大脑全套守卫。
+- **AI 中央大脑集成** (`ai_brain.py`, `ai.py`, `routes/ai.py`, `share_links.py`, `config/defaults.py`, `config/audit.py`, `views/field-ai.js`, `views/diag.js`):
+  1. **建议可执行闭环**：连接场达标预警建议条新增「确认切换到 X」按钮（弹出原生确认框）→ `POST /api/ai/actions/execute` 置顶订阅主力首选节点（`share_links.enabled_links` 与 `settings_revision` 同步生效，不动防火墙/端口/凭据/设备）→ 立即探测目标节点并回填 `outcome_label` 与 `outcome_detail`。
+  2. **白名单自动动作框架**：严格白名单仅放行 `switch_node` / `restart_kernel` / `refresh_subscription`（非白名单硬拒 400）；配置置信门槛（≥0.70，默认 0.88）+ 冷却（≥300s，默认 900s）+ 前态快照一键回滚 + 审计日志；**AUC 未赢过规则基线前默认关闭且 API/循环双重门禁拦截**；模型失效时 `minute_cycle` 自动回退 `rule_baseline_prob` 零降级。
+  3. **决策记录账本**：`ai.db` 新增 `ai_decision` 表（90 天保留 + 行数封顶），`GET /api/ai/decisions` 与 `POST /api/ai/decisions/{id}/rollback` 接入诊断页，每次执行/拦截/回滚可查可回滚。
+  4. **RouteNet 影子骨架**：`GET /api/ai/routenet` 基于真实遥测与链式状态输出分组分流参考（主代理/AI 专线/流媒体/落地出口）及单域名模拟预览，严格只读绝不自动修改分流规则。
+- **版本**: 面板 5.4.11 → **5.4.12**（连接场重构与 AI 中央大脑合版）；Mac **1.3.10** / Windows **1.0.1** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.11 线见 §8.221。

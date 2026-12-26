@@ -15,9 +15,10 @@
  *    - qualified !== true 前不展示概率大数字与切换建议, 面板中性展示「影子评估中」。
  *    - ai_core_enabled 关或接口失败: 隐藏 AI 面板与 AI 光效, 保留极简静态路径拓扑。
  */
-import { $, esc, applyWidths } from "../lib/dom.js";
+import { $, esc, toast, applyWidths } from "../lib/dom.js";
+import { openConfirm } from "../lib/dialog.js";
 import { probeMatchesRouting } from "../lib/format.js";
-import { S } from "../lib/state.js";
+import { S, reloadDash } from "../lib/state.js";
 import { api } from "../lib/api.js";
 
 /* ---------------- 模块状态 ---------------- */
@@ -537,6 +538,7 @@ function renderAiPanel() {
   const barWrap = $("#field-ai-bar");
   const barEl = $("#field-ai-bar-fill");
   const adviceEl = $("#field-ai-advice");
+  const execBtn = $("#field-ai-exec-btn");
   const shadowEl = $("#field-ai-shadow");
 
   if (labelEl) {
@@ -561,14 +563,14 @@ function renderAiPanel() {
     barEl.style.background = css;
     barEl.style.color = css;
   }
+  const sug = qualified && prob != null && prob > 0.85 && s.suggestion ? s.suggestion : null;
   if (adviceEl) {
-    const sug = qualified && s.suggestion ? s.suggestion : null;
     if (!qualified) {
       adviceEl.className = "field-ai-advice";
       adviceEl.textContent = hasSamples
         ? "影子模式仅记录不介入 · 待 AUC 超越规则基线后启用预测展示"
         : "神经核心攒数据中 · 仅观察不介入";
-    } else if (prob != null && prob > 0.85 && sug) {
+    } else if (sug) {
       adviceEl.className = "field-ai-advice warn";
       adviceEl.textContent = `AI 建议切换到「${sug.name}」· 备用节点故障概率更低`;
     } else if (prob != null && prob > 0.3) {
@@ -580,6 +582,44 @@ function renderAiPanel() {
     } else {
       adviceEl.className = "field-ai-advice";
       adviceEl.textContent = "神经核心巡检中 · 当前节点风险较低";
+    }
+  }
+  if (execBtn) {
+    execBtn.classList.toggle("hidden", !sug);
+    if (sug) {
+      execBtn.textContent = `确认切换到「${sug.name}」`;
+      execBtn.onclick = () => {
+        openConfirm({
+          title: "确认执行 AI 切换建议",
+          okLabel: "确认并切换",
+          html: `将订阅主力首选节点切换为「${esc(sug.name)}」（不动防火墙、端口、凭据与设备；支持在诊断页一键回滚），执行后立即探测验证并回填结果标签。`,
+          onOk: async () => {
+            execBtn.disabled = true;
+            try {
+              const res = await api("/api/ai/actions/execute", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "switch_node",
+                  target_node_id: sug.node_id,
+                  source_node_id: shadowNode || "",
+                  prob,
+                  confidence: prob,
+                  confirm: true,
+                }),
+              });
+              toast(res.outcome_detail ? `${res.detail} · ${res.outcome_detail}` : res.detail);
+              document.dispatchEvent(new CustomEvent("zp:ai-decision-updated"));
+              await reloadDash(true);
+              fetchShadow(shadowNode);
+            } catch (e) {
+              toast("执行失败: " + e.message, { kind: "error" });
+            } finally {
+              execBtn.disabled = false;
+            }
+          },
+        });
+      };
     }
   }
   if (shadowEl) {

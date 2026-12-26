@@ -716,7 +716,12 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
         },
         "xhttp": state.get("xhttp", {}),
         "mptcp": bool(state.get("mptcp")),
-        "ai": {"enabled": bool((state.get("ai") or {}).get("enabled", True))},
+        "ai": {
+            "enabled": bool((state.get("ai") or {}).get("enabled", True)),
+            "auto_enabled": bool((state.get("ai") or {}).get("auto_enabled", False)),
+            "preferred_node": str((state.get("ai") or {}).get("preferred_node") or ""),
+            "subscription_rev": int((state.get("ai") or {}).get("subscription_rev") or 0),
+        },
         "ports": state.get("ports", {}),
         "traffic": traffic,
         "audit": audit["entries"],

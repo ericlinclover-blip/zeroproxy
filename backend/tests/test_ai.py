@@ -535,3 +535,109 @@ def test_f6_legacy_ai_db_migrates_probe_ok_column(home: Any) -> None:  # noqa: A
         assert "probe_ok" in cols  # noqa: S101
     finally:
         conn.close()
+
+
+def test_ai_brain_execute_backfill_rollback_and_whitelist_guard(
+    client: Any, configured: Any, monkeypatch: Any,  # noqa: ANN401, ARG001
+) -> None:
+    """AI 中央大脑闭环: 建议执行 → 探测回填 → 订阅顺序生效 → 一键回滚 + 非白名单拒绝。."""
+    from zeroproxy import share_links  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        services,
+        "probe_node",
+        lambda st, nid, timeout=3.5: {"node": nid, "ok": True, "kind": "tls", "ms": 36.0, "detail": "ok"},  # noqa: ARG005
+    )
+
+    # 1) 未显式确认 confirm=True → 400
+    r0 = client.post(
+        "/api/ai/actions/execute",
+        json={"action": "switch_node", "target_node_id": "trojan", "confirm": False},
+    )
+    assert r0.status_code == 400  # noqa: S101, PLR2004
+
+    # 2) 非白名单动作 (碰防火墙/凭据/删设备) → 400 硬拒绝
+    for forbidden in ("modify_firewall", "change_port", "rotate_secret", "delete_device"):
+        rf = client.post(
+            "/api/ai/actions/execute",
+            json={"action": forbidden, "confirm": True},
+        )
+        assert rf.status_code == 400  # noqa: S101, PLR2004
+
+    # 3) 用户确认切换主力节点 → 探测回填 outcome_label=1 + 订阅顺序置顶 trojan + 写审计
+    r1 = client.post(
+        "/api/ai/actions/execute",
+        json={
+            "action": "switch_node",
+            "target_node_id": "trojan",
+            "source_node_id": "vless-reality",
+            "prob": 0.92,
+            "confidence": 0.92,
+            "confirm": True,
+        },
+    )
+    assert r1.status_code == 200  # noqa: S101, PLR2004
+    body1 = r1.json()
+    assert body1["ok"] is True  # noqa: S101
+    assert body1["outcome_label"] == 1  # noqa: S101
+    did = body1["decision_id"]
+
+    st_after = config.load_state()
+    assert st_after["ai"]["preferred_node"] == "trojan"  # noqa: S101
+    assert share_links.enabled_links(st_after)[0][0] == "trojan"  # noqa: S101
+    assert any(e.get("action") == "ai_switch_node" for e in st_after.get("audit", []))  # noqa: S101
+
+    # 4) GET /api/ai/decisions 可查决策记录与可回滚标记
+    decs = client.get("/api/ai/decisions?limit=10").json()
+    assert decs["ok"] is True  # noqa: S101
+    hit = next(d for d in decs["items"] if d["id"] == did)
+    assert hit["outcome_label"] == 1  # noqa: S101
+    assert hit["can_rollback"] is True  # noqa: S101
+
+    # 5) 一键回滚 → 恢复原首选顺序并记录回滚审计
+    rb = client.post(f"/api/ai/decisions/{did}/rollback")
+    assert rb.status_code == 200  # noqa: S101, PLR2004
+    assert config.load_state()["ai"]["preferred_node"] == ""  # noqa: S101
+    assert share_links.enabled_links(config.load_state())[0][0] == "vless-reality"  # noqa: S101
+
+
+def test_ai_brain_auto_policy_gate_cooldown_and_routenet_shadow(
+    client: Any, configured: Any, monkeypatch: Any,  # noqa: ANN401, ARG001
+) -> None:
+    """白名单自动动作门禁 (AUC 未赢基线前禁开) + 冷却 + 模型失效规则回退 + RouteNet 影子接口。."""
+    from zeroproxy import ai_brain  # noqa: PLC0415
+
+    # 1) 默认关闭且未达资格时禁止开启 auto_enabled
+    r_block = client.post("/api/ai/auto-policy", json={"auto_enabled": True})
+    assert r_block.status_code == 400  # noqa: S101, PLR2004
+
+    # 2) 即使状态被强改 auto_enabled=True, maybe_auto_act 在 unqualified 时也硬拦截落账
+    st = config.load_state()
+    st["ai"]["auto_enabled"] = True
+    res_blk = ai_brain.maybe_auto_act(st, now=int(time.time()))
+    assert res_blk is not None and res_blk.get("blocked") is True  # noqa: PT018, S101
+
+    # 3) 模型失效 (ok=False) 时 minute_cycle 自动回退规则基线零降级
+    monkeypatch.setattr(
+        services,
+        "probe_all",
+        lambda s: {"nodes": [{"node": "vless-reality", "ok": False, "kind": "tcp", "ms": None}]},  # noqa: ARG005
+    )
+    monkeypatch.setattr(services, "xray_stats", lambda s: {"by_node": {}})  # noqa: ARG005
+    monkeypatch.setattr(services, "public_ip", dict)
+    monkeypatch.setattr(ai, "_node_conn_counts", lambda s: {})  # noqa: ARG005
+    broken = ai_core.HealthNet("/nonexistent/weights.json")
+    assert broken.ok is False  # noqa: S101
+    cyc = ai.minute_cycle(config.load_state(), broken, ai._CycleMemory())  # noqa: SLF001
+    assert cyc["preds"] >= 1  # noqa: S101
+
+    # 4) RouteNet 影子接口返回分组建议 + 目标预览且不改分流配置
+    before_routing = dict(config.load_state()["routing"])
+    rn = client.get("/api/ai/routenet?target=chatgpt.com")
+    assert rn.status_code == 200  # noqa: S101, PLR2004
+    body = rn.json()
+    assert body["ok"] is True  # noqa: S101
+    assert body["mode"] == "shadow"  # noqa: S101
+    assert len(body["group_hints"]) == 4  # noqa: S101, PLR2004
+    assert body["target_preview"]["target"] == "chatgpt.com"  # noqa: S101
+    assert config.load_state()["routing"] == before_routing  # noqa: S101

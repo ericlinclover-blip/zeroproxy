@@ -20,7 +20,7 @@ import { renderChain } from "./chain.js";
 import { renderClients } from "./clients.js";
 import { renderWireguard } from "./wireguard.js";
 import { loadUpdate, renderUpdate } from "./update.js";
-import { renderCachedDiag } from "./diag.js";
+import { renderCachedDiag, renderAiShadow } from "./diag.js";
 import { renderPanel } from "./panel.js";
 import { renderTriage } from "./triage.js";
 
@@ -134,6 +134,7 @@ export function renderDash(quiet) {
   if (visible("sec-sys")) renderSystem(S.dash);
   if (visible("sec-panel")) renderPanel(S.dash);
   if (visible("sec-audit")) renderAudit(S.dash.audit, S.dash.audit_facets, S.dash.audit_stats, S.dash.audit_more);
+  if (visible("diag-card")) renderAiShadow(true);
   renderKpis();
   renderDashboardBanner();
   renderTriage();

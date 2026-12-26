@@ -260,6 +260,7 @@
           <div class="field-ai-prob is-shadow" id="field-ai-prob">攒数据中</div>
           <div class="field-ai-bar hidden" id="field-ai-bar"><i id="field-ai-bar-fill"></i></div>
           <div class="field-ai-advice" id="field-ai-advice">神经核心攒数据中 · 仅观察不介入</div>
+          <button type="button" class="btn small hidden" id="field-ai-exec-btn">一键切换建议节点</button>
           <div class="field-ai-trend-wrap">
             <div class="field-ai-subhead"><span>近 60 分钟影子趋势</span><span id="field-ai-rate">速率 0 B/s · 粒子静止</span></div>
             <svg class="field-ai-trend" id="field-ai-trend" viewBox="0 0 200 36" preserveAspectRatio="none" aria-hidden="true"></svg>
@@ -651,6 +652,11 @@
       <div id="diag-device-list" class="note">到「设备」运行已配对路由器的分阶段诊断。</div>
       <div class="tile-head mt-4"><h3>AI 影子评估</h3><span class="hint">HealthNet 神经核心 · 只读巡检</span></div>
       <div id="diag-ai-shadow" class="note" aria-live="polite">AI 小核心未开启或正在攒数据。</div>
+      <div id="diag-ai-auto" class="ai-brain-box mt-2" aria-live="polite"></div>
+      <div class="tile-head mt-3"><h3>RouteNet 分流建议</h3><span class="hint">影子骨架 · 只读参考</span></div>
+      <div id="diag-ai-routenet" class="ai-brain-box" aria-live="polite">等待读取分流建议…</div>
+      <div class="tile-head mt-3"><h3>AI 决策记录</h3><span class="hint">来自 ai.db · 支持一键回滚</span><span class="grow"></span><button type="button" class="btn ghost small" id="btn-ai-decisions-refresh">刷新记录</button></div>
+      <div id="diag-ai-decisions" class="ai-brain-box" aria-live="polite">暂无决策记录。</div>
       <div class="row mt-3"><button class="btn ghost small" id="btn-export-diag">导出脱敏诊断</button><button class="btn ghost small" id="btn-restore-runtime" disabled>恢复最近成功配置</button></div>
       <div class="row hidden mt-4" id="diag-actions">
         <button class="btn small" id="btn-repair">一键修复 (重新生成 + 重启)</button>

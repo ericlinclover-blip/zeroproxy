@@ -63,6 +63,12 @@ AUDIT_ACTIONS: dict[str, tuple[str, str]] = {
     "update": ("升级面板", "system"),
     "renew_cert": ("证书续期", "system"),
     "audit_clear": ("清空操作记录", "data"),
+    "ai_switch_node": ("AI 切换主力节点", "config"),
+    "ai_restart_kernel": ("AI 重启代理内核", "config"),
+    "ai_refresh_sub": ("AI 刷新订阅", "config"),
+    "ai_auto_action": ("AI 自动执行动作", "config"),
+    "ai_rollback": ("AI 决策回滚", "config"),
+    "ai_policy": ("AI 自动动作策略", "config"),
 }
 
 #: 分类 → 中文名。字典顺序就是面板上筛选按钮的顺序。
@@ -314,6 +320,11 @@ def configuration_revision(state: dict) -> str:
 
 def settings_revision(state: dict) -> str:
     """settings_revision。."""
-    payload = [configuration_revision(state), state.get("routing") or {}]
+    ai_cfg = state.get("ai") or {}
+    ai_sub = {
+        "preferred_node": str(ai_cfg.get("preferred_node") or ""),
+        "subscription_rev": int(ai_cfg.get("subscription_rev") or 0),
+    }
+    payload = [configuration_revision(state), state.get("routing") or {}, ai_sub]
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:24]
 

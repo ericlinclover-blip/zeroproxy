@@ -1008,10 +1008,13 @@ def share_links(state: dict) -> dict[str, str]:
 
 
 def enabled_links(state: dict) -> list[tuple[str, str]]:
-    """[(node_id, link)] — 仅包含启用中的节点: 先是 5 个主力节点, 再是链式中转节点。."""
+    """[(node_id, link)] — 仅包含启用中的节点: 先是 5 个主力节点(preferred_node 优先), 再是链式中转节点。."""
     links = share_links(state)
     nodes = state.get("nodes", {})
     order = [n["id"] for n in config.NODES]
+    preferred = str((state.get("ai") or {}).get("preferred_node") or "")
+    if preferred in order and nodes.get(preferred, True):
+        order = [preferred] + [nid for nid in order if nid != preferred]
     out = [(nid, links[nid]) for nid in order if nodes.get(nid, True) and links.get(nid)]
     out += [(nid, link) for nid, link in links.items() if nid.startswith("chain-")]
     return out

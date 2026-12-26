@@ -310,10 +310,16 @@ DEFAULTS: dict = {
         "peers": [],               # [{id,name,private_key,public_key,preshared_key,address,...}]
         "one_time_links": [],      # [{token,peer_id,created_at,expires_at}]
     },
-    # AI 小核心 (Phase 0, 2026-12-26): 影子模式 —— 只记录遥测与预测, 不执行任何动作。
-    # 遥测/预测数据在独立 data/ai/ai.db (不进 state.db), 本键只是总开关。见 ai.py。
+    # AI 中央大脑 (2026-12-26): 遥测/预测/决策记录在独立 data/ai/ai.db;
+    # 白名单自动动作默认关闭 (AUC 未赢过规则基线前硬门禁拦截), 绝不碰防火墙/端口/凭据/设备。
     "ai": {
         "enabled": True,
+        "auto_enabled": False,
+        "auto_actions": ["switch_node", "refresh_subscription"],
+        "auto_min_confidence": 0.88,
+        "auto_cooldown_s": 900,
+        "preferred_node": "",
+        "subscription_rev": 0,
     },
     "cert": {
         "type": "none",  # none | letsencrypt | selfsigned

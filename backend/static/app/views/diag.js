@@ -1,5 +1,5 @@
 /** 一键诊断 / 一键修复 / 重新应用配置。 */
-import { $, esc, toast, revealSection } from "../lib/dom.js";
+import { $, esc, escAttr, toast, revealSection } from "../lib/dom.js";
 import { openConfirm } from "../lib/dialog.js";
 import { api } from "../lib/api.js";
 import { S, reloadDash } from "../lib/state.js";
@@ -147,9 +147,9 @@ export function renderCachedDiag() {
 let aiShadowCache = null;   // { t, body }
 const AI_SHADOW_TTL = 60000;
 
-async function fetchAiShadow() {
+async function fetchAiShadow(force = false) {
   const now = Date.now();
-  if (aiShadowCache && now - aiShadowCache.t < AI_SHADOW_TTL) return aiShadowCache.body;
+  if (!force && aiShadowCache && now - aiShadowCache.t < AI_SHADOW_TTL) return aiShadowCache.body;
   try {
     const body = await api("/api/ai/shadow");
     aiShadowCache = { t: now, body };
@@ -159,7 +159,7 @@ async function fetchAiShadow() {
   }
 }
 
-export async function renderAiShadow() {
+export async function renderAiShadow(force = false) {
   const el = $("#diag-ai-shadow");
   if (!el) return;
   const dash = S.dash || {};
@@ -168,7 +168,7 @@ export async function renderAiShadow() {
     return;
   }
   if (!aiShadowCache) el.textContent = "正在读取 AI 影子数据…";
-  const body = await fetchAiShadow();
+  const body = await fetchAiShadow(force);
   if (!el.isConnected) return;   // 等待期间 DOM 被重绘掉
   if (!body || body.ok === false) {
     el.textContent = "AI 影子数据暂时读不到（接口失败或库未就绪）。稍后刷新重试。";
@@ -184,7 +184,169 @@ export async function renderAiShadow() {
   } else {
     el.textContent = "神经核心攒数据中 · 暂无已回填样本";
   }
+  renderAiAutoBox(body);
+  renderAiRouteNet();
+  renderAiDecisions();
 }
+
+const AI_ACTION_LABELS = {
+  switch_node: "切换主力节点",
+  restart_kernel: "重启代理内核",
+  refresh_subscription: "刷新订阅",
+  routenet_hint: "分流参考",
+};
+const AI_STATUS_LABELS = {
+  executed: "已执行",
+  auto_executed: "自动执行",
+  rolled_back: "已回滚",
+  blocked: "门禁拦截",
+  failed: "执行失败",
+  suggested: "已建议",
+};
+
+function renderAiAutoBox(body) {
+  const box = $("#diag-ai-auto");
+  if (!box) return;
+  const pol = body.auto_policy || {};
+  const autoOn = !!pol.auto_enabled;
+  const qualified = !!body.qualified;
+  const pref = body.preferred_node || "";
+  const stateTxt = autoOn ? "已开启" : (qualified ? "已关闭（可开启）" : "默认关闭（AUC 未赢规则基线）");
+  const prefSpan = pref ? ` <span class="muted">· 当前首选 ${esc(pref)}</span>` : "";
+  const confPct = Math.round((pol.auto_min_confidence || 0.88) * 100);
+  const coolMin = Math.round((pol.auto_cooldown_s || 900) / 60);
+  box.innerHTML = `<div class="row-between">` +
+    `<span class="fs-xs"><b>白名单自动动作</b> · ${esc(stateTxt)} · 置信门槛 ${confPct}% · 冷却 ${coolMin} 分钟` + prefSpan + `</span>` +
+    `<div class="row">` +
+    `<button type="button" class="btn ghost small" id="btn-ai-toggle-auto"${!autoOn && !qualified ? " disabled" : ""}>${autoOn ? "关闭自动动作" : "开启自动动作"}</button>` +
+    `<button type="button" class="btn ghost small" id="btn-ai-refresh-sub">刷新订阅</button>` +
+    `</div></div>`;
+  const toggleBtn = $("#btn-ai-toggle-auto");
+  if (toggleBtn) {
+    toggleBtn.onclick = async () => {
+      toggleBtn.disabled = true;
+      try {
+        await api("/api/ai/auto-policy", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_enabled: !autoOn }),
+        });
+        aiShadowCache = null;
+        toast(!autoOn ? "白名单自动动作已开启" : "白名单自动动作已关闭");
+        await renderAiShadow();
+      } catch (e) {
+        toast("策略更新失败: " + e.message, { kind: "error" });
+        toggleBtn.disabled = false;
+      }
+    };
+  }
+  const subBtn = $("#btn-ai-refresh-sub");
+  if (subBtn) {
+    subBtn.onclick = () => openConfirm({
+      title: "确认刷新订阅代际",
+      okLabel: "立即刷新",
+      html: "递增订阅同步代际并通知客户端与路由器同步最新节点顺序（绝不轮换订阅令牌或凭据，支持一键回滚）。",
+      onOk: async () => {
+        try {
+          const res = await api("/api/ai/actions/execute", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "refresh_subscription", confirm: true }),
+          });
+          toast(res.detail || "已刷新订阅");
+          renderAiDecisions();
+        } catch (e) {
+          toast("刷新失败: " + e.message, { kind: "error" });
+        }
+      },
+    });
+  }
+}
+
+async function renderAiRouteNet() {
+  const box = $("#diag-ai-routenet");
+  if (!box) return;
+  try {
+    const res = await api("/api/ai/routenet");
+    if (!box.isConnected) return;
+    const hints = res.group_hints || [];
+    if (!hints.length) {
+      box.textContent = "暂无分流建议。";
+      return;
+    }
+    box.innerHTML = hints.map((h) =>
+      `<div class="ai-routenet-row">` +
+      `<span class="ai-rn-group">${esc(h.group_label || h.group)}</span>` +
+      `<strong class="ai-rn-node">${esc(h.node_name || "—")}</strong>` +
+      `<span class="muted fs-xs ai-rn-reason">${esc(h.reason || "")}</span>` +
+      `</div>`
+    ).join("");
+  } catch {
+    box.textContent = "RouteNet 影子接口暂时不可用。";
+  }
+}
+
+async function renderAiDecisions() {
+  const box = $("#diag-ai-decisions");
+  if (!box) return;
+  try {
+    const res = await api("/api/ai/decisions?limit=12");
+    if (!box.isConnected) return;
+    const items = res.items || [];
+    if (!items.length) {
+      box.textContent = "暂无 AI 决策记录。";
+      return;
+    }
+    box.innerHTML = items.map((d) => {
+      const act = AI_ACTION_LABELS[d.action] || d.action;
+      const st = AI_STATUS_LABELS[d.status] || d.status;
+      const outBadge = d.outcome_label === 1 ? "有效" : d.outcome_label === 0 ? "未改善" : "待验证";
+      const outCls = d.outcome_label === 1 ? "ok" : d.outcome_label === 0 ? "bad" : "warn";
+      const rb = d.can_rollback
+        ? `<button type="button" class="btn ghost small" data-ai-rollback="${escAttr(String(d.id))}">回滚</button>`
+        : "";
+      return `<div class="ai-decision-row">` +
+        `<div class="ai-dec-main">` +
+        `<div class="ai-dec-head">` +
+        `<span class="pill ${outCls}">${esc(outBadge)}</span>` +
+        `<strong>${esc(act)}</strong>` +
+        `<span class="muted fs-xs">${esc(st)} · ${esc(checkedAt(d.ts))}</span>` +
+        `</div>` +
+        `<div class="muted fs-xs">${esc(d.detail)}${d.outcome_detail ? " · " + esc(d.outcome_detail) : ""}</div>` +
+        `</div>${rb}</div>`;
+    }).join("");
+    box.querySelectorAll("[data-ai-rollback]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = Number(btn.dataset.aiRollback);
+        openConfirm({
+          title: "确认回滚 AI 决策",
+          okLabel: "确认回滚",
+          html: "将首选节点与订阅状态恢复为执行该决策前的快照，并写入审计记录。",
+          onOk: async () => {
+            try {
+              await api(`/api/ai/decisions/${id}/rollback`, { method: "POST" });
+              aiShadowCache = null;
+              toast("已回滚该条 AI 决策");
+              await reloadDash(true);
+              renderAiDecisions();
+            } catch (e) {
+              toast("回滚失败: " + e.message, { kind: "error" });
+            }
+          },
+        });
+      };
+    });
+  } catch {
+    box.textContent = "暂时无法读取 AI 决策记录。";
+  }
+}
+
+const aiDecRefreshBtn = $("#btn-ai-decisions-refresh");
+if (aiDecRefreshBtn) aiDecRefreshBtn.onclick = () => renderAiDecisions();
+document.addEventListener("zp:ai-decision-updated", () => {
+  aiShadowCache = null;
+  renderAiShadow(true);
+});
 
 /* 「全部运行」: 一键诊断 → 深度节点探测 → 目标端点检测, 按顺序串联。
  * 每步自带按钮态与错误提示; 单步失败不阻断后续。 */

@@ -98,6 +98,24 @@ CREATE TABLE IF NOT EXISTS ai_prediction (
     label            INTEGER,
     PRIMARY KEY (ts, node_id)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ai_decision (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts              INTEGER NOT NULL,
+    kind            TEXT    NOT NULL,
+    action          TEXT    NOT NULL,
+    source          TEXT    NOT NULL,
+    actor           TEXT    NOT NULL,
+    node_id         TEXT,
+    target_node_id  TEXT,
+    prob            REAL,
+    confidence      REAL,
+    status          TEXT    NOT NULL,
+    detail          TEXT    NOT NULL,
+    snapshot_json   TEXT,
+    outcome_label   INTEGER,
+    outcome_detail  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_decision_ts ON ai_decision (ts DESC);
 """
 
 
@@ -286,6 +304,16 @@ def _cleanup(conn: sqlite3.Connection, *, now: int) -> int:
                 (ROW_CAP,),
             )
             removed += count - ROW_CAP
+    cur_dec = conn.execute("DELETE FROM ai_decision WHERE ts < ?", (cutoff,))
+    removed += max(cur_dec.rowcount, 0)
+    dec_count = conn.execute("SELECT COUNT(*) FROM ai_decision").fetchone()[0]
+    if dec_count > ROW_CAP:
+        conn.execute(
+            "DELETE FROM ai_decision WHERE id IN ("
+            " SELECT id FROM ai_decision ORDER BY id DESC LIMIT -1 OFFSET ?)",
+            (ROW_CAP,),
+        )
+        removed += dec_count - ROW_CAP
     return removed
 
 
@@ -487,24 +515,28 @@ def _record_node_sample(  # noqa: PLR0913 — 分钟采集单节点上下文
         ),
     )
     preds = 0
-    if model is not None and model.ok and probe_ok in (0, 1):
-        prob = model.predict(
-            {
-                "ts": ts,
-                "lat_avg_1m": lat,
-                "lat_jitter_1m": jitter,
-                "hs_ok_rate_1h": hist_ok,
-                "hs_fail_streak": streak,
-                "lat_base": lat_base,
-                "probe_ok": probe_ok,
-            },
-        )
+    if probe_ok in (0, 1):
+        feat_row = {
+            "ts": ts,
+            "lat_avg_1m": lat,
+            "lat_jitter_1m": jitter,
+            "hs_ok_rate_1h": hist_ok,
+            "hs_fail_streak": streak,
+            "lat_base": lat_base,
+            "probe_ok": probe_ok,
+        }
+        if model is not None and model.ok:
+            prob = model.predict(feat_row)
+            model_tag = model.version
+        else:
+            prob = ai_core.rule_baseline_prob(feat_row)
+            model_tag = "rule-baseline"
         if prob is not None:
             conn.execute(
                 "INSERT OR REPLACE INTO ai_prediction"
                 " (ts, node_id, model, prob, label)"
                 " VALUES (?,?,?,?,NULL)",
-                (ts, nid, model.version, prob),
+                (ts, nid, model_tag, prob),
             )
             preds = 1
     return 1, preds
@@ -564,9 +596,16 @@ def minute_cycle(
 
         labels = _backfill_labels(conn, now=ts)
         conn.commit()
-        return {"ts": ts, "rows": rows, "preds": preds, "labels": labels}
+        res = {"ts": ts, "rows": rows, "preds": preds, "labels": labels}
     finally:
         conn.close()
+    # 白名单自动动作检查 (AUC 未赢规则基线前默认关闭; 异常静默吞掉不影响主循环)
+    if bool((state.get("ai") or {}).get("auto_enabled", False)):
+        with contextlib.suppress(Exception):
+            from . import ai_brain  # noqa: PLC0415
+
+            ai_brain.maybe_auto_act(state, now=ts)
+    return res
 
 
 def ai_loop(stop: threading.Event) -> None:
@@ -840,6 +879,7 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
         "ok": True,
         "enabled": True,
         "model_version": None,
+        "fallback_active": False,
         "window_days": days,
         "since": since,
         "prob": None,
@@ -861,15 +901,36 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
         "contributions": [],
         "traffic_rate_bps": None,
         "telemetry_rows": 0,
+        "recent_decisions": 0,
+        "preferred_node": "",
+        "subscription_rev": 0,
+        "auto_policy": {
+            "auto_enabled": False,
+            "auto_actions": ["switch_node", "refresh_subscription"],
+            "auto_min_confidence": 0.88,
+            "auto_cooldown_s": 900,
+            "whitelist": ["switch_node", "restart_kernel", "refresh_subscription"],
+        },
         "state": "攒数据中",
     }
     model = load_model()
-    out["model_version"] = model.version if model.ok else None
+    out["model_version"] = model.version if model.ok else "rule-baseline"
+    out["fallback_active"] = not model.ok
     state: dict[str, Any] = {}
     with contextlib.suppress(Exception):
         with config.locked():
             state = config.load_state()
-        out["enabled"] = bool((state.get("ai") or {}).get("enabled", True))
+        ai_cfg = state.get("ai") or {}
+        out["enabled"] = bool(ai_cfg.get("enabled", True))
+        out["preferred_node"] = str(ai_cfg.get("preferred_node") or "")
+        out["subscription_rev"] = int(ai_cfg.get("subscription_rev") or 0)
+        out["auto_policy"] = {
+            "auto_enabled": bool(ai_cfg.get("auto_enabled", False)),
+            "auto_actions": list(ai_cfg.get("auto_actions") or ["switch_node", "refresh_subscription"]),
+            "auto_min_confidence": float(ai_cfg.get("auto_min_confidence") or 0.88),
+            "auto_cooldown_s": int(ai_cfg.get("auto_cooldown_s") or 900),
+            "whitelist": ["switch_node", "restart_kernel", "refresh_subscription"],
+        }
     target = node if node in NODE_IDS else None
     latest_prob: dict[str, float] = {}
     try:
@@ -898,6 +959,9 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
             out["connections"] = _shadow_conn_counts(conn, now)
             out["node_health"] = _shadow_node_health(conn, now, latest_prob)
             out["traffic_rate_bps"] = _shadow_traffic_rate(conn, now)
+            out["recent_decisions"] = conn.execute(
+                "SELECT COUNT(*) FROM ai_decision WHERE ts >= ?", (since,),
+            ).fetchone()[0]
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 — 库缺失/损坏 → 全零诚实态
