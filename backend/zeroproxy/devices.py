@@ -497,6 +497,13 @@ REV_FIELDS = (
 def config_rev(state: dict) -> str:
     """config_rev。."""
     payload = {key: state.get(key) for key in REV_FIELDS}
+    # P1-10: 纳入 AI 主节点切换与订阅刷新版本, 确保路由器/桌面端心跳立即感知 AI 选路变更
+    raw_ai = state.get("ai")
+    ai_cfg: dict = raw_ai if isinstance(raw_ai, dict) else {}
+    payload["ai_routing"] = {
+        "preferred_node": ai_cfg.get("preferred_node") or "",
+        "subscription_rev": ai_cfg.get("subscription_rev") or 0,
+    }
     payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))
     payload["device_credentials"] = sorted((d.get("id", ""), (d.get("dataplane") or {}).get("uuid", ""))
                                            for d in items(state) if d.get("dataplane"))

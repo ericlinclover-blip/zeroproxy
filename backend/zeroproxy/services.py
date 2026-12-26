@@ -593,12 +593,22 @@ CERT_WARN_DAYS = 7
 CERT_AUTO_RENEW_DAYS = 14
 
 
+def cert_not_after(cert_file: str) -> int:
+    """从磁盘证书读取真实过期 Unix 时间戳 (读不到返回 0)。."""
+    return _cert_not_after(cert_file)
+
+
+def _xray_nodes_enabled(state: dict) -> bool:
+    nodes = state.get("nodes") or {}
+    return any(bool(nodes.get(nid)) for nid in ("vless-reality", "vless-xhttp", "vless-ws", "trojan"))
+
+
 def cert_days_left(state: dict) -> int:
-    """证书剩余天数, 磁盘文件是权威来源 (certbot.timer 只写磁盘、不写 state)。."""
+    """证书剩余天数, 磁盘文件是权威来源 (certbot.timer / 自签轮换直接改磁盘)。."""
     cert = state.get("cert") or {}
     not_after = int(cert.get("not_after") or 0)
     cert_file = cert.get("cert_file") or ""
-    if cert.get("type") == "letsencrypt" and cert_file and os.path.isfile(cert_file):  # noqa: PTH113
+    if cert.get("type") in ("letsencrypt", "selfsigned") and cert_file and os.path.isfile(cert_file):  # noqa: PTH113
         disk = _cert_not_after(cert_file)
         if disk:
             not_after = disk
@@ -639,6 +649,24 @@ def _renew_letsencrypt(state: dict) -> tuple[bool, str]:
     return bool(nginx_ok and xray_ok), " · ".join(parts)
 
 
+def _reload_cert_consumers(state: dict) -> tuple[bool, list[str]]:
+    """证书重签/续期后统一重载 nginx、Xray (按 XRAY_NODE_IDS) 与 Hysteria 2 并汇总成败。."""
+    parts: list[str] = []
+    all_ok = True
+    nginx_ok, nginx_detail = reload_service("nginx")
+    parts.append(f"nginx: {nginx_detail}")
+    all_ok = all_ok and bool(nginx_ok)
+    if _xray_nodes_enabled(state):
+        xray_ok, xray_detail = restart_service("xray")
+        parts.append(f"xray: {xray_detail}")
+        all_ok = all_ok and bool(xray_ok)
+    if (state.get("nodes") or {}).get("hysteria2"):
+        hy_ok, hy_detail = restart_service("hysteria2")
+        parts.append(f"hysteria2: {hy_detail}")
+        all_ok = all_ok and bool(hy_ok)
+    return all_ok, parts
+
+
 def _reload_after_selfsigned_reissue(state: dict, le_detail: str) -> tuple[bool, str]:
     """LE 没发下来但已回退新的 398 天自签证书: 重载/重启使用它的服务。.
     .
@@ -646,11 +674,8 @@ def _reload_after_selfsigned_reissue(state: dict, le_detail: str) -> tuple[bool,
     (v5.4.0: 纯 IP 部署装了 certbot 时, LE 失败不再表现为「续期失败」)。
     .
     """
-    nginx_ok, nginx_detail = reload_service("nginx")
-    for svc in ("xray", "hysteria2"):
-        if (state.get("nodes") or {}).get(svc):
-            restart_service(svc)
-    return bool(nginx_ok), f"自签证书已重签 (398 天): {le_detail}; nginx reload: {nginx_detail}"
+    all_ok, parts = _reload_cert_consumers(state)
+    return all_ok, f"自签证书已重签 (398 天): {le_detail}; " + " · ".join(parts)
 
 
 def renew_cert(state: dict) -> tuple[bool, str]:  # noqa: PLR0911
@@ -699,11 +724,11 @@ def rotate_selfsigned(state: dict) -> tuple[bool, str]:
     with contextlib.suppress(Exception):
         generate_hysteria_cert(host)
     refresh_cert_expiry(state)
-    reload_service("nginx")
-    for svc in ("xray", "hysteria2"):
-        if (state.get("nodes") or {}).get(svc):
-            restart_service(svc)
-    return True, "自签证书已重签 (398 天) 并重载服务"
+    all_ok, parts = _reload_cert_consumers(state)
+    summary = " · ".join(parts)
+    if not all_ok:
+        return False, f"自签证书已重签 (398 天), 但部分服务重载失败 ({summary})"
+    return True, f"自签证书已重签 (398 天) 并重载服务 ({summary})"
 
 
 def refresh_cert_expiry(state: dict) -> bool:
@@ -999,8 +1024,17 @@ def open_firewall_ports(ports: list[int], proto: str = "tcp") -> str:
     ok, status = run([ufw, "status"], timeout=10)
     if not ok or "Status: active" not in status:
         return f"ufw 未启用; 请确认云安全组已放行 {listed}"
+    # PERF-3: 解析现有 ufw status 放行列表, 仅对尚未放行的差集端口调 ufw allow
+    already_allowed: set[str] = set()
+    for line in status.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].upper() == "ALLOW":  # noqa: PLR2004
+            already_allowed.add(parts[0].lower())
+    missing = [t for t in targets if t.lower() not in already_allowed]
+    if not missing:
+        return f"ufw 已放行 {listed}"
     failed = []
-    for target in targets:
+    for target in missing:
         ok, out = run([ufw, "allow", target], timeout=15)
         if not ok:
             failed.append(f"{target} ({' '.join(out.split())[:60]})")
@@ -1115,13 +1149,15 @@ def udp_port_listening(port: int) -> bool | None:
             continue
         # 注意: 这里**不能** return False —— 看完 /proc/net/udp 还要看 udp6。
         # 以前一读完第一张表就下结论, 于是只监听 IPv6 的进程会被判成"没在监听"。
+    # PERF-3: Linux 已扫描 /proc/net/udp* 且未命中时直接返回 False, 不再每 0.15s 回退全系统扫描的 lsof
+    if scanned:
+        return False
     if shutil.which("lsof"):
         ok, out = run(["lsof", "-nP", f"-iUDP:{int(port)}"], timeout=10)
         if ok and out.strip():  # noqa: SIM103
             return True
         return False
-    # 两张表都看过了(确实没有) → False; 一张都没读到(非 Linux) → None(未知)
-    return False if scanned else None
+    return None
 
 
 def _probe_target(state: dict, node_id: str) -> tuple[str, str, int, str]:

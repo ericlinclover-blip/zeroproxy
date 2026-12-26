@@ -1197,16 +1197,21 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR09
     return None
 
 
-def _groups_for(names: list[str], tpl: str) -> list[dict]:
+def _groups_for(names: list[str], tpl: str, preferred_name: str = "") -> list[dict]:
     """节点直接内联时的策略组 (手机/电脑端订阅, 以及单服务器的路由器配置)。.
 
     节点全关时也要产出可用的配置: 策略组退化为只含 DIRECT。
     `♻️ 自动选择` 只在有节点时才定义, 所以候选列表里也必须跟着省掉 —— 以前无条件把它
     写进 `🚀 节点选择`, 于是"节点全关"时 mihomo 会因为引用到一个不存在的策略组直接
     拒绝加载整份订阅。.
+    P1-10: 当 AI 中央大脑指定了 preferred_node 且对应节点在列时, 将其置于 `🚀 节点选择`
+    首位 (位于 `♻️ 自动选择` 之前), 使 Clash/mihomo 遵循 AI 主节点切换。.
     .
     """
-    select_members = _dedup(([G_AUTO] if names else []) + names + ["DIRECT"])
+    if preferred_name and preferred_name in names:
+        select_members = _dedup([preferred_name] + ([G_AUTO] if names else []) + names + ["DIRECT"])
+    else:
+        select_members = _dedup(([G_AUTO] if names else []) + names + ["DIRECT"])
     groups: list[dict] = []
     if names:
         groups.append(
@@ -1412,10 +1417,14 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
     """
     proxies: list[dict] = []
     skipped: list[str] = []
+    preferred_id = str((state.get("ai") or {}).get("preferred_node") or "").strip()
+    preferred_name = ""
     for node_id, _ in enabled_links(state):
         proxy = _clash_proxy(state, node_id)
         if proxy:
             proxies.append(proxy)
+            if preferred_id and node_id == preferred_id:
+                preferred_name = str(proxy["name"])
         else:
             skipped.append(_node_name(node_id))
 
@@ -1472,7 +1481,7 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
             },
         ]
     else:
-        groups = _groups_for(names, tpl)
+        groups = _groups_for(names, tpl, preferred_name=preferred_name)
 
     rules = clash_rules(state, tpl, geo=geo, base=base if router else "")
 

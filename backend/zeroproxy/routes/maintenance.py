@@ -444,15 +444,26 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)) -> Any:  
         )
         save_state(restored)
 
-    # 长耗时闭环在锁外跑; 用的是副本 —— 失败时把恢复前的状态原样写回。
+    # 长耗时闭环在锁外跑; 用的是副本 —— 失败时把恢复前的状态与磁盘配置一并还原 (P1-11)。
+    def _rollback_restore() -> str:
+        with config.locked():
+            save_state(original)
+        try:
+            rb_steps = _reapply(copy.deepcopy(original), request)
+            rb_fail = apply.failures(rb_steps)
+            if rb_fail:
+                return f" (回滚磁盘配置有告警: {rb_fail[0]['name']})"
+        except Exception as rb_exc:  # noqa: BLE001
+            return f" (回滚磁盘配置异常: {type(rb_exc).__name__}: {rb_exc})"
+        return ""
+
     applied = copy.deepcopy(restored)
     try:
         steps = _reapply(applied, request)
     except Exception as exc:  # noqa: BLE001 — 恢复失败必须留一条回滚路径
-        with config.locked():
-            save_state(original)
+        rb_note = _rollback_restore()
         return _err(
-            f"恢复后重新应用配置失败 ({type(exc).__name__}: {exc}), 已回滚到恢复前状态", 500,
+            f"恢复后重新应用配置失败 ({type(exc).__name__}: {exc}), 已回滚到恢复前状态{rb_note}", 500,
         )
     # apply.reapply 内部用 add_step 把每一步的异常都吞成了"这一步 ok=False", 它自己
     # **不会抛** —— 所以上面那个 except 实际上抓不到"配置生成失败", 回滚从来没触发过。
@@ -465,10 +476,9 @@ def restore(request: Request, raw: bytes = Depends(_raw_request_body)) -> Any:  
     ]
     if hard:
         detail = "; ".join(f"{s['name']}: {s['detail']}" for s in hard)[:400]
-        with config.locked():
-            save_state(original)
+        rb_note = _rollback_restore()
         return _err(
-            f"恢复后的配置校验未通过 ({detail}), 已回滚到恢复前状态", 500,
+            f"恢复后的配置校验未通过 ({detail}), 已回滚到恢复前状态{rb_note}", 500,
         )
 
     fresh = config.mutate_state(lambda st: st.update(steps=steps))

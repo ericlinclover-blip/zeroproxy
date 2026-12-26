@@ -140,20 +140,72 @@ def totp_status(request: Request) -> Any:  # noqa: ANN401
         return totp.public_view(state)
 
 
+def _precheck_sensitive_auth(
+    r: Any, request: Request, current_password: str,  # noqa: ANN401
+    *, extra_check: Any = None,  # noqa: ANN401
+) -> tuple[JSONResponse | None, str, str, str]:
+    """P1-03 + PERF-4: 高敏端点锁外 PBKDF2 校验前置 — 限流 + 锁内取密码哈希 + 锁外校验。."""
+    ip = r._client_ip(request)  # noqa: SLF001
+    bucket = r._login_rate_limit_key(request)  # noqa: SLF001
+    with config.locked():
+        state = config.load_state()
+        if not r._require_auth(state, request):  # noqa: SLF001
+            return r._err("未登录", 401), "", ip, bucket  # noqa: SLF001
+        wait = r._login_blocked_for(state, bucket)  # noqa: SLF001
+        if wait:
+            resp = r._err(f"尝试次数过多, 请 {wait} 秒后重试", 429)  # noqa: SLF001
+            resp.headers["Retry-After"] = str(wait)
+            return resp, "", ip, bucket
+        if extra_check is not None:
+            early = extra_check(state)
+            if early is not None:
+                return early, "", ip, bucket
+        pw_hash = str((state.get("admin") or {}).get("password_hash") or "")
+    # 60 万轮 PBKDF2 放在 config.locked() 之外执行, 避免阻塞全站 API/心跳/订阅
+    if not crypto.verify_password(current_password, pw_hash):
+        with config.locked():
+            state = config.load_state()
+            block = r._login_failed(state, bucket)  # noqa: SLF001
+            config.audit(state, "account_update_failed", "高敏操作当前密码校验失败", actor=ip)
+            config.save_state(state)
+        resp = r._err("当前密码不正确", 403)  # noqa: SLF001
+        if block:
+            resp.headers["Retry-After"] = str(block)
+        return resp, "", ip, bucket
+    return None, pw_hash, ip, bucket
+
+
+def _record_totp_failure(r: Any, state: dict, ip: str, bucket: str, detail: str) -> JSONResponse:  # noqa: ANN401
+    block = r._login_failed(state, bucket)  # noqa: SLF001
+    config.audit(state, "login_totp_failed", detail, actor=ip)
+    config.save_state(state)
+    resp = r._err(detail, 400)  # noqa: SLF001
+    if block:
+        resp.headers["Retry-After"] = str(block)
+    return resp
+
+
 @router.post("/api/security/totp/setup")
 def totp_setup(payload: PasswordOnlyIn, request: Request) -> Any:  # noqa: ANN401
     """生成待绑定的 TOTP 密钥与二维码 (尚未启用, 需随后调用 /enable 核验)。."""
     r = _routes()
+    err, pw_hash, ip, bucket = _precheck_sensitive_auth(
+        r, request, payload.current_password,
+        extra_check=lambda st: r._err("两步验证已开启，如需更换请先关闭再重新绑定", 409) if totp.enabled(st) else None,  # noqa: RUF001, SLF001
+    )
+    if err is not None:
+        return err
     with config.locked():
         state = config.load_state()
         if not r._require_auth(state, request):  # noqa: SLF001
             return r._err("未登录", 401)  # noqa: SLF001
         if totp.enabled(state):
             return r._err("两步验证已开启，如需更换请先关闭再重新绑定", 409)  # noqa: RUF001, SLF001
-        if not crypto.verify_password(payload.current_password, state["admin"]["password_hash"]):
-            return r._err("当前密码不正确", 403)  # noqa: SLF001
+        if not hmac.compare_digest(pw_hash, str((state.get("admin") or {}).get("password_hash") or "")):
+            return r._err("凭据已变更，请重试", 403)  # noqa: RUF001, SLF001
+        r._login_succeeded(state, bucket)  # noqa: SLF001
         bundle = totp.start_setup(state)
-        config.audit(state, "totp_setup", "生成两步验证绑定二维码", actor=r._client_ip(request),  # noqa: SLF001
+        config.audit(state, "totp_setup", "生成两步验证绑定二维码", actor=ip,
                      detail_code="totp_setup")
         config.save_state(state)
     return {
@@ -168,28 +220,35 @@ def totp_setup(payload: PasswordOnlyIn, request: Request) -> Any:  # noqa: ANN40
 def totp_enable(payload: TotpVerifyIn, request: Request) -> Any:  # noqa: ANN401
     """校验首枚 6 位 TOTP 验证码并正式启用两步验证, 一次性返回 8 组恢复码。."""
     r = _routes()
+    err, pw_hash, ip, bucket = _precheck_sensitive_auth(
+        r, request, payload.current_password,
+        extra_check=lambda st: r._err("两步验证已处于开启状态", 409) if totp.enabled(st) else None,  # noqa: SLF001
+    )
+    if err is not None:
+        return err
     with config.locked():
         state = config.load_state()
         if not r._require_auth(state, request):  # noqa: SLF001
             return r._err("未登录", 401)  # noqa: SLF001
         if totp.enabled(state):
             return r._err("两步验证已处于开启状态", 409)  # noqa: SLF001
-        if not crypto.verify_password(payload.current_password, state["admin"]["password_hash"]):
-            return r._err("当前密码不正确", 403)  # noqa: SLF001
+        if not hmac.compare_digest(pw_hash, str((state.get("admin") or {}).get("password_hash") or "")):
+            return r._err("凭据已变更，请重试", 403)  # noqa: RUF001, SLF001
         try:
             recovery_codes = totp.confirm_enable(state, payload.code)
         except ValueError as exc:
-            return r._err(str(exc), 400)  # noqa: SLF001
+            return _record_totp_failure(r, state, ip, bucket, str(exc))
+        r._login_succeeded(state, bucket)  # noqa: SLF001
         config.audit(
             state,
             "totp_enable",
             f"已启用两步验证 (生成 {len(recovery_codes)} 组恢复码)",
-            actor=r._client_ip(request),  # noqa: SLF001
+            actor=ip,
             detail_code="totp_enable",
             detail_params={"count": len(recovery_codes)},
         )
         config.save_state(state)
-        body = r._dashboard_body(state, request)  # noqa: SLF001
+    body = r._dashboard_body(state, request)  # noqa: SLF001
     body["ok"] = True
     body["recovery_codes"] = recovery_codes
     return body
@@ -199,28 +258,35 @@ def totp_enable(payload: TotpVerifyIn, request: Request) -> Any:  # noqa: ANN401
 def totp_disable(payload: TotpVerifyIn, request: Request) -> Any:  # noqa: ANN401
     """核验当前密码 + 当前验证码 (或恢复码) 后关闭两步验证。."""
     r = _routes()
+    err, pw_hash, ip, bucket = _precheck_sensitive_auth(
+        r, request, payload.current_password,
+        extra_check=lambda st: r._err("两步验证尚未开启", 409) if not totp.enabled(st) else None,  # noqa: SLF001
+    )
+    if err is not None:
+        return err
     with config.locked():
         state = config.load_state()
         if not r._require_auth(state, request):  # noqa: SLF001
             return r._err("未登录", 401)  # noqa: SLF001
         if not totp.enabled(state):
             return r._err("两步验证尚未开启", 409)  # noqa: SLF001
-        if not crypto.verify_password(payload.current_password, state["admin"]["password_hash"]):
-            return r._err("当前密码不正确", 403)  # noqa: SLF001
+        if not hmac.compare_digest(pw_hash, str((state.get("admin") or {}).get("password_hash") or "")):
+            return r._err("凭据已变更，请重试", 403)  # noqa: RUF001, SLF001
         ok, method = totp.verify_login(state, payload.code)
         if not ok:
-            return r._err("两步验证码或恢复码无效", 400)  # noqa: SLF001
+            return _record_totp_failure(r, state, ip, bucket, "两步验证码或恢复码无效")
+        r._login_succeeded(state, bucket)  # noqa: SLF001
         totp.disable(state)
         config.audit(
             state,
             "totp_disable",
             f"已关闭两步验证 (via={method})",
-            actor=r._client_ip(request),  # noqa: SLF001
+            actor=ip,
             detail_code="totp_disable",
             detail_params={"method": method},
         )
         config.save_state(state)
-        body = r._dashboard_body(state, request)  # noqa: SLF001
+    body = r._dashboard_body(state, request)  # noqa: SLF001
     body["ok"] = True
     return body
 
@@ -229,26 +295,30 @@ def totp_disable(payload: TotpVerifyIn, request: Request) -> Any:  # noqa: ANN40
 def totp_recovery_regenerate(payload: TotpVerifyIn, request: Request) -> Any:  # noqa: ANN401
     """校验当前密码 + 当前 6 位 TOTP 验证码后重发 8 组恢复码 (旧码全部作废)。."""
     r = _routes()
+    err, pw_hash, ip, bucket = _precheck_sensitive_auth(r, request, payload.current_password)
+    if err is not None:
+        return err
     with config.locked():
         state = config.load_state()
         if not r._require_auth(state, request):  # noqa: SLF001
             return r._err("未登录", 401)  # noqa: SLF001
-        if not crypto.verify_password(payload.current_password, state["admin"]["password_hash"]):
-            return r._err("当前密码不正确", 403)  # noqa: SLF001
+        if not hmac.compare_digest(pw_hash, str((state.get("admin") or {}).get("password_hash") or "")):
+            return r._err("凭据已变更，请重试", 403)  # noqa: RUF001, SLF001
         try:
             codes = totp.regenerate_recovery(state, payload.code)
         except ValueError as exc:
-            return r._err(str(exc), 400)  # noqa: SLF001
+            return _record_totp_failure(r, state, ip, bucket, str(exc))
+        r._login_succeeded(state, bucket)  # noqa: SLF001
         config.audit(
             state,
             "totp_recovery_regen",
             f"已重新生成 {len(codes)} 组恢复码 (旧恢复码作废)",
-            actor=r._client_ip(request),  # noqa: SLF001
+            actor=ip,
             detail_code="totp_recovery_regen",
             detail_params={"count": len(codes)},
         )
         config.save_state(state)
-        body = r._dashboard_body(state, request)  # noqa: SLF001
+    body = r._dashboard_body(state, request)  # noqa: SLF001
     body["ok"] = True
     body["recovery_codes"] = codes
     return body
@@ -314,12 +384,16 @@ def revoke_session(sid: str, request: Request) -> Any:  # noqa: ANN401
 def rotate_subscription_token(payload: PasswordOnlyIn, request: Request) -> Any:  # noqa: ANN401
     """一键轮换主订阅令牌 (旧订阅链接立即失效; 路由器独立设备凭据与节点服务不受影响)。."""
     r = _routes()
+    err, pw_hash, ip, bucket = _precheck_sensitive_auth(r, request, payload.current_password)
+    if err is not None:
+        return err
     with config.locked():
         state = config.load_state()
         if not r._require_auth(state, request):  # noqa: SLF001
             return r._err("未登录", 401)  # noqa: SLF001
-        if not crypto.verify_password(payload.current_password, state["admin"]["password_hash"]):
-            return r._err("当前密码不正确", 403)  # noqa: SLF001
+        if not hmac.compare_digest(pw_hash, str((state.get("admin") or {}).get("password_hash") or "")):
+            return r._err("凭据已变更，请重试", 403)  # noqa: RUF001, SLF001
+        r._login_succeeded(state, bucket)  # noqa: SLF001
         old_prefix = str(state.get("subscription_token") or "")[:6]
         new_tok = crypto.new_token(24)
         state["subscription_token"] = new_tok
@@ -327,12 +401,12 @@ def rotate_subscription_token(payload: PasswordOnlyIn, request: Request) -> Any:
             state,
             "subscription_rotate",
             f"轮换主订阅令牌 (旧前缀 {old_prefix}… 已作废; 路由器设备凭据不受影响)",
-            actor=r._client_ip(request),  # noqa: SLF001
+            actor=ip,
             detail_code="subscription_rotate",
             detail_params={"old_prefix": old_prefix},
         )
         config.save_state(state)
-        body = r._dashboard_body(state, request)  # noqa: SLF001
+    body = r._dashboard_body(state, request)  # noqa: SLF001
     body["ok"] = True
     body["detail"] = "已更换订阅地址，旧链接已立即失效；已接入的路由器不受影响"  # noqa: RUF001
     return body

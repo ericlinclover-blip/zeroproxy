@@ -60,7 +60,7 @@ def _geodata_once() -> None:
     if not geodata.UPDATE_LOCK.acquire(blocking=False):
         return
     try:
-        ok, detail = geodata.auto_tick(state)
+        ok, detail = geodata.auto_tick(state, validate=True)
     finally:
         geodata.UPDATE_LOCK.release()
     with config.locked():
@@ -180,15 +180,42 @@ def _cert_once() -> None:
             or cert.get("auto_renewed_not_after") == int(cert.get("not_after") or 0)
         ):
             return
+        old_cert = dict(cert)
     ok, detail = services.renew_cert(state)
+    new_cert = state.get("cert") or {}
+    cert_path_changed = bool(
+        ok
+        and (
+            new_cert.get("type") != old_cert.get("type")
+            or new_cert.get("cert_file") != old_cert.get("cert_file")
+            or new_cert.get("key_file") != old_cert.get("key_file")
+        ),
+    )
+    reapply_state: dict | None = None
     with config.locked():
         fresh = config.load_state()
-        fresh_cert = fresh.get("cert") or {}
-        if ok and fresh_cert.get("not_after"):
-            fresh_cert["auto_renewed_not_after"] = int(fresh_cert["not_after"])
+        fresh_cert = dict(fresh.get("cert") or {})
+        if ok:
+            # P1-01: 把 renew_cert 更新后的真实 cert 元数据并回 fresh,
+            # 防止丢弃新证书路径或把旧 not_after 永久锁死在 auto_renewed_not_after。
+            for field in ("type", "issuer", "cert_file", "key_file", "not_after"):
+                if new_cert.get(field):
+                    fresh_cert[field] = new_cert[field]
+            services.refresh_cert_expiry({"cert": fresh_cert})
+            # marker 记录「续期前的旧 not_after」或当次未推进时的 not_after,
+            # 这样下个周期临近到期时新 not_after != marker, 轮换不会被锁死。
+            old_na = int(old_cert.get("not_after") or 0)
+            new_na = int(fresh_cert.get("not_after") or 0)
+            fresh_cert["auto_renewed_not_after"] = old_na if (old_na and new_na > old_na) else new_na
             fresh["cert"] = fresh_cert
+            if cert_path_changed:
+                reapply_state = dict(fresh)
         config.audit(fresh, "cert_auto_renew", detail[:160], actor="scheduler")
         config.save_state(fresh)
+    if reapply_state is not None:
+        from . import apply  # noqa: PLC0415
+
+        apply.reapply(reapply_state)
 
 
 def _cert_loop(stop: threading.Event) -> None:

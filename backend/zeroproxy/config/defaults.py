@@ -409,6 +409,9 @@ def _ensure_dirs() -> None:
         "geo_dir", "chain_quic_dir", "wireguard_dir", "ai_dir",
     ):
         os.makedirs(p[key], exist_ok=True)  # noqa: PTH103
+    # P1-02: data_dir 存放 state.json / state.db / audit.log / bootstrap_token, 收紧目录权限至 0700
+    with contextlib.suppress(OSError):
+        os.chmod(p["data_dir"], 0o700)  # noqa: PTH101
 
 
 

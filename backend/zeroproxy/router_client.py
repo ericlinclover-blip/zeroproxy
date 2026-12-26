@@ -1354,8 +1354,8 @@ def btf_sums_lookup(asset: str, *, timeout: int = 25, deadline: float | None = N
     global _BTF_SUMS_AT  # noqa: PLW0603
     if asset == BTF_SUMS_NAME:
         return ""
-    if _BTF_SUMS_CACHE:
-        return _BTF_SUMS_CACHE.get(asset, "")
+    if asset in _BTF_SUMS_CACHE:
+        return _BTF_SUMS_CACHE[asset]
     with _BTF_SUMS_LOCK:
         if asset in _BTF_SUMS_CACHE:             # 等锁期间别人可能已经取到了
             return _BTF_SUMS_CACHE[asset]

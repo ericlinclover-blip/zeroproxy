@@ -58,6 +58,7 @@ STEP_NAMES = (
 #: 端口校验的轮询间隔。重启 Xray 之后端口还要 ~0.7s 才真的 listen 上
 #: (`systemctl restart` 在进程 fork 出来就返回了), 之前固定 sleep 0.6s 会让
 #: 成功路径也白等一整轮 —— 这是"关闭落地端要转 1 秒"的来源之一。
+_NTP_SYNCED = False
 _VERIFY_POLL = 0.15
 #: 单个端口的探测超时。回环上正常情况 <1ms (端口没开就是 RST), 只有真的没起来
 #: 才会用满超时, 所以这里给短一点, 让"没起来"也能快速判出来。
@@ -166,12 +167,14 @@ def ensure_cert_files(state: dict) -> tuple[bool, str]:
     ok, detail = services.generate_self_signed(state["domain"], p["cert_file"], p["cert_key"])
     if not ok:
         return False, detail
+    # P1-01: 从磁盘证书回读真实 not_after (398 天), 不再硬编码 3650 天误报健康
+    real_not_after = services.cert_not_after(p["cert_file"]) or (int(time.time()) + 398 * 86400)
     state["cert"] = {
         "type": "selfsigned",
         "issuer": "ZeroProxy 自签",
         "cert_file": p["cert_file"],
         "key_file": p["cert_key"],
-        "not_after": int(time.time()) + 3650 * 86400,
+        "not_after": real_not_after,
     }
     return True, f"{detail} (原证书文件缺失, 已补自签兜底; 客户端需重新拉取订阅)"
 
@@ -193,9 +196,10 @@ def ensure_reality_settings(state: dict, timeout: int = 0) -> tuple[bool, str]: 
     reality = state["reality"]
     notes: list[str] = []
 
-    # 尽力保证系统时间对齐 (生产环境): REALITY 依赖时间戳防重放 (误差必须在 120 秒内),
-    # 宿主机时钟漂移会导致握手全部回落到伪装站 (测速有延迟但实际无法出网)。
-    if services.is_prod():
+    # PERF-3: 宿主机 NTP 同步按进程只触发一次, 避免每次配置落地多起一次 timedatectl 子进程
+    global _NTP_SYNCED  # noqa: PLW0603
+    if services.is_prod() and not _NTP_SYNCED:
+        _NTP_SYNCED = True
         with contextlib.suppress(Exception):
             services.run(["timedatectl", "set-ntp", "true"], timeout=3)
 
@@ -884,17 +888,17 @@ def _reapply_locked(state: dict, timeout: int = 0, progress: Any=None, *, restar
             and (baseline.get("runtime") or {}).get("status") == "applied"):
         rollback_state = "unchanged"
     if failures(steps) and not any(step.get("abort") for step in steps):
-        # Services may already have switched: restore the prior files and verify
-        # the old desired ports, without overwriting the user's failed draft.
+        # P1-05: 无论是否存在 runtime-last-good.json, 均先无条件恢复先前配置文件,
+        # 防止首次落地失败时因缺少 last-good 提前抛 FileNotFoundError 而残留坏配置。
         rollback_state = "unavailable"
         good_path = os.path.join(paths()["data_dir"], "runtime-last-good.json")  # noqa: PTH118
         try:
-            with open(good_path, encoding="utf-8") as fh:  # noqa: PTH123
-                good = json.load(fh)
-            recovery = config.state_from({**state, **good})
             errors = _restore_generated_files(previous_files)
             if errors:
                 raise RuntimeError("; ".join(errors))  # noqa: TRY301
+            with open(good_path, encoding="utf-8") as fh:  # noqa: PTH123
+                good = json.load(fh)
+            recovery = config.state_from({**state, **good})
             ok, detail = restart_services(recovery, 180, changed=set(before))
             if ok:
                 ok, detail = verify_listeners(recovery, 12)
@@ -963,12 +967,26 @@ def failures(steps: list[dict]) -> list[dict]:
 def _main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     quiet = "--quiet" in argv
+    # P1-05: 遵守统一锁序 (wireguard.operation() -> config.locked()):
+    # 读完 state 立刻释放 config.locked() 再调 reapply(), 并在撞上后台 wg 事务时短重试。
     with config.locked():
         state = load_state()
         if not state.get("configured"):
             print("[zeroproxy-apply] 面板尚未初始化, 没有可落地的配置", file=sys.stderr)  # noqa: T201
             return 2
-        steps = reapply(state, restart_cores="--restart-cores" in argv)
+    restart_cores = "--restart-cores" in argv
+    steps: list[dict] = []
+    for attempt in range(30):
+        steps = reapply(state, restart_cores=restart_cores)
+        if (
+            len(steps) == 1
+            and steps[0].get("name") == "等待 WireGuard 配置事务"
+            and not steps[0].get("ok")
+            and attempt < 29  # noqa: PLR2004
+        ):
+            time.sleep(0.5)
+            continue
+        break
     failed = failures(steps)
     if not quiet:
         for step in steps:

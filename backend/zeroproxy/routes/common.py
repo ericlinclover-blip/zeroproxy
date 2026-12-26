@@ -144,7 +144,8 @@ def _wg_transaction(fn: Any) -> Any:  # noqa: ANN401
     def wrapped(*args, **kwargs) -> Any:  # noqa: ANN002, ANN003, ANN401, D401, RUF100
         """wrapped。."""  # noqa: D401
         try:
-            with wireguard.operation():
+            # P1-11: 全项目统一锁序 _APPLY_RUN_LOCK -> wireguard.operation() -> config.locked()
+            with _APPLY_RUN_LOCK, wireguard.operation():
                 return fn(*args, **kwargs)
         except Exception as exc:
             request = kwargs.get("request") or next((arg for arg in args if isinstance(arg, Request)), None)
@@ -397,8 +398,9 @@ def _reload_nginx(state: dict, timeout: int = 0) -> tuple[bool, str]:  # noqa: A
     return True, "已重载 (80 端口 ACME 校验路径已就绪)"
 
 def _reapply(state: dict, request: Request | None = None) -> list[dict]:  # noqa: ARG001
-    """修改配置后的热更新闭环 (实现见 zeroproxy.apply, 与 upgrade.sh 共用)。."""
-    return apply.reapply(state)
+    """修改配置后的热更新闭环 (经 _APPLY_RUN_LOCK 串行化, 实现见 zeroproxy.apply)。."""
+    with _APPLY_RUN_LOCK:
+        return apply.reapply(state)
 
 
 

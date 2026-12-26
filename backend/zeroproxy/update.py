@@ -26,6 +26,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 try:  # POSIX 下用 flock 串行化 update.json 的写入 (CLI `z update` 与面板可并发)
     import fcntl
@@ -328,6 +329,29 @@ def status(force: bool = False, timeout: int = 8) -> dict:  # noqa: FBT001, FBT0
     }
 
 
+def claim_job(status_doc: dict) -> tuple[bool, str]:
+    """P1-04: 通过独立 flock 原子完成「检查 is_running() + 写入 queued 状态」, 消除升级启动 TOCTOU。."""
+    data_dir = paths()["data_dir"]
+    os.makedirs(data_dir, exist_ok=True)  # noqa: PTH103
+    lock_path = os.path.join(data_dir, "update.lock")  # noqa: PTH118
+    if fcntl is None:
+        if is_running():
+            return False, "已有升级任务在进行中"
+        _write_status(status_doc)
+        return True, ""
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        if is_running():
+            return False, "已有升级任务在进行中"
+        _write_status(status_doc)
+        return True, ""
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tuple[bool, str]:  # noqa: FBT001, FBT002, PLR0911
     """在后台启动 upgrade.sh。返回 (是否已开始, 说明)。.
 
@@ -349,28 +373,28 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
             f"未找到升级脚本 {paths()['upgrade_script']}; 请先执行一次 README 里的"
             "「一键升级」命令 (它会随代码把 upgrade.sh 装到面板目录)"
         )
-    if is_running():
-        return False, "已有升级任务在进行中"
 
     os.makedirs(os.path.dirname(paths()["update_log"]), exist_ok=True)  # noqa: PTH103, PTH120
+    job_doc = {
+        "state": "queued",
+        "from": current_version(),
+        "to": "",
+        "trigger": trigger,
+        "started_at": int(time.time()),
+        "finished_at": 0,
+        "rolled_back": False,
+        "core": bool(core),
+        "message": f"升级任务已排队{core_note}",
+        "steps": [],
+    }
+    claimed, claim_err = claim_job(job_doc)
+    if not claimed:
+        return False, claim_err
+
     prune_staged()
     staged = stage_script(script)
-    _write_status(
-        {
-            "state": "queued",
-            "from": current_version(),
-            "to": "",
-            "trigger": trigger,
-            "started_at": int(time.time()),
-            "finished_at": 0,
-            "rolled_back": False,
-            "core": bool(core),
-            "message": f"升级任务已排队{core_note}",
-            "steps": [],
-        },
-    )
 
-    unit = f"zeroproxy-update-{int(time.time())}"
+    unit = f"zeroproxy-update-{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     homedir = os.path.dirname(script)  # noqa: PTH120
     # 把面板自己的仓库 / 分支设置透传给升级脚本, fork 或指定 tag 部署的机器升级时不会跑偏
     runner_env = {

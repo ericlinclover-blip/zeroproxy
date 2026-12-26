@@ -389,8 +389,32 @@ def _mac_install_script(base: str, code: str, deep_link: str, insecure: bool) ->
     )
 
 
+def _cached_archive_sha256(path: Path | None) -> str:
+    """计算本地已缓存客户端安装包的 SHA-256 (不触发网络下载)。."""
+    if path is None or not path.is_file():
+        return ""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(262144):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _existing_mac_app_archive(arch: str, fmt: str = "zip") -> Path | None:
+    safe_arch = arch if arch in _MAC_APP_ARCHS else "arm64"
+    safe_fmt = fmt if fmt in _MAC_APP_FORMATS else "dmg"
+    filename = f"ZeroProxy-macOS-{safe_arch}.{safe_fmt}"
+    repo_dist = Path(__file__).resolve().parents[3] / "macos" / "dist" / filename
+    if _valid_archive(repo_dist, safe_fmt):
+        return repo_dist
+    cached = Path(config.home()) / "data" / "mac-app" / f"ZeroProxy-macOS-{safe_arch}-v{__version__}.{safe_fmt}"
+    if _valid_archive(cached, safe_fmt):
+        return cached
+    return None
+
+
 @router.get("/c/mac/app/latest")
-def mac_app_latest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
+def mac_app_latest(device: str, request: Request, k: str = "", arch: str = "arm64") -> Any:  # noqa: ANN401
     """已配对 Mac 设备查询最新客户端版本元数据（Bearer secret 鉴权）。."""
     secret = _device_secret(request, k)
     state = load_state()
@@ -399,10 +423,13 @@ def mac_app_latest(device: str, request: Request, k: str = "") -> Any:  # noqa: 
     dev = devices.find(state, device) or {}
     if not devices.check_secret(dev, secret):
         return _err("设备凭据无效", 403)
+    safe_arch = arch.strip().lower() if arch.strip().lower() in _MAC_APP_ARCHS else "arm64"
+    archive = _existing_mac_app_archive(safe_arch, "zip")
     return {
         "version": __mac_app_version__,
         "panel_version": __version__,
         "download_path": "/c/mac/app/download",
+        "sha256": _cached_archive_sha256(archive),
     }
 
 
@@ -489,6 +516,16 @@ def windows_app_download(request: Request) -> Any:  # noqa: ANN401
     )
 
 
+def _existing_windows_app_archive() -> Path | None:
+    repo_dist = Path(__file__).resolve().parents[3] / "windows" / "dist" / _WINDOWS_APP_NAME
+    if _valid_archive(repo_dist, "exe"):
+        return repo_dist
+    cached = Path(config.home()) / "data" / "windows-app" / f"ZeroProxy-windows-x64-v{__version__}.exe"
+    if _valid_archive(cached, "exe"):
+        return cached
+    return None
+
+
 @router.get("/c/windows/app/latest")
 def windows_app_latest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
     """已配对 Windows 设备查询最新客户端版本元数据（Bearer secret 鉴权）。."""
@@ -499,10 +536,12 @@ def windows_app_latest(device: str, request: Request, k: str = "") -> Any:  # no
     dev = devices.find(state, device) or {}
     if not devices.check_secret(dev, secret):
         return _err("设备凭据无效", 403)
+    archive = _existing_windows_app_archive()
     return {
         "version": __windows_app_version__,
         "panel_version": __version__,
         "download_path": "/c/windows/app/download",
+        "sha256": _cached_archive_sha256(archive),
     }
 
 
@@ -620,7 +659,7 @@ def device_proxy(device_id: str, payload: DeviceProxyIn, request: Request) -> An
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-        device = devices.find(state, device_id) or {}
+        device = devices.find(state, device_id)
         if device is None:
             return _err("设备不存在 (可能已被移除)", 404)
         device["desired"] = bool(payload.on)
@@ -639,7 +678,7 @@ def device_update(device_id: str, payload: DevicePatchIn, request: Request) -> A
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-        device = devices.find(state, device_id) or {}
+        device = devices.find(state, device_id)
         if device is None:
             return _err("设备不存在 (可能已被移除)", 404)
         notes: list[str] = []
@@ -671,7 +710,7 @@ def device_enable_credentials(device_id: str, request: Request) -> Any:  # noqa:
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-        device = devices.find(state, device_id) or {}
+        device = devices.find(state, device_id)
         if device is None:
             return _err("设备不存在", 404)
         if device.get("dataplane") and (state.get("runtime") or {}).get("credentials_revision") == device_credentials.revision(state):
@@ -1405,7 +1444,7 @@ def diagnose_device(device_id: str, request: Request) -> Any:  # noqa: ANN401
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-        device = devices.find(state, device_id) or {}
+        device = devices.find(state, device_id)
         if device is None:
             return _err("设备不存在", 404)
         try:

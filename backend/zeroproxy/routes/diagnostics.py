@@ -438,6 +438,42 @@ class RealityAutoDestIn(BaseModel):  # noqa: D101
     server_name: str | None = None
     dest: str | None = None
 
+
+def _valid_reality_manual_target(server_name: str, dest: str) -> str:  # noqa: PLR0911
+    """P1-07: 校验手工传入的 Reality server_name 与 dest (host:port), 拒绝内网与非法格式。."""
+    if not server_name or not _DOMAIN_RE.match(server_name) or server_name == "localhost":
+        return "server_name 必须是合法公网域名"
+    if ":" not in dest or any(ch.isspace() for ch in dest):
+        return "dest 必须是 host:port 格式"
+    host_raw, port_raw = dest.rsplit(":", 1)
+    host = host_raw.strip().strip("[]").lower()
+    if not host or host == "localhost":
+        return "dest 主机名不合法"
+    try:
+        port = int(port_raw)
+    except ValueError:
+        return "dest 端口必须是整数"
+    if not 1 <= port <= 65535:  # noqa: PLR2004
+        return "dest 端口超出范围 (1-65535)"
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        addr = None
+    if addr is not None:
+        if (
+            addr.is_private
+            or addr.is_loopback
+            or addr.is_link_local
+            or addr.is_multicast
+            or addr.is_reserved
+            or addr.is_unspecified
+        ):
+            return "dest 禁止指向内网或保留地址"
+    elif not _DOMAIN_RE.match(host):
+        return "dest 主机名必须是合法域名或公网 IP"
+    return ""
+
+
 @router.post("/api/reality/auto-dest")
 def reality_auto_dest(payload: RealityAutoDestIn, request: Request) -> Any:  # noqa: ANN401
     """自动优选或切换 Reality 伪装目标, 并自动触发配置重载与自愈。."""
@@ -446,27 +482,36 @@ def reality_auto_dest(payload: RealityAutoDestIn, request: Request) -> Any:  # n
         if not _require_auth(state, request):
             return _err("未登录", 401)
 
-        if payload.server_name and payload.dest:
-            server_name = payload.server_name.strip().lower()
-            dest = payload.dest.strip()
-        else:
-            candidates = services.candidate_reality_targets()
-            avail = [c for c in candidates if c.get("ok") and c.get("cert_safe")]
-            if not avail:
-                return _err("未能找到符合安全要求 (证书<=8KB 且连通) 的可用候选伪装目标", 502)
-            best = avail[0]
-            server_name = best["server_name"]
-            dest = best["dest"]
+    if payload.server_name is not None or payload.dest is not None:
+        server_name = str(payload.server_name or "").strip().lower()
+        dest = str(payload.dest or "").strip()
+        err_msg = _valid_reality_manual_target(server_name, dest)
+        if err_msg:
+            return _err(err_msg, 400)
+    else:
+        # P1-07: 公网探针在 config.locked() 之外执行, 避免阻塞全站 API
+        candidates = services.candidate_reality_targets()
+        avail = [c for c in candidates if c.get("ok") and c.get("cert_safe")]
+        if not avail:
+            return _err("未能找到符合安全要求 (证书<=8KB 且连通) 的可用候选伪装目标", 502)
+        best = avail[0]
+        server_name = best["server_name"]
+        dest = best["dest"]
 
+    with config.locked():
+        state = load_state()
+        if not _require_auth(state, request):
+            return _err("未登录", 401)
         state["reality"]["server_name"] = server_name
         state["reality"]["dest"] = dest
-        save_state(state)
+        # P1-07: 审计记录必须在 save_state() 之前写入, 否则落盘后丢失
         config.audit(state, "settings", f"优选伪装: {server_name} ({dest})", actor=_client_ip(request),
                      detail_code="masking_prefer",
                      detail_params={"server_name": server_name, "dest": dest})
+        save_state(state)
 
-    from .. import apply  # noqa: PLC0415, TID252
-    steps = apply.reapply(state)
+    # P1-07: 经 _reapply() 走 _APPLY_RUN_LOCK 串行化, 防止并发配置踩踏
+    steps = _reapply(state, request)
     return {
         "ok": True,
         "server_name": server_name,

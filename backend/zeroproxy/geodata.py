@@ -657,7 +657,7 @@ def update(  # noqa: C901, PLR0912, PLR0913, PLR0915
     return True, summary, status(state)
 
 
-def auto_tick(state: dict, *, validate: bool = False) -> tuple[bool, str]:
+def auto_tick(state: dict, *, validate: bool = True) -> tuple[bool, str]:
     """自动更新线程的一次 tick: 只在数据过期时下载, 且只在内容变化时报需要重启。."""
     if not wants_update(state):
         return False, "数据仍在有效期内"

@@ -1103,6 +1103,7 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
             or item.startswith("ai=")
             for item in changed
         )
+        client_only_steps: list[dict] | None = None
         if client_rules_only:
             steps = _steps_recorder()
             ai_only = all(item.startswith("ai=") for item in changed)
@@ -1123,40 +1124,42 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
             )
             state["steps"] = steps
             save_state(state)
-            body = _dashboard_body(state, request)
-            body["steps"] = steps
-            return body
+            client_only_steps = steps
+        else:
+            def open_moved_ports() -> list[dict]:
+                # 改过端口就得让防火墙跟上: install.sh 只按默认端口写了那几条放行规则,
+                # 换了端口而 ufw 还挡着的话, 端口在本机是听的、面板全绿, 外面却连不上。
+                """open_moved_ports。."""
+                out: list[dict] = []
+                for key, port in moved_ports:
+                    if key == "hysteria" and state.get("hysteria_hopping"):
+                        name, detail = (
+                            "放行 Hysteria 2 端口 + 跳跃区间",
+                            services.open_firewall_ports(state["hysteria_ports"], "udp"),
+                        )
+                    else:
+                        proto = "udp" if key == "hysteria" else "tcp"
+                        name, detail = (
+                            f"放行新端口 {port}/{proto}",
+                            services.open_firewall_port(port, proto),
+                        )
+                    out.append({"name": name, "ok": True, "detail": detail, "ms": 0})
+                return out
 
-        def open_moved_ports() -> list[dict]:
-            # 改过端口就得让防火墙跟上: install.sh 只按默认端口写了那几条放行规则,
-            # 换了端口而 ufw 还挡着的话, 端口在本机是听的、面板全绿, 外面却连不上。
-            """open_moved_ports。."""
-            out: list[dict] = []
-            for key, port in moved_ports:
-                if key == "hysteria" and state.get("hysteria_hopping"):
-                    name, detail = (
-                        "放行 Hysteria 2 端口 + 跳跃区间",
-                        services.open_firewall_ports(state["hysteria_ports"], "udp"),
-                    )
-                else:
-                    proto = "udp" if key == "hysteria" else "tcp"
-                    name, detail = (
-                        f"放行新端口 {port}/{proto}",
-                        services.open_firewall_port(port, proto),
-                    )
-                out.append({"name": name, "ok": True, "detail": detail, "ms": 0})
-            return out
-
-        callback = None
-        if require_confirmation:
-            identity = change_guard.begin(state, before, "settings",
-                ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing", "ai"],
-                payload.confirmation_timeout)
-            def callback(steps: Any, error: Any) -> Any:  # noqa: ANN401, D401, RUF100
-                """callback。."""  # noqa: D401
-                change_guard.finish(identity, steps, error)
-                return []
-        return _landing_body(state, request, after=open_moved_ports, on_result=callback)
+            callback = None
+            if require_confirmation:
+                identity = change_guard.begin(state, before, "settings",
+                    ["ports", "reality", "xhttp", "mptcp", "hysteria_masquerade", "hysteria_congestion", "hysteria_obfs", "hysteria_ports", "chain", "geodata", "routing", "ai"],
+                    payload.confirmation_timeout)
+                def callback(steps: Any, error: Any) -> Any:  # noqa: ANN401, D401, RUF100
+                    """callback。."""  # noqa: D401
+                    change_guard.finish(identity, steps, error)
+                    return []
+            return _landing_body(state, request, after=open_moved_ports, on_result=callback)
+    # PERF-4: _dashboard_body() 含多条子进程探测, 放在 config.locked() 之外执行
+    body = _dashboard_body(state, request)
+    body["steps"] = client_only_steps
+    return body
 
 class RuleAnalysisIn(BaseModel):
     custom_rules: dict[str, list[str]]

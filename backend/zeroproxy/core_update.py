@@ -15,6 +15,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -250,17 +251,17 @@ def start(core: str, version: str) -> tuple[bool, str]:
     runner = shutil.which("systemd-run")
     if not services.is_prod() or not runner or not _managed(core):
         return False, "当前环境不支持从面板升级这个核心"
-    if update.is_running():
-        return False, "已有升级任务正在运行"
     current = version_number(services.service_version(core))
     if not current or not update.is_newer(version, current):
         return False, "目标版本须高于当前已安装版本，请重新检查"  # noqa: RUF001
     home = config.paths()["home"]
     started = time.time()
-    job_id = str(time.time_ns())
+    job_id = f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     job = {"state": "queued", "core_name": core, "from": current, "to": version, "trigger": "panel",
            "job_id": job_id, "started_at": int(started), "finished_at": 0, "rolled_back": False, "plan": PLAN, "steps": []}
-    update._write_status(job)  # noqa: SLF001
+    claimed, claim_err = update.claim_job(job)
+    if not claimed:
+        return False, claim_err
     cmd = [runner, "--no-block", "--collect", f"--unit=zeroproxy-core-update-{job_id}",
            "--property=Type=oneshot", f"--working-directory={home}", f"--setenv=ZP_HOME={home}",
            f"--setenv=PYTHONPATH={home}", str(Path(home) / "venv/bin/python"), "-m", "zeroproxy.core_update",

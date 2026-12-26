@@ -26,14 +26,9 @@ def bootstrap_token() -> str:
         return ""
 
 def write_bootstrap_token(token: str) -> None:
-    """写入引导令牌 (0600)。."""
+    """原子写入引导令牌 (0600, 消除创建时 0644 窗口)。."""
     _ensure_dirs()
-    path = paths()["bootstrap_token"]
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:  # noqa: PTH123
-        fh.write(token.strip() + "\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    atomic_write_text(paths()["bootstrap_token"], token.strip() + "\n", mode=0o600)
 
 def clear_bootstrap_token() -> None:
     """作废引导令牌 (初始化成功后调用, 防止重放)。."""
@@ -52,6 +47,7 @@ def initialization_traces() -> list[str]:
     seen: list[str] = []
     for path in (
         p["state"],
+        p["state_db"],
         p["cert_file"],
         p["cert_key"],
         p["panel_cert"],
@@ -145,11 +141,17 @@ def _state_db_read(path: str) -> Any:  # noqa: ANN401
     return data if isinstance(data, dict) else None
 
 def _state_db_write(path: str, state: dict) -> None:
-    """事务写 state.db (schema v1): 单行 blob, synchronous=FULL 防断电半写。."""
+    """事务写 state.db (schema v1): 预建 0600 + journal_mode=DELETE + synchronous=FULL。."""
+    # P1-02: 先以 0600 预建文件再交 sqlite3.connect, 消除首次建库 0644 明文凭据暴露窗口;
+    # 单行 KV 改用 DELETE 日志模式, 事务提交即落主库, 杜绝 -wal/-shm 0644 残留与崩溃 mtime 滞后。
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    os.close(fd)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
     conn = sqlite3.connect(path)
     try:
-        with conn:  # __exit__ 自动 commit; 显式 close 触发 checkpoint, 不留滞留连接
-            conn.execute("PRAGMA journal_mode=WAL")
+        with conn:  # __exit__ 自动 commit
+            conn.execute("PRAGMA journal_mode=DELETE")
             conn.execute("PRAGMA synchronous=FULL")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -161,8 +163,10 @@ def _state_db_write(path: str, state: dict) -> None:
             conn.execute("INSERT OR REPLACE INTO meta VALUES ('db_schema', ?)", (str(DB_SCHEMA_VERSION),))
     finally:
         conn.close()
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o600)
+    for target in (path, path + "-wal", path + "-shm", path + "-journal"):
+        if os.path.exists(target):
+            with contextlib.suppress(OSError):
+                os.chmod(target, 0o600)
 
 def load_state() -> dict:
     """读状态并补齐默认结构 (v4.0.0: SQLite 主存 + JSON 镜像, 按 mtime 取新者)。.
@@ -180,8 +184,13 @@ def load_state() -> dict:
         path = paths()["state"]
         db_path = paths()["state_db"]
         data = None
+        db_exists = os.path.exists(db_path)
+        db_mtime = max(
+            (os.path.getmtime(p) for p in (db_path, db_path + "-wal") if os.path.exists(p)),
+            default=0.0,
+        )
         use_json = os.path.exists(path) and (
-            not os.path.exists(db_path) or os.path.getmtime(path) >= os.path.getmtime(db_path)
+            not db_exists or os.path.getmtime(path) >= db_mtime
         )
         if use_json:
             try:

@@ -506,13 +506,14 @@ def _spawn(key: str, mode: str, cfg_path: str, fingerprint: str) -> subprocess.P
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
         )
+    # P1-09: 先登记 _PROCS 再落 .pid 文件, 杜绝并发 _reap_stale() 误杀刚拉起的健康进程
+    with _LOCK:
+        _PROCS[key] = (proc, fingerprint)
     try:
         with open(_pid_path(key), "w", encoding="utf-8") as fh:  # noqa: PTH123
             fh.write(f"{proc.pid} {fingerprint}")
     except OSError:
         pass
-    with _LOCK:
-        _PROCS[key] = (proc, fingerprint)
     return proc
 
 
@@ -574,13 +575,22 @@ def desired(state: dict) -> list[dict]:
     return out
 
 
-def sync(state: dict, restart_changed: bool = True) -> tuple[bool, str]:  # noqa: C901, FBT001, FBT002, PLR0912
+#: P1-09: 串行化 sync() 与 stop_all(), 防止 20s 监控线程与 apply.reapply() 并发踩踏
+_SYNC_LOCK = threading.RLock()
+
+
+def sync(state: dict, restart_changed: bool = True) -> tuple[bool, str]:  # noqa: FBT001, FBT002
     """让实际进程与配置对齐: 缺的起、变的重启、多的停掉。.
 
     返回 (是否顺利, 给面板看的一句话)。**不说话** 代表"这台机器根本没用 QUIC
     内层" —— 那种情况下不该往步骤里塞一句废话。.
     .
     """
+    with _SYNC_LOCK:
+        return _sync_locked(state, restart_changed=restart_changed)
+
+
+def _sync_locked(state: dict, restart_changed: bool = True) -> tuple[bool, str]:  # noqa: C901, FBT001, FBT002, PLR0912
     if not binary():
         specs = desired(state)
         if specs:
@@ -651,10 +661,11 @@ def stop_all() -> None:
     `os.remove` 的 FileNotFoundError 被就地吞掉, 不抛异常。.
     .
     """
-    with _LOCK:
-        keys = list(_PROCS)
-    for key in keys:
-        _stop(key)
+    with _SYNC_LOCK:
+        with _LOCK:
+            keys = list(_PROCS)
+        for key in keys:
+            _stop(key)
 
 
 def supervisor_loop(stop: threading.Event) -> None:

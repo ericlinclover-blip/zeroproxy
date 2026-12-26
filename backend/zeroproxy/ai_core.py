@@ -112,17 +112,31 @@ def rule_baseline_prob(row):
     return max(0.0, min(1.0, max(streak_score, hs_score, cur_score) + spike * 0.5))
 
 def shadow_metrics(pairs):
-    """pairs: [(prob, label)] label 已回填部分 -> AUC/误报率/召回率。"""
-    pairs = [(p, y) for p, y in pairs if p is not None and y is not None]
+    """pairs: [(prob, label)] label 已回填部分 -> AUC/误报率/召回率 (P1-08/PERF-1: O(M log M) 排序秩和法)。"""
+    pairs = [(float(p), y) for p, y in pairs if p is not None and y is not None]
     if not pairs:
         return {"samples": 0, "state": "攒数据中"}
     pos = [p for p, y in pairs if y == 1]
     neg = [p for p, y in pairs if y == 0]
     auc = None
     if pos and neg:
-        wins = sum(1 for a in pos for b in neg if a > b) + \
-               0.5 * sum(1 for a in pos for b in neg if a == b)
-        auc = wins / (len(pos) * len(neg))
+        # 标准 Mann-Whitney U 排序秩和法: 相同概率取平均秩 (1-based), 与全笛卡尔积数学等价
+        ranked = sorted(((p, y) for p, y in pairs if y in (0, 1)), key=lambda item: item[0])
+        n_pos = len(pos)
+        n_neg = len(neg)
+        rank_sum_pos = 0.0
+        i = 0
+        m = len(ranked)
+        while i < m:
+            j = i + 1
+            p_i = ranked[i][0]
+            while j < m and ranked[j][0] == p_i:
+                j += 1
+            avg_rank = (i + 1 + j) * 0.5
+            pos_in_tie = sum(1 for k in range(i, j) if ranked[k][1] == 1)
+            rank_sum_pos += pos_in_tie * avg_rank
+            i = j
+        auc = (rank_sum_pos - n_pos * (n_pos + 1) * 0.5) / (n_pos * n_neg)
     th = 0.85
     tp = sum(1 for p in pos if p > th); fp = sum(1 for p in neg if p > th)
     return {"samples": len(pairs), "positives": len(pos), "auc": auc,
