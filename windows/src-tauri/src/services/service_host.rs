@@ -17,6 +17,8 @@
 use crate::services::rpc;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 /// 服务侧配置体上限 (4 MiB), 防止恶意大包耗尽 SYSTEM 服务内存。
 pub const MAX_SERVICE_CONFIG_BYTES: usize = 4 * 1024 * 1024;
@@ -436,6 +438,82 @@ pub fn current_user_sid_string() -> Option<String> {
     }
 }
 
+/// P1-28: 跨平台电源唤醒事件判定 — 覆盖 Win10/11 Modern Standby 的 PBT_APMRESUMEAUTOMATIC (18)。
+pub const PBT_APMRESUMECRITICAL_VAL: u32 = 6;
+pub const PBT_APMRESUMESUSPEND_VAL: u32 = 7;
+pub const PBT_APMRESUMESTANDBY_VAL: u32 = 8;
+pub const PBT_APMRESUMEAUTOMATIC_VAL: u32 = 18;
+
+pub fn is_power_resume_event(event_type: u32) -> bool {
+    matches!(
+        event_type,
+        PBT_APMRESUMECRITICAL_VAL
+            | PBT_APMRESUMESUSPEND_VAL
+            | PBT_APMRESUMESTANDBY_VAL
+            | PBT_APMRESUMEAUTOMATIC_VAL
+    )
+}
+
+/// P1-28: 原子消费睡眠前运行标记 (swap(false)), 防止多次唤醒事件重复拉起或误拉已手动停止的内核。
+pub fn consume_suspend_resume_flag(flag: &AtomicBool) -> bool {
+    flag.swap(false, Ordering::SeqCst)
+}
+
+/// P1-28: 常驻服务轻量级文件日志器 (%PROGRAMDATA%\ZeroProxy\service.log, 单文件 2 MiB 轮转),
+/// 解决 zeroproxy-service.exe 未初始化 log backend 导致所有 log::info/warn/error 静默丢失问题。
+struct ServiceFileLogger {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl log::Log for ServiceFileLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(meta) = std::fs::metadata(&self.path) {
+            if meta.len() > 2 * 1024 * 1024 {
+                let rotated = self.path.with_extension("log.1");
+                let _ = std::fs::rename(&self.path, rotated);
+            }
+        }
+        if let Ok(mut fh) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
+            use std::io::Write;
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(fh, "[{ts}] [{}] {}", record.level(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// 初始化常驻服务文件日志器 (幂等, 失败时静默降级不阻塞服务启动)。
+pub fn init_service_logger() {
+    let path = service_work_dir().join("service.log");
+    let logger = Box::leak(Box::new(ServiceFileLogger {
+        path,
+        lock: Mutex::new(()),
+    }));
+    if log::set_logger(logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
 /// 暴露给 Windows E2E 命名管道测试: 模拟命名管道客户端并经 `OpenThreadToken(GetCurrentThread())` 取 SID。
 /// 注意 Win32 契约: 服务端必须先对该管道完成至少一次 ReadFile 后再调用本函数,
 /// 否则 Windows 内核必返 ERROR_CANNOT_IMPERSONATE (1368)。
@@ -483,9 +561,6 @@ mod windows {
     const SERVICE_ACCEPT_POWEREVENT: u32 = 0x00000040;
     const PBT_APMSUSPEND: u32 = 4;
     const PBT_APMSTANDBY: u32 = 5;
-    const PBT_APMRESUMECRITICAL: u32 = 6;
-    const PBT_APMRESUMESUSPEND: u32 = 7;
-    const PBT_APMRESUMESTANDBY: u32 = 8;
     const SERVICE_WIN32_OWN_PROCESS: u32 = 0x00000010;
     const SERVICE_AUTO_START: u32 = 0x00000002;
     const SERVICE_CONFIG_DESCRIPTION: u32 = 0x00000001;
@@ -533,9 +608,10 @@ mod windows {
         assert_eq!(SERVICE_ACCEPT_POWEREVENT, 64);
         assert_eq!(PBT_APMSUSPEND, 4);
         assert_eq!(PBT_APMSTANDBY, 5);
-        assert_eq!(PBT_APMRESUMECRITICAL, 6);
-        assert_eq!(PBT_APMRESUMESUSPEND, 7);
-        assert_eq!(PBT_APMRESUMESTANDBY, 8);
+        assert_eq!(super::PBT_APMRESUMECRITICAL_VAL, 6);
+        assert_eq!(super::PBT_APMRESUMESUSPEND_VAL, 7);
+        assert_eq!(super::PBT_APMRESUMESTANDBY_VAL, 8);
+        assert_eq!(super::PBT_APMRESUMEAUTOMATIC_VAL, 18);
     }
 
     #[repr(C)]
@@ -1398,14 +1474,17 @@ mod windows {
                 PBT_APMSUSPEND | PBT_APMSTANDBY => {
                     if let Some(runner) = runner {
                         WAS_RUNNING_BEFORE_SUSPEND.store(runner.is_running(), Ordering::SeqCst);
-                        runner.stop();
+                        // P1-28: 挂起停止放到后台线程, 确保 SCM ctrl_handler 立即返回不阻塞
+                        std::thread::spawn(move || runner.stop());
                     }
                 }
-                PBT_APMRESUMECRITICAL | PBT_APMRESUMESUSPEND | PBT_APMRESUMESTANDBY => {
+                ev if super::is_power_resume_event(ev) => {
                     report_status(SERVICE_RUNNING, 0, 0);
-                    if WAS_RUNNING_BEFORE_SUSPEND.load(Ordering::SeqCst) {
+                    // P1-28: 含 PBT_APMRESUMEAUTOMATIC (18), 原子 swap(false) 防重复拉起,
+                    // 并在后台线程恢复引擎 (绝不在 SCM ctrl_handler 内同步跑 sing-box check)
+                    if super::consume_suspend_resume_flag(&WAS_RUNNING_BEFORE_SUSPEND) {
                         if let Some(runner) = runner {
-                            resume_engine(&runner);
+                            std::thread::spawn(move || resume_engine(&runner));
                         }
                     }
                 }
@@ -1968,5 +2047,19 @@ mod tests {
         assert!(g.check_and_advance(2));
         assert!(g.check_and_advance(10));
         assert!(!g.check_and_advance(9));
+    }
+
+    #[test]
+    fn p1_28_power_resume_includes_automatic_and_consumes_flag_atomically() {
+        assert!(is_power_resume_event(PBT_APMRESUMECRITICAL_VAL));
+        assert!(is_power_resume_event(PBT_APMRESUMESUSPEND_VAL));
+        assert!(is_power_resume_event(PBT_APMRESUMESTANDBY_VAL));
+        assert!(is_power_resume_event(PBT_APMRESUMEAUTOMATIC_VAL));
+        assert!(!is_power_resume_event(4)); // PBT_APMSUSPEND
+
+        let flag = AtomicBool::new(true);
+        assert!(consume_suspend_resume_flag(&flag));
+        // 二次消费必须返回 false, 避免双唤醒重复拉起
+        assert!(!consume_suspend_resume_flag(&flag));
     }
 }

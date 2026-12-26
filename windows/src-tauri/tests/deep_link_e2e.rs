@@ -242,6 +242,7 @@ async fn full_deep_link_wakeup_and_pairing_chain_e2e() {
         .download_update_installer(
             &cred,
             latest.download_path.as_deref().unwrap_or("/c/windows/app/download"),
+            latest.sha256.as_deref(),
             &dl_dest,
         )
         .await

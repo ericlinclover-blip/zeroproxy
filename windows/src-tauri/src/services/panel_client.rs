@@ -48,6 +48,8 @@ pub struct AppReleaseInfo {
     pub version: String,
     #[serde(default)]
     pub download_path: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
 }
 
 /// 心跳回复 —— 对齐 PanelClient.swift HeartbeatReply, 并按派单增加 windows_app
@@ -282,13 +284,18 @@ impl PanelClient {
         serde_json::from_value(value).map_err(|e| PanelError::Transport(e.to_string()))
     }
 
-    /// GET {panel}{download_path}?device=<id> —— 同源 Bearer 下载 Windows 更新安装包并校验 PE 魔数 (MZ)。
+    /// P1-29: GET {panel}{download_path}?device=<id> —— 流式分块下载 Windows 安装包 (不整包进内存),
+    /// 实时限额 <= 256 MiB、校验 PE 魔数 (MZ), 并在提供 expected_sha256 时严格校验 SHA-256。
     pub async fn download_update_installer(
         &self,
         credential: &DeviceCredential,
         download_path: &str,
+        expected_sha256: Option<&str>,
         dest: &Path,
     ) -> Result<(), PanelError> {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+
         let safe_path = sanitize_download_path(download_path)?;
         let sep = if safe_path.contains('?') { '&' } else { '?' };
         let url = format!(
@@ -298,7 +305,7 @@ impl PanelClient {
             sep,
             crate::core::credential::pct_encode_path_segment(&credential.device_id)
         );
-        let resp = self
+        let mut resp = self
             .shared_client()?
             .get(&url)
             .timeout(Duration::from_secs(180))
@@ -307,23 +314,92 @@ impl PanelClient {
             .await
             .map_err(|e| PanelError::Transport(e.to_string()))?;
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| PanelError::Transport(e.to_string()))?;
-        validate_bytes(status, &bytes)?;
-        if bytes.len() < 1024 || bytes.len() > MAX_INSTALLER_BYTES || &bytes[..2] != b"MZ" {
-            return Err(PanelError::Transport(
-                "更新安装包完整性校验失败（非有效 Windows 安装程序）".to_string(),
-            ));
+        if status.as_u16() / 100 != 2 {
+            let err_bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| PanelError::Transport(e.to_string()))?;
+            validate_bytes(status, &err_bytes)?;
+            return Err(PanelError::Server {
+                code: status.as_u16(),
+                message: format!("服务器返回异常状态 ({})", status.as_u16()),
+            });
+        }
+        if let Some(cl) = resp.content_length() {
+            if cl as usize > MAX_INSTALLER_BYTES {
+                return Err(PanelError::Transport(
+                    "更新安装包体积超出上限（256 MB）".to_string(),
+                ));
+            }
         }
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| PanelError::Transport(format!("创建更新目录失败: {e}")))?;
         }
         let tmp = dest.with_extension("exe.tmp");
-        std::fs::write(&tmp, &bytes)
-            .map_err(|e| PanelError::Transport(format!("写入更新安装包失败: {e}")))?;
+        let mut fh = std::fs::File::create(&tmp)
+            .map_err(|e| PanelError::Transport(format!("创建更新临时文件失败: {e}")))?;
+        let mut hasher = Sha256::new();
+        let mut total: usize = 0;
+        let mut head = [0u8; 2];
+        let mut head_len: usize = 0;
+
+        let stream_res: Result<(), PanelError> = async {
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| PanelError::Transport(e.to_string()))?
+            {
+                total = total.saturating_add(chunk.len());
+                if total > MAX_INSTALLER_BYTES {
+                    return Err(PanelError::Transport(
+                        "更新安装包体积超出上限（256 MB）".to_string(),
+                    ));
+                }
+                if head_len < 2 {
+                    let take = (2 - head_len).min(chunk.len());
+                    head[head_len..head_len + take].copy_from_slice(&chunk[..take]);
+                    head_len += take;
+                }
+                hasher.update(&chunk);
+                fh.write_all(&chunk)
+                    .map_err(|e| PanelError::Transport(format!("写入更新安装包失败: {e}")))?;
+            }
+            fh.flush()
+                .map_err(|e| PanelError::Transport(format!("刷新更新安装包失败: {e}")))?;
+            Ok(())
+        }
+        .await;
+        drop(fh);
+        if let Err(e) = stream_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+
+        if total < 1024 || head_len < 2 || &head != b"MZ" {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(PanelError::Transport(
+                "更新安装包完整性校验失败（非有效 Windows 安装程序）".to_string(),
+            ));
+        }
+
+        if let Some(want_raw) = expected_sha256 {
+            let want = want_raw.trim().to_ascii_lowercase();
+            if !want.is_empty() {
+                let actual = hasher
+                    .finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>();
+                if want.len() != 64 || actual != want {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(PanelError::Transport(
+                        "更新安装包 SHA-256 完整性校验不匹配".to_string(),
+                    ));
+                }
+            }
+        }
+
         if let Err(e) = std::fs::rename(&tmp, dest) {
             let _ = std::fs::remove_file(&tmp);
             return Err(PanelError::Transport(format!("保存更新安装包失败: {e}")));
@@ -450,5 +526,73 @@ mod tests {
         ] {
             assert!(sanitize_download_path(bad).is_err(), "should reject {bad:?}");
         }
+    }
+
+    #[test]
+    fn p1_29_streaming_download_enforces_mz_and_sha256() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let mut payload = vec![b'M', b'Z'];
+        payload.extend(std::iter::repeat_n(0x41u8, 2048));
+        let good_sha: String = Sha256::digest(&payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body_clone = payload.clone();
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body_clone.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&body_clone);
+                }
+            }
+        });
+
+        let cred = DeviceCredential {
+            device_id: "dv-upd".into(),
+            secret: "sec-upd".into(),
+            panel_url: format!("http://{addr}"),
+            domain: "127.0.0.1".into(),
+            device_name: "pc".into(),
+            insecure_tls: false,
+            config_rev: "r1".into(),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("setup.exe");
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let client = PanelClient::new(false);
+
+        // 1) SHA-256 匹配应落盘成功
+        rt.block_on(client.download_update_installer(
+            &cred,
+            "/c/windows/app/download",
+            Some(&good_sha),
+            &dest,
+        ))
+        .unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+
+        // 2) SHA-256 不匹配必须拒绝且不覆盖目标
+        let bad_dest = tmp.path().join("bad.exe");
+        let err = rt.block_on(client.download_update_installer(
+            &cred,
+            "/c/windows/app/download",
+            Some(&"0".repeat(64)),
+            &bad_dest,
+        ));
+        assert!(err.is_err());
+        assert!(!bad_dest.exists());
+        let _ = srv.join();
     }
 }

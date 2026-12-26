@@ -44,15 +44,21 @@ fn busy_guard(state: &AppState, lang: &str) -> Result<(), String> {
 }
 
 /// 三入口共用出口。成功 → Disconnected 并自动连接; 失败 → Error; 被解绑 → Unpaired。
+/// P1-30: 纳入 ConnectionController::op_lock 串行化, 重配对与 Revoked 均同步清理旧 cached-singbox.json。
 pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), String> {
     let state = app.state::<AppState>();
     let lang = current_lang(&app);
+    let ctl = app.try_state::<ConnectionController>();
+    let _op_guard = match ctl.as_ref() {
+        Some(c) => Some(c.lock_op().await),
+        None => None,
+    };
     busy_guard(&state, &lang)?;
 
     // 若当前已有活动连接, 先静默断开再切换新凭据, 避免旧内核与旧系统代理悬空残留。
     if state.current_phase() == ConnectionPhase::Connected {
-        if let Some(ctl) = app.try_state::<ConnectionController>() {
-            ctl.disconnect(&app).await;
+        if let Some(c) = ctl.as_ref() {
+            c.disconnect_locked_silent(&app);
         }
     }
 
@@ -61,9 +67,14 @@ pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), 
     match do_pair(&ticket).await {
         Ok(credential) => {
             let domain = credential.domain.clone();
+            // P1-30: 清理旧面板遗留的 cached-singbox.json, 防止新面板首拉超时误连旧面板
+            if let Some(c) = ctl.as_ref() {
+                c.clear_cached_config();
+            }
             state.set_credential(Some(credential));
             state.set_phase(&app, ConnectionPhase::Disconnected);
             state.set_notice(&app, strings::paired(&lang, &domain));
+            drop(_op_guard);
             // Mac 对齐: pair(autoConnect: true) —— 配对成功即自动连接。
             if state.current_credential().is_some() {
                 let app_bg = app.clone();
@@ -75,8 +86,11 @@ pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), 
             }
             Ok(())
         }
-        // 面板回 403「凭据」: 该设备已被解绑 —— 清掉本地凭据, 回到未配对。
+        // 面板回 403「凭据」: 该设备已被解绑 —— 清掉本地凭据与旧配置缓存, 回到未配对。
         Err(PanelError::Revoked) => {
+            if let Some(c) = ctl.as_ref() {
+                c.clear_cached_config();
+            }
             let _ = credential_store::clear();
             state.set_credential(None);
             state.set_phase(&app, ConnectionPhase::Unpaired);

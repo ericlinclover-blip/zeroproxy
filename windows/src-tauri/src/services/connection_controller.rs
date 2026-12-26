@@ -143,6 +143,8 @@ pub struct ConnectionController {
     /// (connect_internal_locked / disconnect_internal) 不再取锁; hot_reload
     /// 成功后的 refresh 移到锁外 (refresh→recover 要再取锁)。
     op_lock: tokio::sync::Mutex<()>,
+    /// P1-29: 服务端 /c/windows/app/latest 返回的期望 SHA-256。
+    available_update_sha256: Mutex<Option<String>>,
 }
 
 impl ConnectionController {
@@ -165,6 +167,7 @@ impl ConnectionController {
             notice_gen: AtomicU64::new(0),
             shutdown: Arc::clone(&shutdown),
             op_lock: tokio::sync::Mutex::new(()),
+            available_update_sha256: Mutex::new(None),
         };
 
         // 流量回调: sing-box traffic WS 帧 {up,down} → 遥测 + 推前端。
@@ -331,6 +334,42 @@ impl ConnectionController {
 
     fn read_cached_config(&self) -> Option<Vec<u8>> {
         std::fs::read(self.cached_config_path()).ok()
+    }
+
+    /// P1-30: 清理本地缓存配置 (重配对与被解绑时调用, 防止旧面板配置/凭据残留)。
+    pub fn clear_cached_config(&self) {
+        let _ = std::fs::remove_file(self.cached_config_path());
+    }
+
+    /// P1-30: 供配对流程获取统一操作锁, 防止配对与连接/断开/解绑并发踩踏。
+    pub async fn lock_op(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.op_lock.lock().await
+    }
+
+    /// P1-30: 调用方已持 op_lock 时的静默断开收尾。
+    pub fn disconnect_locked_silent(&self, app: &AppHandle) {
+        disable_proxy_or_log();
+        self.engine.stop();
+        {
+            let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+            t.up_rate = 0;
+            t.down_rate = 0;
+            t.connected_since = None;
+            t.rate_history = VecDeque::from_iter(std::iter::repeat_n(0, RATE_HISTORY_LEN));
+        }
+        self.emit_telemetry(app);
+    }
+
+    /// P1-30: 统一在已持 op_lock 时处理设备被面板解绑 (拆代理 + 停内核 + 清缓存与凭据 + Unpaired)。
+    fn handle_revoked_locked(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        self.disconnect_locked_silent(app);
+        self.clear_cached_config();
+        let _ = credential_store::clear();
+        state.set_credential(None);
+        state.set_phase(app, ConnectionPhase::Unpaired);
+        let lang = self.lang(app);
+        self.show_notice(app, strings::unbound_remotely(&lang));
     }
 
     // ─────────────────────────────────────────────── 主开关
@@ -702,16 +741,25 @@ impl ConnectionController {
         let takeover = *state.takeover_mode.lock().unwrap();
         let client = PanelClient::new(cred.insecure_tls);
 
-        let outcome: Result<(), String> = async {
+        enum ReloadErr {
+            Revoked,
+            Other(String),
+        }
+
+        let was_connected = state.current_phase() == ConnectionPhase::Connected;
+        let outcome: Result<(), ReloadErr> = async {
             let fresh = client
                 .fetch_singbox_config(&cred, mode)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| match e {
+                    PanelError::Revoked => ReloadErr::Revoked,
+                    other => ReloadErr::Other(other.to_string()),
+                })?;
             if state.current_phase() == ConnectionPhase::Connected {
                 self.engine
                     .start(&fresh, &panel_host, takeover, self.resource_dir.as_deref())
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| ReloadErr::Other(e.to_string()))?;
                 self.write_cached_config(&fresh);
                 if matches!(takeover, TakeoverMode::SmartProxy) {
                     let extra: Vec<String> = if panel_host.is_empty() {
@@ -740,9 +788,18 @@ impl ConnectionController {
                 self.show_notice(app, reason);
                 reprobe = state.current_phase() == ConnectionPhase::Connected;
             }
-            Err(e) => {
-                let mut recovered = false;
-                if state.current_phase() == ConnectionPhase::Connected {
+            Err(ReloadErr::Revoked) => {
+                // P1-30: 绝不吞掉 PanelError::Revoked — 锁内立刻停核清缓存与凭据并回 Unpaired
+                self.handle_revoked_locked(app);
+                reprobe = false;
+            }
+            Err(ReloadErr::Other(e)) => {
+                // P1-30: 离线态 syncNow 失败不把 Disconnected 误置成 Error
+                if !was_connected || state.current_phase() != ConnectionPhase::Connected {
+                    self.show_notice(app, strings::sync_failed(&lang, &e));
+                    reprobe = false;
+                } else {
+                    let mut recovered = false;
                     if let Some(prev) = previous_config {
                         if self
                             .engine
@@ -754,14 +811,14 @@ impl ConnectionController {
                             recovered = true;
                         }
                     }
+                    if !recovered {
+                        disable_proxy_or_log();
+                        self.engine.stop();
+                        state.set_phase(app, ConnectionPhase::Error(strings::sync_failed(&lang, &e)));
+                    }
+                    self.show_notice(app, strings::sync_failed(&lang, &e));
+                    reprobe = recovered;
                 }
-                if !recovered {
-                    disable_proxy_or_log();
-                    self.engine.stop();
-                    state.set_phase(app, ConnectionPhase::Error(strings::sync_failed(&lang, &e.to_string())));
-                }
-                self.show_notice(app, strings::sync_failed(&lang, &e.to_string()));
-                reprobe = recovered;
             }
         }
         // 审查 M1: refresh→recover 要再取 op_lock —— 放到锁外调用。
@@ -812,18 +869,22 @@ impl ConnectionController {
             return;
         }
         self.engine.trigger_delay_probe().await;
-        self.refresh_proxy_telemetry(app).await;
-        // 审查 OBS-新4: probe/refresh 窗口可达秒级 —— 其间用户点断开时
-        // disconnect 会停引擎并置 Disconnected (它接受 Reconnecting),
-        // 无复查直接置 Connected 会覆盖回「已连接」假象。锁内复查
-        // 仍为 Reconnecting 才置位; 已断开/已自愈接管则让位。
+        // P1-24: 锁内复查仍为 Reconnecting 时先落位 Connected, 再调 refresh_proxy_telemetry,
+        // 避免 refresh_proxy_telemetry 首行 phase != Connected 守卫永远短路导致延迟不刷新。
+        let promoted;
         {
             let _guard = self.op_lock.lock().await;
             if state.current_phase() == ConnectionPhase::Reconnecting {
                 state.set_phase(app, ConnectionPhase::Connected);
+                promoted = true;
+            } else {
+                promoted = false;
             }
         }
-        self.heartbeat_tick(app).await;
+        if promoted {
+            self.refresh_proxy_telemetry(app).await;
+            self.heartbeat_tick(app).await;
+        }
     }
 
     /// 对齐 Mac recoverAfterDrop (内核掉落/网络切换后的无感自愈)。
@@ -927,25 +988,9 @@ impl ConnectionController {
         {
             Ok(r) => r,
             Err(PanelError::Revoked) => {
-                // 面板端解绑: 静默断开 → 清凭据 → unpaired。
-                // 静默 teardown 内联 (全是同步调用: WinINET 还原 + 停内核) ——
-                // 不走 disconnect_internal 是为了打断 auto-trait 互递归环
-                // (disconnect_internal 的 spawn block → heartbeat → 这里)。
-                disable_proxy_or_log();
-                self.engine.stop();
-                {
-                    let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
-                    t.up_rate = 0;
-                    t.down_rate = 0;
-                    t.connected_since = None;
-                    t.rate_history = VecDeque::from_iter(std::iter::repeat_n(0, RATE_HISTORY_LEN));
-                }
-                self.emit_telemetry(app);
-                let _ = credential_store::clear();
-                state.set_credential(None);
-                state.set_phase(app, ConnectionPhase::Unpaired);
-                let lang = self.lang(app);
-                self.show_notice(app, strings::unbound_remotely(&lang));
+                // P1-30: 必须持 op_lock 串行拆代理+停核+清缓存与凭据, 防止与连接/重载并发踩踏
+                let _guard = self.op_lock.lock().await;
+                self.handle_revoked_locked(app);
                 return;
             }
             // 瞬时错误静默 —— 下次心跳自动重试 (对齐 Mac)。
@@ -977,6 +1022,10 @@ impl ConnectionController {
                     .download_path
                     .clone()
                     .unwrap_or_else(|| "/c/windows/app/download".to_string());
+                *self
+                    .available_update_sha256
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = windows_app.sha256.clone();
                 state.set_update_state(
                     app,
                     UpdateState::Available {
@@ -1009,6 +1058,10 @@ impl ConnectionController {
                         .download_path
                         .clone()
                         .unwrap_or_else(|| "/c/windows/app/download".to_string());
+                    *self
+                        .available_update_sha256
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = info.sha256.clone();
                     state.set_update_state(
                         app,
                         UpdateState::Available {
@@ -1073,33 +1126,44 @@ impl ConnectionController {
                 &safe_ver
             }
         ));
+        let expected_sha256 = self
+            .available_update_sha256
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let client = PanelClient::new(cred.insecure_tls);
         match client
-            .download_update_installer(&cred, &download_path, &dest)
+            .download_update_installer(&cred, &download_path, expected_sha256.as_deref(), &dest)
             .await
         {
-            Ok(()) => match crate::platform::opener::launch_installer(&dest) {
-                Ok(()) => {
-                    state.set_update_state(
-                        app,
-                        UpdateState::Available {
-                            version: version.clone(),
-                            download_path,
-                        },
-                    );
-                    self.show_notice(app, strings::update_launching(&lang, &version));
+            Ok(()) => {
+                // P1-29: 拉起 NSIS 安装器前停内核、拆系统代理并退出自身, 释放文件锁防止覆盖失败
+                let _guard = self.op_lock.lock().await;
+                self.cleanup_before_termination();
+                match crate::platform::opener::launch_installer(&dest) {
+                    Ok(()) => {
+                        state.set_update_state(
+                            app,
+                            UpdateState::Available {
+                                version: version.clone(),
+                                download_path,
+                            },
+                        );
+                        self.show_notice(app, strings::update_launching(&lang, &version));
+                        app.exit(0);
+                    }
+                    Err(e) => {
+                        state.set_update_state(
+                            app,
+                            UpdateState::Available {
+                                version,
+                                download_path,
+                            },
+                        );
+                        self.show_notice(app, strings::update_failed(&lang, &e));
+                    }
                 }
-                Err(e) => {
-                    state.set_update_state(
-                        app,
-                        UpdateState::Available {
-                            version,
-                            download_path,
-                        },
-                    );
-                    self.show_notice(app, strings::update_failed(&lang, &e));
-                }
-            },
+            }
             Err(e) => {
                 state.set_update_state(
                     app,

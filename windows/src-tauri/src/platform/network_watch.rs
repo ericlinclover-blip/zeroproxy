@@ -70,15 +70,25 @@ impl NetworkWatch {
 
         if wake_detected {
             self.last_sig = Some(sig.to_string());
-            self.pending_since = Some(now);
-            self.pending_delay = WAKE_SETTLE_DELAY;
+            // P1-27: 唤醒瞬间若物理网络尚未就绪 ("down"), 不安排无效恢复通知; 等切回 "up:..." 再触发
+            if sig == "down" {
+                self.pending_since = None;
+            } else {
+                self.pending_since = Some(now);
+                self.pending_delay = WAKE_SETTLE_DELAY;
+            }
             return false;
         }
 
         if changed {
             self.last_sig = Some(sig.to_string());
-            self.pending_since = Some(now);
-            self.pending_delay = DEBOUNCE;
+            // P1-27: 断网态 ("down") 不触发无意义的 5s 探测 + 12s 心跳超时; 仅在物理网络可达 ("up:...") 时去抖恢复
+            if sig == "down" {
+                self.pending_since = None;
+            } else {
+                self.pending_since = Some(now);
+                self.pending_delay = DEBOUNCE;
+            }
             return false;
         }
 
@@ -93,10 +103,163 @@ impl NetworkWatch {
     }
 }
 
-/// 当前网络签名 (跨平台: macOS 测试与 Windows 生产同一实现)。
+/// P1-27: 过滤虚拟 TUN/Wintun/回环/APIPA 网卡, 仅由真实物理网卡 IPv4 构造稳定网络签名。
+/// 即使 TUN 开启 strict_route (UDP connect 8.8.8.8 恒返 172.19.0.1), 物理 Wi-Fi/以太网切换仍可精确感知。
+pub fn filter_physical_ipv4s(entries: &[(u32, &str, std::net::Ipv4Addr)]) -> String {
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const IF_TYPE_PROP_VIRTUAL: u32 = 53;
+    const IF_TYPE_TUNNEL: u32 = 131;
+
+    let mut ips: Vec<String> = Vec::new();
+    for &(if_type, desc, ip) in entries {
+        if if_type == IF_TYPE_SOFTWARE_LOOPBACK
+            || if_type == IF_TYPE_PROP_VIRTUAL
+            || if_type == IF_TYPE_TUNNEL
+        {
+            continue;
+        }
+        let oct = ip.octets();
+        if ip.is_loopback()
+            || ip.is_unspecified()
+            || ip.is_link_local()
+            || ip.is_broadcast()
+            || ip.is_multicast()
+            || (oct[0] == 172 && oct[1] == 19 && oct[2] == 0)
+        {
+            continue;
+        }
+        let low = desc.to_ascii_lowercase();
+        if low.contains("wintun")
+            || low.contains("sing-box")
+            || low.contains("wireguard")
+            || low.contains("tap-windows")
+            || low.contains("loopback")
+            || low.contains("teredo")
+            || low.contains("pseudo")
+            || low.contains("zeroproxy")
+        {
+            continue;
+        }
+        let s = ip.to_string();
+        if !ips.contains(&s) {
+            ips.push(s);
+        }
+    }
+    ips.sort();
+    if ips.is_empty() {
+        "down".to_string()
+    } else {
+        format!("up:{}", ips.join(","))
+    }
+}
+
+#[cfg(windows)]
+mod win_net {
+    use super::filter_physical_ipv4s;
+    use std::net::Ipv4Addr;
+
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const IF_OPER_STATUS_OPERATIONAL: u32 = 5;
+    const IF_OPER_STATUS_CONNECTED: u32 = 4;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MibIpAddrRow {
+        dw_addr: u32,
+        dw_index: u32,
+        dw_mask: u32,
+        dw_bcast_addr: u32,
+        dw_reasm_size: u32,
+        unused1: u16,
+        w_type: u16,
+    }
+
+    #[repr(C)]
+    struct MibIfRow {
+        wsz_name: [u16; 256],
+        dw_index: u32,
+        dw_type: u32,
+        dw_mtu: u32,
+        dw_speed: u32,
+        dw_phys_addr_len: u32,
+        b_phys_addr: [u8; 8],
+        dw_admin_status: u32,
+        dw_oper_status: u32,
+        dw_last_change: u32,
+        dw_in_octets: u32,
+        dw_in_ucast_pkts: u32,
+        dw_in_nucast_pkts: u32,
+        dw_in_discards: u32,
+        dw_in_errors: u32,
+        dw_in_unknown_protos: u32,
+        dw_out_octets: u32,
+        dw_out_ucast_pkts: u32,
+        dw_out_nucast_pkts: u32,
+        dw_out_discards: u32,
+        dw_out_errors: u32,
+        dw_out_qlen: u32,
+        dw_descr_len: u32,
+        b_descr: [u8; 256],
+    }
+
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetIpAddrTable(p_ip_addr_table: *mut u8, pdw_size: *mut u32, b_order: i32) -> u32;
+        fn GetIfEntry(p_if_row: *mut MibIfRow) -> u32;
+    }
+
+    pub fn physical_signature() -> Option<String> {
+        let mut size: u32 = 0;
+        let rc = unsafe { GetIpAddrTable(core::ptr::null_mut(), &mut size, 0) };
+        if rc != ERROR_INSUFFICIENT_BUFFER || size < 4 {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let rc = unsafe { GetIpAddrTable(buf.as_mut_ptr(), &mut size, 0) };
+        if rc != 0 {
+            return None;
+        }
+        let num = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+        let row_size = core::mem::size_of::<MibIpAddrRow>();
+        if 4 + num.saturating_mul(row_size) > buf.len() {
+            return None;
+        }
+        let mut owned: Vec<(u32, String, Ipv4Addr)> = Vec::new();
+        for i in 0..num {
+            let row = unsafe {
+                core::ptr::read_unaligned(buf.as_ptr().add(4 + i * row_size) as *const MibIpAddrRow)
+            };
+            let ip = Ipv4Addr::from(row.dw_addr.to_ne_bytes());
+            let mut if_row: MibIfRow = unsafe { core::mem::zeroed() };
+            if_row.dw_index = row.dw_index;
+            if unsafe { GetIfEntry(&mut if_row) } != 0 {
+                continue;
+            }
+            if if_row.dw_oper_status != IF_OPER_STATUS_OPERATIONAL
+                && if_row.dw_oper_status != IF_OPER_STATUS_CONNECTED
+            {
+                continue;
+            }
+            let dlen = (if_row.dw_descr_len as usize).min(if_row.b_descr.len());
+            let desc = String::from_utf8_lossy(&if_row.b_descr[..dlen])
+                .trim_end_matches('\0')
+                .to_string();
+            owned.push((if_row.dw_type, desc, ip));
+        }
+        let refs: Vec<(u32, &str, Ipv4Addr)> = owned
+            .iter()
+            .map(|(t, d, ip)| (*t, d.as_str(), *ip))
+            .collect();
+        Some(filter_physical_ipv4s(&refs))
+    }
+}
+
+/// 当前网络签名 (Windows 优先枚举物理网卡过滤 TUN/Wintun; 其它平台/兜底用 UDP 路由探测)。
 pub fn current_signature() -> String {
-    // bind 0.0.0.0:0 → connect 公版地址 → local_addr = 默认路由出口。
-    // connect 失败 = 无路由 (断网) → "down"。
+    #[cfg(windows)]
+    if let Some(sig) = win_net::physical_signature() {
+        return sig;
+    }
     let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
         return "down".to_string();
     };
@@ -149,15 +312,35 @@ mod tests {
     }
 
     #[test]
-    fn down_up_transition_notifies() {
+    fn down_suppresses_spurious_recovery_and_up_notifies() {
         let mut w = NetworkWatch::new();
         let t0 = Instant::now();
         w.observe("up:192.168.1.10", t0);
+        // P1-27: 掉线到 down 不应触发无效恢复探测
         assert!(!w.observe("down", t0 + Duration::from_millis(50)));
-        assert!(w.observe("down", t0 + Duration::from_millis(1600)));
-        // 恢复 → 再通知
+        assert!(!w.observe("down", t0 + Duration::from_millis(1600)));
+        // 物理网络恢复到 up → 去抖后通知一次
         assert!(!w.observe("up:192.168.1.10", t0 + Duration::from_millis(1700)));
         assert!(w.observe("up:192.168.1.10", t0 + Duration::from_millis(3200)));
+    }
+
+    #[test]
+    fn physical_filter_excludes_wintun_and_loopback() {
+        use std::net::Ipv4Addr;
+        let entries = [
+            (24, "Software Loopback Interface", Ipv4Addr::new(127, 0, 0, 1)),
+            (53, "Wintun Userspace Tunnel", Ipv4Addr::new(172, 19, 0, 1)),
+            (6, "ZeroProxy sing-box TUN", Ipv4Addr::new(172, 19, 0, 1)),
+            (71, "Intel(R) Wi-Fi 6 AX201", Ipv4Addr::new(192, 168, 50, 12)),
+            (6, "Realtek PCIe GbE", Ipv4Addr::new(10, 0, 0, 8)),
+        ];
+        assert_eq!(filter_physical_ipv4s(&entries), "up:10.0.0.8,192.168.50.12");
+
+        let only_virtual = [
+            (53, "Wintun Userspace Tunnel", Ipv4Addr::new(172, 19, 0, 1)),
+            (24, "Loopback", Ipv4Addr::new(127, 0, 0, 1)),
+        ];
+        assert_eq!(filter_physical_ipv4s(&only_virtual), "down");
     }
 
     #[test]

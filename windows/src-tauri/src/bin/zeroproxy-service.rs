@@ -14,6 +14,8 @@ use zeroproxy_windows_lib::services::service_host;
 use zeroproxy_windows_lib::services::service_host::NOT_INSTALLED;
 
 fn main() {
+    // P1-28: 初始化常驻服务文件日志器 (%PROGRAMDATA%\ZeroProxy\service.log)
+    service_host::init_service_logger();
     let args: Vec<String> = std::env::args().collect();
     let arg = args.get(1).map(String::as_str).unwrap_or("");
     let user_sid = args
