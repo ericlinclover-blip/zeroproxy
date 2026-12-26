@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 enum AppUpdateState: Equatable {
@@ -88,14 +89,37 @@ final class AppUpdater {
             .map { Int($0.prefix(while: \.isNumber)) ?? 0 }
     }
 
+    /// P1-29: 自更新下载硬上限 (250 MiB), 防止恶意或异常响应打满磁盘/内存。
+    static let maxDownloadBytes: Int64 = 250 * 1024 * 1024
+
+    /// P1-29: 校验面板下发的 downloadPath, 防止路径穿越或 scheme/host 注入。
+    static func isValidDownloadPath(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/c/mac/"),
+              !trimmed.contains(".."),
+              !trimmed.contains("://"),
+              !trimmed.contains("\\"),
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              trimmed.rangeOfCharacter(from: .controlCharacters) == nil else {
+            return false
+        }
+        return true
+    }
+
+    static func sha256Hex(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Downloads, extracts, and verifies the updated `.app` into a staging directory.
     /// Returns `(stagingRoot, stagedAppURL)` ready for atomic handoff.
     func downloadAndVerify(
         credential: DeviceCredential,
         downloadPath: String,
+        expectedSha256: String? = nil,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> (stagingRoot: URL, stagedApp: URL) {
         let path = downloadPath.hasPrefix("/") ? downloadPath : "/\(downloadPath)"
+        guard Self.isValidDownloadPath(path) else { throw UpdateError.badURL }
         let urlStr = "\(credential.panelURL)\(path)?device=\(credential.deviceId)&arch=\(PanelClient.cpuArch())"
         guard let url = URL(string: urlStr) else { throw UpdateError.badURL }
 
@@ -114,6 +138,9 @@ final class AppUpdater {
         if let http = resp as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) {
             throw UpdateError.serverError(http.statusCode, "服务器返回更新下载错误 (\(http.statusCode))")
         }
+        if resp.expectedContentLength > Self.maxDownloadBytes {
+            throw UpdateError.verificationFailed("更新包体积超出上限")
+        }
 
         let stagingRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("ZeroProxyUpdate-\(UUID().uuidString)", isDirectory: true)
@@ -124,6 +151,7 @@ final class AppUpdater {
 
         let expected = max(resp.expectedContentLength, 1)
         var received: Int64 = 0
+        var hasher = SHA256()
         var buf = Data()
         buf.reserveCapacity(65536)
         var lastReport = Date.distantPast
@@ -132,8 +160,12 @@ final class AppUpdater {
             for try await byte in bytes {
                 buf.append(byte)
                 if buf.count >= 65536 {
-                    try fh.write(contentsOf: buf)
                     received += Int64(buf.count)
+                    if received > Self.maxDownloadBytes {
+                        throw UpdateError.verificationFailed("更新包体积超出 250 MB 上限")
+                    }
+                    hasher.update(data: buf)
+                    try fh.write(contentsOf: buf)
                     buf.removeAll(keepingCapacity: true)
                     let now = Date()
                     if now.timeIntervalSince(lastReport) >= 0.08 {
@@ -146,8 +178,12 @@ final class AppUpdater {
                 }
             }
             if !buf.isEmpty {
-                try fh.write(contentsOf: buf)
                 received += Int64(buf.count)
+                if received > Self.maxDownloadBytes {
+                    throw UpdateError.verificationFailed("更新包体积超出 250 MB 上限")
+                }
+                hasher.update(data: buf)
+                try fh.write(contentsOf: buf)
             }
             try fh.close()
         } catch {
@@ -156,6 +192,16 @@ final class AppUpdater {
             throw error
         }
         onProgress(1.0)
+
+        // P1-29: 若服务端下发了 SHA-256 摘要, 强制执行流式摘要比对
+        let actualSha = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        if let want = expectedSha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !want.isEmpty {
+            guard want.count == 64, actualSha == want else {
+                try? FileManager.default.removeItem(at: stagingRoot)
+                throw UpdateError.verificationFailed("SHA-256 完整性校验不匹配")
+            }
+        }
 
         // Verify ZIP magic bytes
         guard let head = try? FileHandle(forReadingFrom: zipURL).read(upToCount: 4),
@@ -179,8 +225,17 @@ final class AppUpdater {
             throw UpdateError.verificationFailed("压缩包中缺少 ZeroProxy.app")
         }
 
-        // Verify code signature & embedded sing-box health before replacing running app
-        if runTool("/usr/bin/codesign", args: ["--verify", "--deep", stagedApp.path]) != 0 {
+        // P1-29: 校验 Bundle ID + codesign --verify --deep --strict + 内嵌 sing-box 可执行
+        let plistURL = stagedApp.appendingPathComponent("Contents/Info.plist")
+        let expectedBundleID = Bundle.main.bundleIdentifier ?? "ai.inco.zeroproxy"
+        if let plistData = try? Data(contentsOf: plistURL),
+           let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+           let stagedID = plist["CFBundleIdentifier"] as? String,
+           stagedID != expectedBundleID && stagedID != "ai.inco.zeroproxy" {
+            try? FileManager.default.removeItem(at: stagingRoot)
+            throw UpdateError.verificationFailed("应用标识不匹配 (\(stagedID))")
+        }
+        if runTool("/usr/bin/codesign", args: ["--verify", "--deep", "--strict", stagedApp.path]) != 0 {
             try? FileManager.default.removeItem(at: stagingRoot)
             throw UpdateError.verificationFailed("签名完整性未通过")
         }
@@ -211,19 +266,15 @@ final class AppUpdater {
         return userApps.appendingPathComponent("ZeroProxy.app")
     }
 
-    /// Launches a detached swap script that waits for the current PID to exit,
-    /// atomically replaces `ZeroProxy.app`, clears quarantine attributes, and relaunches it.
-    func launchAtomicSwapAndRelaunch(stagingRoot: URL, stagedApp: URL) throws {
-        let target = resolveInstallDestination()
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let scriptURL = stagingRoot.appendingPathComponent("swap.sh")
-        let script = """
+    /// P1-29: 构建原子替换脚本 — 10s 超时若旧进程仍存活则中止, 绝不强行覆盖运行中 App。
+    static func buildSwapScript(pid: Int32, stagedAppPath: String, targetPath: String, stagingRootPath: String) -> String {
+        """
         #!/usr/bin/env bash
         set -euo pipefail
         OLD_PID=\(pid)
-        SRC=\(shellQuote(stagedApp.path))
-        DST=\(shellQuote(target.path))
-        STAGE=\(shellQuote(stagingRoot.path))
+        SRC=\(shellQuote(stagedAppPath))
+        DST=\(shellQuote(targetPath))
+        STAGE=\(shellQuote(stagingRootPath))
         BAK="${DST}.zp-backup-$$"
 
         for _ in $(seq 1 100); do
@@ -232,6 +283,12 @@ final class AppUpdater {
           fi
           sleep 0.1
         done
+
+        # P1-29: 旧进程超时未退出时安全中止, 严禁强行覆盖运行中的二进制包
+        if kill -0 "$OLD_PID" 2>/dev/null; then
+          echo "Old ZeroProxy process ($OLD_PID) did not exit within 10s; aborting swap." >&2
+          exit 1
+        fi
 
         mkdir -p "$(dirname "$DST")"
         if [[ -d "$DST" ]]; then
@@ -250,6 +307,20 @@ final class AppUpdater {
         open -n "$DST"
         rm -rf "$STAGE"
         """
+    }
+
+    /// Launches a detached swap script that waits for the current PID to exit,
+    /// atomically replaces `ZeroProxy.app`, clears quarantine attributes, and relaunches it.
+    func launchAtomicSwapAndRelaunch(stagingRoot: URL, stagedApp: URL) throws {
+        let target = resolveInstallDestination()
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let scriptURL = stagingRoot.appendingPathComponent("swap.sh")
+        let script = Self.buildSwapScript(
+            pid: pid,
+            stagedAppPath: stagedApp.path,
+            targetPath: target.path,
+            stagingRootPath: stagingRoot.path
+        )
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
 
@@ -266,8 +337,8 @@ final class AppUpdater {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = args
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
             proc.waitUntilExit()
@@ -277,7 +348,7 @@ final class AppUpdater {
         }
     }
 
-    private func shellQuote(_ s: String) -> String {
+    private static func shellQuote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

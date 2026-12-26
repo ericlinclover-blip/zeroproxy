@@ -33,6 +33,31 @@ final class ConnectionController: ObservableObject {
     private var proxyPollTimer: Timer?
     private var noticeTask: Task<Void, Never>?
     private var isRecovering = false
+    /// P1-23: 异步串行操作锁 (对齐 Windows op_lock), 防止 connect/disconnect/hotReload/unpair/revoked 竞态。
+    private var opLocked = false
+    private var opWaiters: [CheckedContinuation<Void, Never>] = []
+    /// P1-23: 冷启动残余清理句柄, connectInternal 启动前先等待其完成避免误关刚开的代理。
+    private var staleCleanupTask: Task<Void, Never>?
+    /// P1-29: 服务端 /c/mac/app/latest 返回的期望 SHA-256。
+    private var availableUpdateSha256: String?
+
+    private func withOpLock<T>(_ body: () async -> T) async -> T {
+        if opLocked {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                opWaiters.append(cont)
+            }
+        }
+        opLocked = true
+        defer {
+            if !opWaiters.isEmpty {
+                let next = opWaiters.removeFirst()
+                next.resume()
+            } else {
+                opLocked = false
+            }
+        }
+        return await body()
+    }
 
     /// 写缓存配置 (含节点地址/密码/UUID) —— 0600: 旧代码只用默认 umask (通常 0644),
     /// 同机其他用户可读。
@@ -56,11 +81,12 @@ final class ConnectionController: ObservableObject {
             takeoverMode = savedTakeover
         }
 
-        // Crash safety: never leave macOS stuck on a dead proxy from an abnormal exit.
-        // Off the main actor: each stale service costs 3 networksetup forks (~50-300ms),
-        // which would otherwise block the first frame / menu bar icon after launch.
-        Task.detached(priority: .userInitiated) {
+        // Crash safety: never leave macOS stuck on a dead proxy or orphan root TUN from an abnormal exit.
+        // P1-22 & P1-23: 保存清理任务句柄, 首次 connect() 前 await 完成避免冷启深链竞态。
+        let engineRef = engine
+        staleCleanupTask = Task.detached(priority: .userInitiated) {
             SystemProxyManager.shared.cleanupStaleProxyIfNeeded()
+            engineRef.cleanupOrphanTunIfNeeded()
         }
 
         if let saved = KeychainStore.shared.load() {
@@ -146,44 +172,48 @@ final class ConnectionController: ObservableObject {
     }
 
     private func pair(with ticket: PairingTicket, autoConnect: Bool) async {
-        guard !phase.isBusy else { return }
-        let wasConnected = phase.isActive
-        if wasConnected {
-            await disconnectInternal(silent: true)
-        }
-        phase = .pairing
-        haptic(.generic)
-
-        do {
-            var cred = try await panelClient.pair(ticket: ticket, appVersion: Self.appVersion)
-            // Normalize BEFORE the keychain save: the persisted copy must carry the same
-            // rev the heartbeat reports, otherwise a restart replays an empty applied_rev.
-            cred.configRev = cred.configRev.isEmpty ? "initial" : cred.configRev
-            let configData = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
-            try writeCachedConfig(configData)
-            try KeychainStore.shared.save(cred)
-            credential = cred
-            phase = .disconnected
-            showNotice(ZPStrings(lang: lang).paired(cred.domain))
-            if autoConnect {
-                await connect()
+        await withOpLock {
+            guard !phase.isBusy else { return }
+            let wasConnected = phase.isActive
+            if wasConnected {
+                await disconnectInternal(silent: true)
             }
-        } catch {
-            phase = credential == nil ? .unpaired : .error(noticeFor(error))
-            showNotice(noticeFor(error))
+            phase = .pairing
+            haptic(.generic)
+
+            do {
+                var cred = try await panelClient.pair(ticket: ticket, appVersion: Self.appVersion)
+                // Normalize BEFORE the keychain save: the persisted copy must carry the same
+                // rev the heartbeat reports, otherwise a restart replays an empty applied_rev.
+                cred.configRev = cred.configRev.isEmpty ? "initial" : cred.configRev
+                let configData = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
+                try writeCachedConfig(configData)
+                try KeychainStore.shared.save(cred)
+                credential = cred
+                phase = .disconnected
+                showNotice(ZPStrings(lang: lang).paired(cred.domain))
+                if autoConnect {
+                    await connectInternal()
+                }
+            } catch {
+                phase = credential == nil ? .unpaired : .error(noticeFor(error))
+                showNotice(noticeFor(error))
+            }
         }
     }
 
     func unpair() {
-        guard !phase.isBusy else { return }   // 连接/断开进行中不许并发解绑 (会与 teardown 竞态)
         Task {
-            await disconnectInternal(silent: true)
-            KeychainStore.shared.clear()
-            try? FileManager.default.removeItem(at: cachedConfigURL)
-            credential = nil
-            telemetry = TelemetrySnapshot()
-            phase = .unpaired
-            showNotice(ZPStrings(lang: lang).unbound())
+            await withOpLock {
+                guard !phase.isBusy else { return }
+                await disconnectInternal(silent: true)
+                KeychainStore.shared.clear()
+                try? FileManager.default.removeItem(at: cachedConfigURL)
+                credential = nil
+                telemetry = TelemetrySnapshot()
+                phase = .unpaired
+                showNotice(ZPStrings(lang: lang).unbound())
+            }
         }
     }
 
@@ -201,14 +231,16 @@ final class ConnectionController: ObservableObject {
     }
 
     func connect() async {
-        guard !phase.isBusy else { return }
-        await connectInternal()
+        await withOpLock {
+            guard !phase.isBusy else { return }
+            await connectInternal()
+        }
     }
 
-    /// 真正执行连接。自愈路径（已把 phase 置成 .reconnecting）必须走这里 ——
-    /// connect() 的 isBusy 守卫会把 .reconnecting 当成"忙"直接返回，
-    /// 导致内核崩溃 / 网络切换后永远停在"无感自愈中"。
+    /// 真正执行连接（调用方必须已持有 opLock）。
     private func connectInternal() async {
+        // P1-23: 等待冷启动残余代理/孤儿 TUN 清理完成再启动新连接
+        await staleCleanupTask?.value
         guard let cred = credential else {
             phase = .unpaired
             return
@@ -279,9 +311,11 @@ final class ConnectionController: ObservableObject {
     }
 
     func disconnect() async {
-        guard phase == .connected || phase == .reconnecting || phase == .connecting else { return }
-        haptic(.generic)
-        await disconnectInternal(silent: false)
+        await withOpLock {
+            guard phase == .connected || phase == .reconnecting || phase == .connecting else { return }
+            haptic(.generic)
+            await disconnectInternal(silent: false)
+        }
     }
 
     private func disconnectInternal(silent: Bool) async {
@@ -354,8 +388,11 @@ final class ConnectionController: ObservableObject {
         haptic(.alignment)
         if phase == .connected {
             Task {
-                await disconnectInternal(silent: true)
-                await connect()
+                await withOpLock {
+                    guard phase == .connected else { return }
+                    await disconnectInternal(silent: true)
+                    await connectInternal()
+                }
             }
         }
     }
@@ -415,6 +452,7 @@ final class ConnectionController: ObservableObject {
             do {
                 let info = try await panelClient.fetchLatestMacApp(credential: cred)
                 if AppUpdater.isNewer(remote: info.version, local: Self.appVersion) {
+                    availableUpdateSha256 = info.sha256
                     updateState = .available(version: info.version, downloadPath: info.download_path ?? "/c/mac/app/download")
                     if userInitiated {
                         showNotice(lang == .en ? "New version v\(info.version) available" : "发现新版本 v\(info.version)，可一键更新")
@@ -443,7 +481,11 @@ final class ConnectionController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
-                let staged = try await self.updater.downloadAndVerify(credential: cred, downloadPath: path) { [weak self] frac in
+                let staged = try await self.updater.downloadAndVerify(
+                    credential: cred,
+                    downloadPath: path,
+                    expectedSha256: self.availableUpdateSha256
+                ) { [weak self] frac in
                     Task { @MainActor in
                         guard let self else { return }
                         if case .downloading(let v, _) = self.updateState {
@@ -483,97 +525,119 @@ final class ConnectionController: ObservableObject {
     }
 
     private func hotReloadConfig(reason: String) async {
-        guard let cred = credential, !isSyncingConfig else { return }
-        isSyncingConfig = true
-        defer { isSyncingConfig = false }
-        // 热重载失败时的事实: engine.start() 第一步就是 stop() 旧内核 —— 新配置起不来,
-        // 内核已停而 phase 还是 .connected、系统代理还指着 2080 (无人监听) → 全网断且
-        // 心跳继续报 healthy。所以先留一份旧配置, 失败就按旧配置把内核拉回来; 拉不回
-        // 就拆掉系统代理并把状态如实置为 .error。
-        let previousConfig = try? Data(contentsOf: cachedConfigURL)
-        let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
-        do {
-            let fresh = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
-            if phase == .connected {
-                try await engine.start(rawServerConfig: fresh, panelHost: panelHost, takeover: takeoverMode)
-                try? writeCachedConfig(fresh)
-                let mode = takeoverMode
-                let engineRef = engine
-                let extra = panelHost.isEmpty ? [] : [panelHost]
-                await Task.detached(priority: .userInitiated) {
-                    if mode == .smartProxy {
-                        SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
-                    }
-                }.value
-                await engine.triggerDelayProbe()
-                await refreshProxyTelemetry()
-            } else {
-                try? writeCachedConfig(fresh)
-            }
-            showNotice(reason)
-        } catch {
-            var recovered = false
-            if phase == .connected, let previousConfig, !previousConfig.isEmpty {
-                do {
-                    try await engine.start(rawServerConfig: previousConfig, panelHost: panelHost, takeover: takeoverMode)
+        await withOpLock {
+            guard let cred = credential, !isSyncingConfig else { return }
+            isSyncingConfig = true
+            defer { isSyncingConfig = false }
+            let wasConnected = (phase == .connected)
+            let previousConfig = try? Data(contentsOf: cachedConfigURL)
+            let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
+            do {
+                let fresh = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
+                if phase == .connected {
+                    try await engine.start(rawServerConfig: fresh, panelHost: panelHost, takeover: takeoverMode)
+                    try? writeCachedConfig(fresh)
+                    let mode = takeoverMode
+                    let engineRef = engine
+                    let extra = panelHost.isEmpty ? [] : [panelHost]
+                    await Task.detached(priority: .userInitiated) {
+                        if mode == .smartProxy {
+                            SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
+                        }
+                    }.value
                     await engine.triggerDelayProbe()
                     await refreshProxyTelemetry()
-                    recovered = true
-                } catch {
-                    recovered = false
+                } else {
+                    try? writeCachedConfig(fresh)
                 }
+                showNotice(reason)
+            } catch PanelClient.ClientError.revoked {
+                await disconnectInternal(silent: true)
+                KeychainStore.shared.clear()
+                try? FileManager.default.removeItem(at: cachedConfigURL)
+                credential = nil
+                phase = .unpaired
+                showNotice(ZPStrings(lang: lang).unboundRemotely())
+            } catch {
+                // P1-23: 离线态 syncNow 失败不把 .disconnected 覆盖成 .error
+                guard wasConnected && phase == .connected else {
+                    showNotice(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
+                    return
+                }
+                var recovered = false
+                if let previousConfig, !previousConfig.isEmpty {
+                    do {
+                        try await engine.start(rawServerConfig: previousConfig, panelHost: panelHost, takeover: takeoverMode)
+                        await engine.triggerDelayProbe()
+                        await refreshProxyTelemetry()
+                        recovered = true
+                    } catch {
+                        recovered = false
+                    }
+                }
+                if !recovered {
+                    let engineRef = engine
+                    await Task.detached(priority: .userInitiated) {
+                        SystemProxyManager.shared.disableSystemProxy()
+                        engineRef.stop()
+                    }.value
+                    phase = .error(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
+                }
+                showNotice(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
             }
-            if !recovered {
-                let engineRef = engine
-                await Task.detached(priority: .userInitiated) {
-                    SystemProxyManager.shared.disableSystemProxy()
-                    engineRef.stop()
-                }.value
-                phase = .error(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
-            }
-            showNotice(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
         }
     }
 
     // MARK: - Self-Healing & Heartbeat
 
     private func handleNetworkShift() async {
-        guard phase == .connected, let cred = credential else { return }
-        phase = .reconnecting
-        let mode = takeoverMode
-        let engineRef = engine
-        let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
-        let extra = panelHost.isEmpty ? [] : [panelHost]
-        await Task.detached(priority: .userInitiated) {
-            if mode == .smartProxy {
-                SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
+        var shouldTriggerHeartbeat = false
+        await withOpLock {
+            guard phase == .connected, let cred = credential else { return }
+            phase = .reconnecting
+            let mode = takeoverMode
+            let engineRef = engine
+            let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
+            let extra = panelHost.isEmpty ? [] : [panelHost]
+            await Task.detached(priority: .userInitiated) {
+                if mode == .smartProxy {
+                    SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
+                }
+            }.value
+            if !engine.isRunning {
+                await recoverAfterDropLocked(reason: ZPStrings(lang: lang).networkRecovered())
+                return
             }
-        }.value
-        if !engine.isRunning {
-            await recoverAfterDrop(reason: ZPStrings(lang: lang).networkRecovered())
-            return
+            await engine.triggerDelayProbe()
+            // P1-23: 复查仍在 .reconnecting 才落位 .connected, 防止用户已断开时被复活
+            guard phase == .reconnecting else { return }
+            // P1-24: 先落位 .connected 再刷遥测, 否则 refreshProxyTelemetry 首行 guard 会短路
+            phase = .connected
+            await refreshProxyTelemetry()
+            shouldTriggerHeartbeat = true
         }
-        await engine.triggerDelayProbe()
-        await refreshProxyTelemetry()
-        phase = .connected
-        await sendHeartbeatTick()
+        if shouldTriggerHeartbeat {
+            await sendHeartbeatTick()
+        }
     }
 
     private func recoverAfterDrop(reason: String) async {
+        await withOpLock {
+            await recoverAfterDropLocked(reason: reason)
+        }
+    }
+
+    private func recoverAfterDropLocked(reason: String) async {
         guard credential != nil, !isRecovering else { return }
         isRecovering = true
         defer { isRecovering = false }
         phase = .reconnecting
-        // Same class as the toggle fix: keep the .reconnecting animation
-        // ticking while the proxy teardown + sing-box SIGTERM wait run.
         let engineRef = engine
         await Task.detached(priority: .userInitiated) {
             SystemProxyManager.shared.disableSystemProxy()
             engineRef.stop()
         }.value
         try? await Task.sleep(nanoseconds: 500_000_000)
-        // connectInternal, not connect(): phase is .reconnecting (isBusy == true),
-        // so connect() would return immediately and leave us stuck forever.
         await connectInternal()
         if phase == .connected {
             showNotice(reason)
@@ -630,17 +694,21 @@ final class ConnectionController: ObservableObject {
             if let macApp = reply.mac_app,
                !updateState.isBusy,
                AppUpdater.isNewer(remote: macApp.version, local: Self.appVersion) {
+                availableUpdateSha256 = macApp.sha256
                 updateState = .available(
                     version: macApp.version,
                     downloadPath: macApp.download_path ?? "/c/mac/app/download"
                 )
             }
         } catch PanelClient.ClientError.revoked {
-            await disconnectInternal(silent: true)
-            KeychainStore.shared.clear()
-            credential = nil
-            phase = .unpaired
-            showNotice(ZPStrings(lang: lang).unboundRemotely())
+            await withOpLock {
+                await disconnectInternal(silent: true)
+                KeychainStore.shared.clear()
+                try? FileManager.default.removeItem(at: cachedConfigURL)
+                credential = nil
+                phase = .unpaired
+                showNotice(ZPStrings(lang: lang).unboundRemotely())
+            }
         } catch {
             // Silent on transient network errors; next heartbeat retries automatically.
         }

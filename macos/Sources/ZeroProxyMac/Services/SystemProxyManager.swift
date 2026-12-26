@@ -67,6 +67,8 @@ final class SystemProxyManager {
 
     func cleanupStaleProxyIfNeeded() {
         queue.sync {
+            // P1-23: 若冷启深链已先触发 enableSystemProxy, activeServices 非空时绝不误拆刚启用的代理
+            guard activeServices.isEmpty else { return }
             guard let state = loadState(), !state.services.isEmpty else { return }
             activeServices = state.services
             snapshot = state.snapshot ?? [:]

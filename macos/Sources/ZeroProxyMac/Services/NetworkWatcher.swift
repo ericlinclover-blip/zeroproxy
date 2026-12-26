@@ -46,17 +46,24 @@ final class NetworkWatcher {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             wakeObserver = nil
         }
-        debounceWork?.cancel()
+        queue.async { [weak self] in
+            self?.debounceWork?.cancel()
+            self?.debounceWork = nil
+        }
     }
 
+    /// P1-26: 统一派发到串行 queue 修改 debounceWork, 消除主线程 didWakeNotification 与 netwatch 队列的数据竞争。
     private func scheduleNotify(delay: TimeInterval = 1.4) {
-        debounceWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            DispatchQueue.main.async {
-                self?.onNetworkShift?()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.debounceWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                DispatchQueue.main.async {
+                    self?.onNetworkShift?()
+                }
             }
+            self.debounceWork = work
+            self.queue.asyncAfter(deadline: .now() + delay, execute: work)
         }
-        debounceWork = work
-        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 }

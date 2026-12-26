@@ -28,9 +28,13 @@ final class SingBoxEngine {
     private let workDir: URL
     private let configURL: URL
     private let cacheDBURL: URL
+    private let tunCacheDBURL: URL
     private let logURL: URL
+    private let tunLogURL: URL
     private let pidURL: URL
 
+    /// P1-26: 保护跨线程读写的引擎可变状态 (@MainActor / Task.detached / URLSession 回调)。
+    private let stateLock = NSLock()
     private var process: Process?
     private var isPrivilegedTun = false
     private var apiSecret: String = ""
@@ -42,6 +46,12 @@ final class SingBoxEngine {
     var onTraffic: ((Int64, Int64) -> Void)?
     var onUnexpectedExit: ((Int32) -> Void)?
 
+    private func withStateLock<T>(_ body: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body()
+    }
+
     init() {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("ZeroProxyMac", isDirectory: true)
@@ -49,15 +59,66 @@ final class SingBoxEngine {
         workDir = support
         configURL = support.appendingPathComponent("runtime-config.json")
         cacheDBURL = support.appendingPathComponent("singbox-cache.db")
+        // P1-22: TUN (root) 与 userspace 分离缓存库与日志路径, 防止 root 属主反噬导致切回智能代理报 EACCES。
+        tunCacheDBURL = support.appendingPathComponent("singbox-tun-cache.db")
         logURL = support.appendingPathComponent("singbox.log")
+        tunLogURL = support.appendingPathComponent("singbox-tun.log")
         pidURL = support.appendingPathComponent("singbox-tun.pid")
     }
 
     var isRunning: Bool {
-        if isPrivilegedTun {
+        let (priv, proc) = withStateLock { (isPrivilegedTun, process) }
+        if priv {
             return readTunPID() != nil
         }
-        return process?.isRunning == true
+        return proc?.isRunning == true
+    }
+
+    /// P1-22: 校验 PID 对应进程命令行确实是 sing-box, 避免 PID 复用误杀其它进程。
+    static func isSingBoxCommand(_ comm: String) -> Bool {
+        let trimmed = comm.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return false }
+        let base = URL(fileURLWithPath: trimmed).lastPathComponent
+        return base == "sing-box" || base.contains("sing-box")
+    }
+
+    /// P1-26: 流量 WebSocket 退避序列 (1s -> 2s -> 5s), 只有收到首帧后才清零计数。
+    static func nextTrafficBackoff(attempt: Int) -> (nextAttempt: Int, delay: TimeInterval) {
+        let next = min(max(0, attempt) + 1, 3)
+        let table: [TimeInterval] = [1.0, 2.0, 5.0]
+        return (next, table[next - 1])
+    }
+
+    private func processCommandName(_ pid: Int32) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-p", String(pid), "-o", "comm="]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        } catch {
+            return ""
+        }
+    }
+
+    /// P1-22: 冷启动检查并回收异常退出遗留的 root sing-box TUN 孤儿进程。
+    func cleanupOrphanTunIfNeeded() {
+        guard let pid = readTunPID() else {
+            try? FileManager.default.removeItem(at: pidURL)
+            return
+        }
+        let comm = processCommandName(pid)
+        guard Self.isSingBoxCommand(comm) else {
+            // PID 已被其它无关进程复用, 只清理陈旧 pid 文件绝不误杀
+            try? FileManager.default.removeItem(at: pidURL)
+            return
+        }
+        _ = stopPrivilegedTun()
     }
 
     /// 进程是否还活着。`kill(pid, 0)` 对 root 持进程会返回 EPERM —— 那也是"活着"，
@@ -97,8 +158,12 @@ final class SingBoxEngine {
         guard stop() else {
             throw EngineError.startFailed("旧内核仍在运行（可能取消了管理员授权），未启动新内核")
         }
-        intentionalStop = false
-        apiSecret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let freshSecret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        withStateLock {
+            intentionalStop = false
+            apiSecret = freshSecret
+            trafficReconnectAttempt = 0
+        }
 
         let patched = try patchConfig(rawServerConfig, panelHost: panelHost, takeover: takeover)
         try patched.write(to: configURL, options: .atomic)
@@ -108,15 +173,15 @@ final class SingBoxEngine {
 
         if takeover == .enhancedTun {
             try startPrivilegedTun(binary: binary)
-            isPrivilegedTun = true
+            withStateLock { isPrivilegedTun = true }
         } else {
             try startUserspace(binary: binary)
-            isPrivilegedTun = false
+            withStateLock { isPrivilegedTun = false }
         }
 
         let ready = await waitUntilReady(timeout: 4.5)
         if !ready {
-            let tail = readLogTail()
+            let tail = readLogTail(privileged: takeover == .enhancedTun)
             stop()
             throw EngineError.startFailed(tail.isEmpty ? "本地内核未在预期时间内响应" : tail)
         }
@@ -128,18 +193,21 @@ final class SingBoxEngine {
     /// （不能把 phase 置成 .disconnected 让界面撒谎）。
     @discardableResult
     func stop() -> Bool {
-        intentionalStop = true
+        let (wasPriv, proc) = withStateLock { () -> (Bool, Process?) in
+            intentionalStop = true
+            return (isPrivilegedTun, process)
+        }
         stopTrafficStream()
 
         var stopped = true
-        if isPrivilegedTun {
+        if wasPriv {
             stopped = stopPrivilegedTun()
             if stopped {
-                isPrivilegedTun = false
+                withStateLock { isPrivilegedTun = false }
             }
         }
 
-        if let proc = process {
+        if let proc {
             if proc.isRunning {
                 proc.terminate()
                 let deadline = Date().addingTimeInterval(1.2)
@@ -153,19 +221,24 @@ final class SingBoxEngine {
             if proc.isRunning {
                 stopped = false
             } else {
-                process = nil
+                withStateLock {
+                    if process === proc {
+                        process = nil
+                    }
+                }
             }
         }
         return stopped
     }
 
     func queryActiveProxy() async -> (node: String, latencyMs: Int?) {
-        guard !apiSecret.isEmpty,
+        let secret = withStateLock { apiSecret }
+        guard !secret.isEmpty,
               let url = URL(string: "http://127.0.0.1:\(clashAPIPort)/proxies") else {
             return ("自动优选", nil)
         }
         var req = URLRequest(url: url)
-        req.setValue("Bearer \(apiSecret)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 3
         cfg.connectionProxyDictionary = [:]
@@ -197,13 +270,14 @@ final class SingBoxEngine {
     }
 
     func triggerDelayProbe() async {
-        guard !apiSecret.isEmpty,
+        let secret = withStateLock { apiSecret }
+        guard !secret.isEmpty,
               let encoded = "♻️ 自动选择".addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let url = URL(string: "http://127.0.0.1:\(clashAPIPort)/group/\(encoded)/delay?url=http://www.gstatic.com/generate_204&timeout=4000") else {
             return
         }
         var req = URLRequest(url: url)
-        req.setValue("Bearer \(apiSecret)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 5
         cfg.connectionProxyDictionary = [:]
@@ -214,7 +288,7 @@ final class SingBoxEngine {
 
     // MARK: - Config Augmentation
 
-    private func patchConfig(_ raw: Data, panelHost: String, takeover: TakeoverMode) throws -> Data {
+    func patchConfig(_ raw: Data, panelHost: String, takeover: TakeoverMode) throws -> Data {
         guard var obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
             throw EngineError.invalidConfig("服务器返回的不是有效的 JSON 配置")
         }
@@ -243,27 +317,34 @@ final class SingBoxEngine {
         obj["inbounds"] = inbounds
 
         // 2. Experimental: Clash API on loopback with per-session secret + rule-set cache file.
+        let secret = withStateLock { apiSecret }
         var experimental = (obj["experimental"] as? [String: Any]) ?? [:]
         experimental["clash_api"] = [
             "external_controller": "127.0.0.1:\(clashAPIPort)",
-            "secret": apiSecret,
+            "secret": secret,
         ]
-        // store_rdrc 在 sing-box 1.14 弃用、1.16 移除; 官方迁移方案是 store_dns
-        // (把完整 DNS 缓存持久化到缓存文件)。1.14.x 两者都认, 1.16 只有后者。
+        // P1-22: TUN 使用独立 cache 文件避免 root 属主破坏普通模式缓存读写。
+        let activeCacheDB = takeover == .enhancedTun ? tunCacheDBURL : cacheDBURL
         experimental["cache_file"] = [
             "enabled": true,
-            "path": cacheDBURL.path,
+            "path": activeCacheDB.path,
             "store_dns": true,
         ]
         obj["experimental"] = experimental
 
-        // 3. Outbounds: prefer ♻️ 自动选择 as default under 🚀 节点选择 for automatic fastest-node routing.
+        // 3. Outbounds (P1-10): 仅当服务端未给出 🚀 节点选择.default 时回退到 ♻️ 自动选择;
+        //    服务端已通过 AI 中央大脑指定首选主力节点时必须保留其默认选路, 不再无条件覆盖。
         if var outbounds = obj["outbounds"] as? [[String: Any]] {
             let hasAuto = outbounds.contains { ($0["tag"] as? String) == "♻️ 自动选择" }
             if hasAuto {
                 for idx in outbounds.indices {
                     if (outbounds[idx]["tag"] as? String) == "🚀 节点选择" {
-                        outbounds[idx]["default"] = "♻️ 自动选择"
+                        let existingDefault = (outbounds[idx]["default"] as? String)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let members = (outbounds[idx]["outbounds"] as? [String]) ?? []
+                        if existingDefault.isEmpty || (!members.isEmpty && !members.contains(existingDefault)) {
+                            outbounds[idx]["default"] = "♻️ 自动选择"
+                        }
                     }
                 }
                 obj["outbounds"] = outbounds
@@ -351,19 +432,22 @@ final class SingBoxEngine {
             // Identity guard: a stale termination event from a process we already
             // replaced (hot reload) must not masquerade as an unexpected exit —
             // after stop() the stored process is nil or the NEW one.
-            guard let self, !self.intentionalStop, self.process === finished else { return }
+            guard let self else { return }
+            let shouldNotify = self.withStateLock { !self.intentionalStop && self.process === finished }
+            guard shouldNotify else { return }
             DispatchQueue.main.async {
                 self.onUnexpectedExit?(finished.terminationStatus)
             }
         }
         try proc.run()
-        process = proc
+        withStateLock { process = proc }
     }
 
     private func startPrivilegedTun(binary: URL) throws {
         let escapedBin = shellEscape(binary.path)
         let escapedCfg = shellEscape(configURL.path)
-        let escapedLog = shellEscape(logURL.path)
+        // P1-22: root TUN 写独立 tunLogURL, 绝不染红普通模式 singbox.log 属主
+        let escapedLog = shellEscape(tunLogURL.path)
         let escapedPid = shellEscape(pidURL.path)
         let cmd = "nohup \(escapedBin) run -c \(escapedCfg) >\(escapedLog) 2>&1 & echo $! > \(escapedPid)"
         let script = "do shell script \(appleScriptQuote(cmd)) with administrator privileges"
@@ -371,9 +455,10 @@ final class SingBoxEngine {
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = ["-e", script]
         let errPipe = Pipe()
-        proc.standardOutput = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
         proc.standardError = errPipe
         try proc.run()
+        _ = errPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
             throw EngineError.privilegedCancelled
@@ -386,13 +471,20 @@ final class SingBoxEngine {
             try? FileManager.default.removeItem(at: pidURL)
             return true
         }
-        let cmd = "kill -TERM \(pid) 2>/dev/null || true"
+        // P1-22: 杀进程前先核验 ps comm 含 sing-box, 杜绝 PID 复用误杀无关系统进程
+        let comm = processCommandName(pid)
+        guard Self.isSingBoxCommand(comm) else {
+            try? FileManager.default.removeItem(at: pidURL)
+            return true
+        }
+        // P1-22: 提权脚本文内二次复核 comm 含 sing-box, SIGTERM 后等 1.5s, 仍存活则升级 SIGKILL
+        let cmd = "comm=$(ps -p \(pid) -o comm= 2>/dev/null || true); case \"$comm\" in *sing-box*) kill -TERM \(pid) 2>/dev/null || true; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 \(pid) 2>/dev/null || break; sleep 0.1; done; if kill -0 \(pid) 2>/dev/null; then kill -KILL \(pid) 2>/dev/null || true; fi ;; esac"
         let script = "do shell script \(appleScriptQuote(cmd)) with administrator privileges"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = ["-e", script]
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
             proc.waitUntilExit()
@@ -403,8 +495,7 @@ final class SingBoxEngine {
         guard proc.terminationStatus == 0 else {
             return false
         }
-        // kill -TERM 是异步的：等内核真正退出（最多 1.5s）再算数。
-        let deadline = Date().addingTimeInterval(1.5)
+        let deadline = Date().addingTimeInterval(0.6)
         while Date() < deadline {
             if !processExists(pid) {
                 try? FileManager.default.removeItem(at: pidURL)
@@ -437,11 +528,12 @@ final class SingBoxEngine {
         defer { session.finishTasksAndInvalidate() }
 
         while Date() < deadline {
-            if !isPrivilegedTun && process?.isRunning == false {
+            let (priv, proc, secret) = withStateLock { (isPrivilegedTun, process, apiSecret) }
+            if !priv && proc?.isRunning == false {
                 return false
             }
             var req = URLRequest(url: url)
-            req.setValue("Bearer \(apiSecret)", forHTTPHeaderField: "Authorization")
+            req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
             if let (_, resp) = try? await session.data(for: req),
                (resp as? HTTPURLResponse)?.statusCode == 200 {
                 return true
@@ -455,23 +547,32 @@ final class SingBoxEngine {
 
     private func startTrafficStream() {
         stopTrafficStream()
-        trafficReconnectAttempt = 0
-        guard let url = URL(string: "ws://127.0.0.1:\(clashAPIPort)/traffic?token=\(apiSecret)") else { return }
+        // P1-26: 不在此处清零 trafficReconnectAttempt (否则每次重连退避永远卡死在 1s);
+        // 仅在 receiveTrafficNext 真正收到首帧数据时归零。
+        let secret = withStateLock { apiSecret }
+        guard !secret.isEmpty,
+              let url = URL(string: "ws://127.0.0.1:\(clashAPIPort)/traffic?token=\(secret)") else { return }
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = [:]
         let session = URLSession(configuration: cfg)
         let task = session.webSocketTask(with: url)
-        trafficSession = session
-        trafficTask = task
+        withStateLock {
+            trafficSession = session
+            trafficTask = task
+        }
         task.resume()
         receiveTrafficNext(task: task)
     }
 
     private func receiveTrafficNext(task: URLSessionWebSocketTask) {
         task.receive { [weak self] result in
-            guard let self, self.trafficTask === task else { return }
+            guard let self else { return }
+            let isCurrent = self.withStateLock { self.trafficTask === task }
+            guard isCurrent else { return }
             switch result {
             case .success(let message):
+                // P1-26: 收到首帧有效数据才归零重连退避计数
+                self.withStateLock { self.trafficReconnectAttempt = 0 }
                 let data: Data?
                 switch message {
                 case .string(let str): data = Data(str.utf8)
@@ -488,8 +589,7 @@ final class SingBoxEngine {
                 }
                 self.receiveTrafficNext(task: task)
             case .failure:
-                // 内核重启 / 探针抖动都会掐断这条流 —— 以前直接 break, 速率从此永远显示 0
-                // 直到下一次 start()。按 1s / 2s / 5s 退避重连 (intentionalStop 时不重连)。
+                // 按 1s / 2s / 5s 递增退避重连 (intentionalStop 时不重连)。
                 self.stopTrafficStream()
                 self.scheduleTrafficReconnect()
             }
@@ -497,25 +597,36 @@ final class SingBoxEngine {
     }
 
     private func scheduleTrafficReconnect() {
-        guard !intentionalStop else { return }
-        trafficReconnectAttempt = min(trafficReconnectAttempt + 1, 3)
-        let backoff = [1.0, 2.0, 5.0]
-        let delay = backoff[max(0, trafficReconnectAttempt - 1)]
+        let delay: TimeInterval? = withStateLock {
+            guard !intentionalStop else { return nil }
+            let step = Self.nextTrafficBackoff(attempt: trafficReconnectAttempt)
+            trafficReconnectAttempt = step.nextAttempt
+            return step.delay
+        }
+        guard let delay else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, !self.intentionalStop, self.trafficTask == nil else { return }
+            guard let self else { return }
+            let shouldReconnect = self.withStateLock { !self.intentionalStop && self.trafficTask == nil }
+            guard shouldReconnect else { return }
             self.startTrafficStream()
         }
     }
 
     private func stopTrafficStream() {
-        trafficTask?.cancel(with: .normalClosure, reason: nil)
-        trafficTask = nil
-        trafficSession?.invalidateAndCancel()
-        trafficSession = nil
+        let (oldTask, oldSession) = withStateLock { () -> (URLSessionWebSocketTask?, URLSession?) in
+            let t = trafficTask
+            let s = trafficSession
+            trafficTask = nil
+            trafficSession = nil
+            return (t, s)
+        }
+        oldTask?.cancel(with: .normalClosure, reason: nil)
+        oldSession?.invalidateAndCancel()
     }
 
-    private func readLogTail() -> String {
-        guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return "" }
+    private func readLogTail(privileged: Bool = false) -> String {
+        let target = privileged ? tunLogURL : logURL
+        guard let text = try? String(contentsOf: target, encoding: .utf8) else { return "" }
         let lines = text.split(separator: "\n").suffix(4).map(String.init)
         return lines.joined(separator: " · ")
     }

@@ -1,0 +1,102 @@
+import Foundation
+import XCTest
+@testable import ZeroProxyMac
+
+final class Wave2BMacP1Tests: XCTestCase {
+    // P1-10: patchConfig 必须保留 AI 中央大脑在 🚀 节点选择 中指定的默认节点
+    func testPatchConfigPreservesPreferredDefaultAndFallsBackWhenEmpty() throws {
+        let engine = SingBoxEngine()
+
+        // 1. 服务端已指定 AI 首选节点 Trojan -> 必须保留, 不得覆写为 ♻️ 自动选择
+        let withPreferred: [String: Any] = [
+            "outbounds": [
+                ["type": "urltest", "tag": "♻️ 自动选择", "outbounds": ["Trojan", "Reality"]],
+                ["type": "selector", "tag": "🚀 节点选择", "outbounds": ["♻️ 自动选择", "Trojan", "Reality", "direct"], "default": "Trojan"],
+            ],
+            "route": ["rules": []],
+        ]
+        let raw1 = try JSONSerialization.data(withJSONObject: withPreferred)
+        let patched1 = try engine.patchConfig(raw1, panelHost: "us.i3.pub", takeover: .smartProxy)
+        let obj1 = try XCTUnwrap(JSONSerialization.jsonObject(with: patched1) as? [String: Any])
+        let outbounds1 = try XCTUnwrap(obj1["outbounds"] as? [[String: Any]])
+        let select1 = try XCTUnwrap(outbounds1.first { ($0["tag"] as? String) == "🚀 节点选择" })
+        XCTAssertEqual(select1["default"] as? String, "Trojan")
+
+        // 2. 服务端未给 default 时回退到 ♻️ 自动选择
+        let withoutDefault: [String: Any] = [
+            "outbounds": [
+                ["type": "urltest", "tag": "♻️ 自动选择", "outbounds": ["Reality"]],
+                ["type": "selector", "tag": "🚀 节点选择", "outbounds": ["♻️ 自动选择", "Reality", "direct"]],
+            ],
+            "route": ["rules": []],
+        ]
+        let raw2 = try JSONSerialization.data(withJSONObject: withoutDefault)
+        let patched2 = try engine.patchConfig(raw2, panelHost: "us.i3.pub", takeover: .smartProxy)
+        let obj2 = try XCTUnwrap(JSONSerialization.jsonObject(with: patched2) as? [String: Any])
+        let outbounds2 = try XCTUnwrap(obj2["outbounds"] as? [[String: Any]])
+        let select2 = try XCTUnwrap(outbounds2.first { ($0["tag"] as? String) == "🚀 节点选择" })
+        XCTAssertEqual(select2["default"] as? String, "♻️ 自动选择")
+    }
+
+    // P1-22: TUN 与普通模式分离 cache_file 路径; isSingBoxCommand 防 PID 复用误杀
+    func testTunSeparatesCachePathAndValidatesProcessCommand() throws {
+        let engine = SingBoxEngine()
+        let raw = try JSONSerialization.data(withJSONObject: ["outbounds": [], "route": ["rules": []]])
+
+        let normalData = try engine.patchConfig(raw, panelHost: "", takeover: .smartProxy)
+        let tunData = try engine.patchConfig(raw, panelHost: "", takeover: .enhancedTun)
+        let normalObj = try XCTUnwrap(JSONSerialization.jsonObject(with: normalData) as? [String: Any])
+        let tunObj = try XCTUnwrap(JSONSerialization.jsonObject(with: tunData) as? [String: Any])
+        let normalCache = ((normalObj["experimental"] as? [String: Any])?["cache_file"] as? [String: Any])?["path"] as? String
+        let tunCache = ((tunObj["experimental"] as? [String: Any])?["cache_file"] as? [String: Any])?["path"] as? String
+        XCTAssertNotNil(normalCache)
+        XCTAssertNotNil(tunCache)
+        XCTAssertNotEqual(normalCache, tunCache)
+        XCTAssertTrue(tunCache?.hasSuffix("singbox-tun-cache.db") == true)
+
+        XCTAssertTrue(SingBoxEngine.isSingBoxCommand("/Applications/ZeroProxy.app/Contents/Resources/bin/sing-box"))
+        XCTAssertTrue(SingBoxEngine.isSingBoxCommand("sing-box"))
+        XCTAssertFalse(SingBoxEngine.isSingBoxCommand("/usr/sbin/sshd"))
+        XCTAssertFalse(SingBoxEngine.isSingBoxCommand(""))
+    }
+
+    // P1-26: 流量 WebSocket 退避递增 1s -> 2s -> 5s (不再每次重连清零卡死 1s)
+    func testTrafficReconnectBackoffEscalates() {
+        let s1 = SingBoxEngine.nextTrafficBackoff(attempt: 0)
+        XCTAssertEqual(s1.nextAttempt, 1)
+        XCTAssertEqual(s1.delay, 1.0, accuracy: 0.001)
+
+        let s2 = SingBoxEngine.nextTrafficBackoff(attempt: s1.nextAttempt)
+        XCTAssertEqual(s2.nextAttempt, 2)
+        XCTAssertEqual(s2.delay, 2.0, accuracy: 0.001)
+
+        let s3 = SingBoxEngine.nextTrafficBackoff(attempt: s2.nextAttempt)
+        XCTAssertEqual(s3.nextAttempt, 3)
+        XCTAssertEqual(s3.delay, 5.0, accuracy: 0.001)
+
+        let s4 = SingBoxEngine.nextTrafficBackoff(attempt: s3.nextAttempt)
+        XCTAssertEqual(s4.nextAttempt, 3)
+        XCTAssertEqual(s4.delay, 5.0, accuracy: 0.001)
+    }
+
+    // P1-29: 自更新 downloadPath 校验、SHA-256 与 swap.sh 超时中止守卫
+    func testUpdaterPathValidationSha256AndSwapTimeoutAbort() {
+        XCTAssertTrue(AppUpdater.isValidDownloadPath("/c/mac/app/download"))
+        XCTAssertFalse(AppUpdater.isValidDownloadPath("https://evil.example/a.zip"))
+        XCTAssertFalse(AppUpdater.isValidDownloadPath("/c/mac/../../etc/passwd"))
+        XCTAssertFalse(AppUpdater.isValidDownloadPath("/api/other"))
+        XCTAssertFalse(AppUpdater.isValidDownloadPath("/c/mac/app/download\n--evil"))
+
+        let digest = AppUpdater.sha256Hex(of: Data("zeroproxy".utf8))
+        XCTAssertEqual(digest.count, 64)
+
+        let swap = AppUpdater.buildSwapScript(
+            pid: 4242,
+            stagedAppPath: "/tmp/stage/ZeroProxy.app",
+            targetPath: "/Applications/ZeroProxy.app",
+            stagingRootPath: "/tmp/stage"
+        )
+        XCTAssertTrue(swap.contains("if kill -0 \"$OLD_PID\" 2>/dev/null; then"))
+        XCTAssertTrue(swap.contains("exit 1"))
+    }
+}

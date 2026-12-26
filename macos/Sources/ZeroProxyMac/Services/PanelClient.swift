@@ -3,6 +3,7 @@ import Foundation
 struct MacAppReleaseInfo: Decodable, Equatable {
     let version: String
     let download_path: String?
+    let sha256: String?
 }
 
 struct HeartbeatReply: Decodable {
