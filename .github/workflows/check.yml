@@ -2,18 +2,95 @@ name: Checks
 
 on: [push, pull_request, workflow_dispatch]
 
-# 门禁语义 (2026-12-26 起):
-# - push / pull_request —— 全量门禁, 正式发版仍须全绿 (发版制品取全绿 run)。
+# 门禁语义 (2026-12-26 发版链路加速批):
+# - push / pull_request —— 全量门禁, 但各 job 由 paths-filter 门控: changes job
+#   计算分区输出, 相关路径有变更的 job 才跑。发版语义不变: skipped 不把 run 弄红,
+#   发版制品取全绿 run; 发版 HEAD (版本号+清单+CHANGELOG) 必命中 python/lint 区,
+#   workflow 自改动命中 ci 锚 → 全 job 跑。
 # - workflow_dispatch —— Windows 迭代通道: 只跑 windows-test / windows-package,
-#   其余 job 跳过。内测出包不等全绿: 两个 windows job 无 needs 依赖并行跑,
-#   package 不被 test 红灯挡住, test 红灯如实显示不掩盖。
+#   其余 job 跳过 (changes job 也不跑)。内测出包不等全绿: 两个 windows job 无
+#   needs 依赖并行跑, package 不被 test 红灯挡住, test 红灯如实显示不掩盖。
+# - swift 排队降级规则 (留痕; 实测证据: WaveA run 51598972548 与 WaveB1 两个 run ——
+#   annotation「The job was not acquired by Runner of type hosted even after multiple
+#   attempts」/「macOS arm64 capacity constraints」, 排队 ~15 分钟后 cancelled,
+#   job 日志为空 = 0 个 step 执行, 纯 runner 容量问题非代码问题):
+#   ① `gh run rerun --failed` 单 job 重跑 —— 实测 2/2 attempt 2 成功;
+#   ② 两次重跑仍拿不到 runner → 降级: 本机 `cd macos && swift test` 出门禁证据,
+#      执行记录留痕, release.py step_ci 经人工判断放行。
+# - 缓存补齐: python (pip, 原有)、lint (pip)、router/drill (GOCACHE —— agent 无外部
+#   依赖, setup-go 的 module cache 无意义, 直接缓存构建缓存)、shell (apt lists+包)、
+#   swift (SPM .build 增量)、windows-package (tauri-cli 二进制 —— cargo install 从
+#   源码编译 ~5-10 分钟, 缓存命中跳过安装)。windows rust-cache 原有。
 
 permissions:
   contents: read
 
 jobs:
-  python:
+  changes:
     if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      python: ${{ steps.filter.outputs.python }}
+      lint: ${{ steps.filter.outputs.lint }}
+      router: ${{ steps.filter.outputs.router }}
+      shell: ${{ steps.filter.outputs.shell }}
+      drill: ${{ steps.filter.outputs.drill }}
+      swift: ${{ steps.filter.outputs.swift }}
+      windows: ${{ steps.filter.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+      # 分区与 job 一一对应; ci 锚 = workflow 自改动 → 全区域 true (全 job 跑)。
+      # drill 是观察态信号, 门控取最宽 (backend/** + 安装脚本): 它演练整机安装。
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            ci: &all
+              - '.github/workflows/**'
+            python: &py
+              - *all
+              - 'backend/zeroproxy/**/*.py'
+              - 'backend/tests/**'
+              - 'backend/requirements*'
+              - 'SHA256SUMS'
+            lint:
+              - *py
+              - 'scripts/bump_version.py'
+              - 'scripts/release.py'
+              - 'scripts/sync_versions.py'
+            router:
+              - *all
+              - 'backend/static/**'
+              - 'backend/zeroproxy/client/agent/**'
+              - 'backend/zeroproxy/client/luci/**'
+            shell:
+              - *all
+              - 'install.sh'
+              - 'upgrade.sh'
+              - 'uninstall.sh'
+              - 'dev.sh'
+              - 'backend/zeroproxy/client/router-install.sh'
+              - 'backend/zeroproxy/client/runtime/**'
+              - 'backend/zeroproxy/client/luci/cgi'
+            drill:
+              - *all
+              - 'backend/**'
+              - 'install.sh'
+              - 'upgrade.sh'
+              - 'uninstall.sh'
+              - 'dev.sh'
+              - 'scripts/router_install_check.py'
+            swift:
+              - *all
+              - 'macos/**'
+            windows:
+              - *all
+              - 'windows/**'
+
+  python:
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -41,13 +118,20 @@ jobs:
       - run: python -m pytest backend/tests -q -rs
 
   lint:
-    if: github.event_name != 'workflow_dispatch'
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+            backend/requirements.lock
+            backend/requirements-runtime.lock
       # 3.9.0: ruff F/I/E 门禁 + mypy 全包 (34 文件) + lockfile 与
       # SHA256SUMS 一致性 (后者由 test_second_pass 兜底, 这里防 lock 漂移)。
       - run: pip install 'ruff==0.17.*' 'mypy==2.5.*' uv
@@ -65,7 +149,8 @@ jobs:
           diff -u backend/requirements-runtime.lock /tmp/requirements-runtime.lock
 
   router:
-    if: github.event_name != 'workflow_dispatch'
+    needs: changes
+    if: needs.changes.outputs.router == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,6 +158,13 @@ jobs:
         with:
           go-version: '1.22.x'
           cache: false
+      # Go 构建缓存: agent 无外部依赖 (go.mod 零 require), setup-go 的 module
+      # cache 无从缓存 —— 直接缓存 GOCACHE, 免每 run 标准库全量重编。
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-${{ hashFiles('backend/zeroproxy/client/agent/go.mod') }}
+          restore-keys: ${{ runner.os }}-go-build-
       - run: go test ./...
         working-directory: backend/zeroproxy/client/agent
       - uses: actions/setup-node@v4
@@ -94,10 +186,19 @@ jobs:
 
   # 6k+ 行 shell (install / upgrade / 路由器客户端运行脚本) 以前零静态检查。
   shell:
-    if: github.event_name != 'workflow_dispatch'
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # apt 缓存 (lists + 已下载包): 免每 run 重下 shellcheck 依赖 (~15-20s)。
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /var/lib/apt/lists
+            /var/cache/apt/archives
+          key: ${{ runner.os }}-apt-shellcheck-v1
+          restore-keys: ${{ runner.os }}-apt-shellcheck-
       - name: shellcheck (warning 级)
         run: |
           command -v shellcheck >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck)
@@ -111,7 +212,8 @@ jobs:
   # 那个真 bug 之后被容器时限掐断, [15] 性能模式一节未跑完) —— 先当"信号"不挡合并,
   # 待 Linux 全量绿后再升级为硬门禁。
   drill:
-    if: github.event_name != 'workflow_dispatch'
+    needs: changes
+    if: needs.changes.outputs.drill == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     continue-on-error: true
@@ -120,10 +222,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-runtime.lock
       - uses: actions/setup-go@v5
         with:
           go-version: '1.22.x'
           cache: false
+      # 与 router job 同 key —— 同 commit 下两 job 共享一个 GOCACHE 缓存条目。
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-go-build-${{ hashFiles('backend/zeroproxy/client/agent/go.mod') }}
+          restore-keys: ${{ runner.os }}-go-build-
       - run: python -m pip install -r backend/requirements-runtime.lock
       - run: python scripts/router_install_check.py
         env:
@@ -134,11 +244,20 @@ jobs:
   # Mac 客户端 (SwiftUI): Wave B2-5 起跑 swift test —— 覆盖 PairingTicket 配对解析 /
   # ByteFormatter / TelemetrySnapshot / DeviceCredential 钥匙串键名等纯逻辑;
   # swift test 同时编译主程序, 「零错误编译」门禁一并守住。
+  # 排队降级规则见文件头注释 (macOS runner 容量约束, 0 step cancelled 非代码问题)。
   swift:
-    if: github.event_name != 'workflow_dispatch'
+    needs: changes
+    if: needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      # SPM 构建缓存: 包无外部依赖 (无 Package.resolved) —— 缓存 .build 目录做
+      # 增量编译; 精确键命中 = 近乎零编译, restore-key 命中 = 增量。
+      - uses: actions/cache@v4
+        with:
+          path: macos/.build
+          key: ${{ runner.os }}-spm-${{ hashFiles('macos/Package.swift', 'macos/Sources/**/*.swift', 'macos/Tests/**/*.swift') }}
+          restore-keys: ${{ runner.os }}-spm-
       - run: swift test
         working-directory: macos
 
@@ -151,8 +270,12 @@ jobs:
   # 否则 cargo test 在 build.rs 阶段即炸 (resource path doesn't exist)。
   # 未签名是 Eric 拍板 (W1 内测, SmartScreen 警告可接受); 签名位留着: tauri build
   # 读 WINDOWS_CERTIFICATE / WINDOWS_CERTIFICATE_PASSWORD 等 env, 发版时填上即可。
+  # push/PR 下由 paths-filter 门控 (windows/** 或 workflow 自改动才跑);
+  # workflow_dispatch 通道无条件跑 (迭代通道语义不变)。
 
   windows-test:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -179,6 +302,8 @@ jobs:
         working-directory: windows/src-tauri
 
   windows-package:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -198,7 +323,17 @@ jobs:
         run: |
           cp windows/src-tauri/target/release/zeroproxy-service.exe windows/src-tauri/binaries/
           ls -la windows/src-tauri/binaries/
+      # tauri-cli 缓存: cargo install 从源码编译 ~5-10 分钟。缓存装好的二进制,
+      # 精确键命中跳过安装; ^2 区间内缓存版本均有效 (键随 Cargo.lock 变化重取)。
+      - name: Cache tauri-cli binary
+        uses: actions/cache@v4
+        id: tauri-cli
+        with:
+          path: ~/.cargo/bin/tauri*
+          key: ${{ runner.os }}-tauri-cli-v2-${{ hashFiles('windows/src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-tauri-cli-v2-
       - name: Install tauri-cli
+        if: steps.tauri-cli.outputs.cache-hit != 'true'
         run: cargo install tauri-cli --version "^2" --locked
       - name: Build unsigned NSIS installer (per-user)
         run: cargo tauri build

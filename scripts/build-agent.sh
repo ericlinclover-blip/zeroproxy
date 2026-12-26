@@ -75,43 +75,54 @@ mkdir -p "$DIST"
 cd "$SRC" || exit 1
 
 echo "zpcore v$VERSION → $DIST"
-FAILED=0
-for arch in $TARGETS; do
-    envs="$(go_env "$arch")" || { echo "  ? 不认识的架构: $arch"; FAILED=1; continue; }
-    out="$DIST/zpcore-$arch-$VERSION"
+# 并行构建 (发版链路加速批): 每架构一个独立子 shell —— 之间无共享可写状态,
+# 各写各的 zpcore-$arch-$VERSION 文件; wait 逐个收退出码聚合 FAILED。
+# 输出行可能交错 —— 每行带架构名前缀, 可读。
+build_one() {
+    _arch="$1"
+    _envs="$(go_env "$_arch")" || { echo "  ? 不认识的架构: $_arch"; return 1; }
+    _out="$DIST/zpcore-$_arch-$VERSION"
     # -trimpath: 不要把本机路径写进二进制 (别人反查得到你的目录结构, 也没必要)
     # -s -w:     去掉符号表, 路由器闪存寸土寸金
     # -X:        把版本号**注入**进去 —— 源码里不写第二遍 (写死过一次, 结果面板发 1.1.1、
     #            二进制自报 1.0.0, 真机排查时被它绕进去)
     # shellcheck disable=SC2086
-    if env GOOS=linux CGO_ENABLED=0 $envs "$GO" build -trimpath \
-        -ldflags "-s -w -X main.agentVersion=$VERSION" -o "$out" . ; then
-        gzip -9 -c "$out" > "$out.gz" && rm -f "$out"
+    if env GOOS=linux CGO_ENABLED=0 $_envs "$GO" build -trimpath \
+        -ldflags "-s -w -X main.agentVersion=$VERSION" -o "$_out" . ; then
+        gzip -9 -c "$_out" > "$_out.gz" && rm -f "$_out"
         # 产物自检: 这份 .gz 是要被发到路由器上解压执行的, "构建命令返回 0"不等于
         # "文件是对的"。注入的版本号必须真的在二进制里 (撤掉 -X 时构建照样成功,
         # 面板会一直发一个自报 dev 的件), 而且必须是 ELF、gzip 完整。
         _bad=""
-        gzip -t "$out.gz" 2>/dev/null || _bad="gzip 校验不过"
+        gzip -t "$_out.gz" 2>/dev/null || _bad="gzip 校验不过"
         [ -n "$_bad" ] || {
-            case "$(gunzip -c "$out.gz" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')" in
+            case "$(gunzip -c "$_out.gz" 2>/dev/null | head -c 4 | od -An -tx1 | tr -d ' \n')" in
                 7f454c46) ;;
                 *) _bad="解压后不是 ELF" ;;
             esac
         }
         [ -n "$_bad" ] || {
-            gunzip -c "$out.gz" 2>/dev/null | grep -q "$VERSION" || _bad="二进制里没有注入版本号 $VERSION"
+            gunzip -c "$_out.gz" 2>/dev/null | grep -q "$VERSION" || _bad="二进制里没有注入版本号 $VERSION"
         }
         if [ -n "$_bad" ]; then
-            printf '  ✗ %-9s 产物自检失败: %s\n' "$arch" "$_bad"
-            rm -f "$out.gz"
-            FAILED=1
-            continue
+            printf '  ✗ %-9s 产物自检失败: %s\n' "$_arch" "$_bad"
+            rm -f "$_out.gz"
+            return 1
         fi
-        printf '  ✓ %-9s %s KB (压缩后, 自检通过)\n' "$arch" "$(( $(wc -c < "$out.gz") / 1024 ))"
-    else
-        printf '  ✗ %-9s 构建失败\n' "$arch"
-        FAILED=1
+        printf '  ✓ %-9s %s KB (压缩后, 自检通过)\n' "$_arch" "$(( $(wc -c < "$_out.gz") / 1024 ))"
+        return 0
     fi
+    printf '  ✗ %-9s 构建失败\n' "$_arch"
+    return 1
+}
+FAILED=0
+PIDS=""
+for arch in $TARGETS; do
+    build_one "$arch" &
+    PIDS="$PIDS $!"
+done
+for pid in $PIDS; do
+    wait "$pid" || FAILED=1
 done
 
 # 旧版本制品必须**删掉**, 不能留: 面板按 AGENT_VERSION 挑文件, 旧件留在仓库里只会
