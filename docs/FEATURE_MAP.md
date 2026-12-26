@@ -52,7 +52,7 @@
 | 初始化与登录（引导令牌、三输入、会话） | `views/setup.js` | `routes/panel.py`（/api/setup:7、/api/login:214）、`account.py`、`crypto.py`、`config/store.py` | `test_panel.py`、`test_security_upgrades.py`、`test_frontend_behavior.py`（引导令牌 URL 清理:295） | `scripts/auth_ui_check.cjs` |
 | 仪表盘与巡检条 | `views/dashboard.js`、`views/triage.js` | `GET /api/dashboard`（panel.py:739）、triage 零额外 API | `test_ui_redesign.py`（main/dashboard/triage 接线:54,125） | `scripts/browser_check.cjs` |
 | KPI 卡片差分渲染（setHtml 签名守卫） | `lib/dom.js`（setHtml:19）、`views/status.js`（renderKpis:249/renderLatSpark:353） | 纯前端；`lib/api.js` markDisconnected:90 共享同一缓存 | `test_ui_redesign.py`（test_kpi_diff_render_guard） | `scripts/kpi_diff_check.cjs`（MutationObserver 零重建 + 阳性对照） |
-| 节点与协议（Xray/Hysteria2/共享 443） | `views/status.js` | `xray_config.py`、`hysteria_config.py`、`nginx_config.py`、`apply.py`（生成→真校验→重载闭环） | `test_panel.py`、`test_real_kernel_policy.py`、`test_hysteria_congestion.py`、`test_hardening_v540.py`、`test_reality_compatibility.py` | `scripts/verify.py`、`scripts/real_kernel_check.py`、CI 真内核门禁（check.yml:25-34 下载真实二进制） |
+| 节点与协议（Xray/Hysteria2/共享 443） | `views/status.js` | `xray_config.py`、`hysteria_config.py`、`nginx_config.py`、`apply.py`（生成→真校验→重载闭环） | `test_panel.py`、`test_real_kernel_policy.py`、`test_hysteria_congestion.py`、`test_hardening_v540.py`、`test_reality_compatibility.py` | `scripts/verify.py`、`scripts/real_kernel_check.py`、CI 真内核门禁（check.yml:134 下载真实二进制） |
 | dae 性能模式 | `views/traffic.js`（系统卡片） | `dae_config.py` | `test_network_performance.py`、`test_audit_fixes.py` | `scripts/router_install_check.py`（四档数据面一致性矩阵） |
 | 订阅与分享（三格式、三档模板、二维码） | `views/traffic.js`、`views/clients.js` | `share_links.py`（模板:91、simulate_match:367、订阅 URL:2143）、`GET /sub/{token}`（panel.py:1357）、`POST /api/routing/preview`（:1253） | `test_routing_preview.py`、`test_client_profiles.py`、`test_leak_protection.py` | `scripts/clients_check.cjs`、`client_profiles_check.cjs` |
 | 流量统计 | `views/traffic.js` | Xray Stats API（仅 127.0.0.1）、Hysteria 2 统计 API（v5.4.0 接入）、`subscription-userinfo` 头 | `test_hardening_v540.py`、`test_nginx_logging.py` | — |
@@ -82,7 +82,7 @@
 | zpcore（Go 控制面） | `client/agent/main.go`（agentVersion 构建期注入，唯一来源 `router_client.py:2359 AGENT_VERSION`）、`serve.go`（zp_ui cookie:213）、`exchange.go` | go test（CI router job）、`test_devices.py:1791`（单源守卫） |
 | runtime 脚本 | `client/runtime/`（agent.sh、cli、perf.sh、live.sh、tunfw.sh 等 12 个） | `test_runtime_scripts.py`、`test_tls_log_regressions.py`、`test_upgrade_performance.py`、`test_router_proxy_contract.py` |
 | LuCI 界面 | `client/luci/`（cgi、app.js 等 7 个文件） | `test_router_proxy_contract.py:77-112`、`test_router_onboarding.py` |
-| 安装演练 | `scripts/router_install_check.py`（真 shell 跑安装脚本，四类机器/本机覆盖/revert 比对/zpcore 真跑/四档数据面矩阵；214 项） | CI drill job（check.yml:103-117，当前 continue-on-error） |
+| 安装演练 | `scripts/router_install_check.py`（真 shell 跑安装脚本，四类机器/本机覆盖/revert 比对/zpcore 真跑/四档数据面矩阵；214 项） | CI drill job（check.yml:239-272，当前 continue-on-error） |
 
 ### 2.3 macOS 客户端（macos/）
 
@@ -114,7 +114,7 @@
 | `PINNED_PERF/CORE_VERSION` + `PINNED_SHA256` | `router_client.py:587-588,515`（mihomo v1.19.34 / dae v2.1.1 摘要表） | ✗ 刻意 | `verify_asset` 一致性检查（router_client.py:593-599） |
 | main.go `agentVersion` | `client/agent/main.go:34` | ✗ 设计为 "dev" | 构建期注入（test_devices.py 守卫） |
 | SHA256SUMS | 仓库根（`scripts/gen_sha256sums.sh` 生成；范围不含 docs/） | bump 时重建 | test_second_pass + CI lint |
-| 发布流程 | `scripts/bump_version.py` / `scripts/release.py`（推 main→tag→CI 绿→线上可见） | — | CI lint 覆盖三脚本 ruff（check.yml:46） |
+| 发布流程 | `scripts/bump_version.py` / `scripts/release.py`（推 main→tag→CI 绿→线上可见） | — | CI lint 覆盖三脚本 ruff（check.yml:163） |
 
 内核钉版与 main.go 不并入 version.json 的原因: 它们语义是「跟踪上游发布」与「构建期注入」，
 与面板自身版本号不同类，且各自已有独立一致性守卫；并入反而让 shell/Go 侧多一个 JSON 解析依赖。
@@ -134,21 +134,21 @@ zeroproxy/
 │   │                        #   geodata/share_links/chain/chain_quic/router_client/devices/...
 │   │   └── client/          # 路由器端：router-install.sh、agent/(Go zpcore)、runtime/、luci/
 │   ├── static/              # 零构建前端（JS 15,619 行 / CSS 2,916 行）：app/{lib,views,style}
-│   ├── tests/               # pytest 35 文件（913 passed + 17 skipped，2026-12-24 实测）
+│   ├── tests/               # pytest 35 文件（993 passed + 17 skipped，2026-12-26 实测）
 │   └── requirements*.lock   # 运行时/开发依赖锁（CI 有漂移检查）
 ├── macos/                   # Swift 客户端（Sources 5,564 行 + Tests 481 行 XCTest）+ dist/ 制品
 ├── scripts/                 # 27 个：发布(bump/release/gen_sha256sums)、演练(router_install_check/
 │                            #   upgrade_sim/verify/real_kernel_check)、浏览器验收(*.cjs)、构建(build-*)
 ├── systemd/                 # 服务单元（zeroproxy/hysteria2/xray/wg-userspace）
-└── .github/workflows/check.yml  # CI：python(3.10/3.12+真内核)/lint/router/shell/drill/swift
+└── .github/workflows/check.yml  # CI：changes 分区门控 + python(3.10/3.12+真内核)/lint/router/shell/drill/swift/windows-test/windows-package
 ```
 
 ## 5. 测试与演练入口（怎么验）
 
 ```bash
-# 内环（本地全绿基线：913 passed + 17 skipped，2026-12-24 实测）
+# 内环（本地全绿基线：993 passed + 17 skipped，2026-12-26 实测）
 .venv/bin/pytest backend/tests -q
-.venv/bin/ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py
+.venv/bin/ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py scripts/sync_versions.py
 .venv/bin/mypy backend/zeroproxy/
 (cd backend/zeroproxy/client/agent && go test ./...)
 shellcheck -S warning install.sh upgrade.sh uninstall.sh dev.sh \

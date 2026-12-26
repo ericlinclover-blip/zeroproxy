@@ -36,10 +36,12 @@ permissions:
   contents: read
 
 # 同 ref 连续 push 只保留最新 run (发版链路加速: 省 macOS/Windows runner 排队时间)。
+# 组名含 event_name: dispatch 与 push 各占一组 —— dispatch 不会误杀在跑的门禁 run
+# (反向亦然; 两组 job 集合不重叠, 并行无冲突)。review-fix 第二轮。
 # 与 release.py step_ci 的交互已核: step_ci 按 headSha 匹配最新 run 且要求
 # conclusion==success —— 同 commit 重推会留下 cancelled run 时发布如实失败 (不静默)。
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
