@@ -6037,3 +6037,25 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - **P0-07**：`/c/agent/bin/{arch}` 改为非阻塞后台异步拉取（503 `Retry-After` + 60–300s 指数退避负缓存 + `configured` & `RELEASE_ARCHES` 守卫 + 32 MiB 下载硬上限），消除匿名线程池耗尽 DoS。
   - **P0-08**：`core_update` 直连 `github.com` 优先，摘要仅信官方直连源，仅凭第三方反代不可达官方锚点时 fail-closed 拒绝安装并给出明确中文错误文案；同步收紧 `update.py` 版本号正则。
 - **版本**: 面板 5.4.15 → **5.4.16**；Mac 客户端 1.3.10 → **1.3.11**；Windows 客户端 1.0.2 → **1.0.3**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.15 线见 §8.225。
+
+
+### 8.227 v5.4.17: Wave 1 安全清理 + Wave 2-B 全部 P1 与性能闭环（全部 31 项 P1 清零）(Mac v1.3.12 / Windows v1.0.4) (2026-12-26)
+- **背景**: 承接 Wave 2-A（`v5.4.16` 止血 P0-01~08 + P1-21/25/31），本版合入 Wave 1 安全清理与 Wave 2-B 剩余 28 项 P1 修复及 3 项热点性能优化（`PERF-1/3/4`），实现 Wave 0 审计报告全部 **8 项 P0 + 31 项 P1** 100% 闭环。
+- **Wave 1 安全清理（零业务语义变更）**:
+  - 清理跟踪死文件（`backend/static/app/lib/raf.js`、`windows/src-tauri/src/core/format.rs`）、跨 Python/Rust 死代码与重复依赖（移除 `windows/src-tauri` 冗余 `anyhow` 依赖，保留 `qrcode[pil]`）；删除过期 `analysis.md` 与 2 份已损坏 `.mjs` 检查脚本，将 26 篇历史快照文档归档至 `docs/archive/` 并更新 `docs/INDEX.md`。
+  - 修复 14 条 ShellCheck 0.12.0 警告（`SC2336` `cp -R`、`SC2337` here-string 消 `pipefail+grep -q` 竞态）；AST 全量补齐 `config/audit.py` 缺失的 18 个审计动作与风险标；`main.py` 三大后台循环异常改记 stderr；`cli.py` 修正 12 位密码提示、用户名 EOF 处理与 `z 3` 语义对齐。
+- **后端核心与路由 P1-01 ~ P1-13 + PERF-1/3/4** (`main.py`, `services.py`, `apply.py`, `config/store.py`, `security_routes.py`, `update.py`, `core_update.py`, `ai_core.py`, `chain_quic.py`, `devices.py`, `share_links.py`, `geodata.py`, `router_client.py`, `routes/*`):
+  - **P1-01**：`_cert_once()` 合并写回新证书并仅在路径/类型变更时触发 `reapply`，marker 记旧 `not_after` 防永久锁死；自签重签按 `XRAY_NODE_IDS` 重启 Xray 并汇总返回状态；`ensure_cert_files` 与 `cert_days_left` 回读磁盘真实 398 天 `not_after`。
+  - **P1-02**：`data_dir` 收紧 `0700`，`state.db` 预建 `0600` + `journal_mode=DELETE` 消除 0644 暴露窗口与 WAL mtime 漂移；`write_bootstrap_token` 原子 0600；`initialization_traces()` 纳入 `state_db`。
+  - **P1-03 + PERF-4**：5 个高敏安全端点统一接入防爆破限流（429 + `Retry-After`）与失败审计；60 万轮 PBKDF2 与 `_dashboard_body()` 全部移出 `config.locked()` 锁外。
+  - **P1-04**：面板与内核升级共用 `update.lock` `flock` 原子 `claim_job()`，unit 名加纳秒 + UUID 后缀防同秒碰撞。
+  - **P1-05 + PERF-3**：`apply._main()` 读完即释 `config.locked()` 再 `reapply` 并对 `OperationBusy` 短重试；失败回滚无条件先恢复磁盘旧配置；`ufw` 仅放行差集端口、Linux `udp_port_listening` 不回退 `lsof`、`timedatectl` 按进程只跑一次。
+  - **P1-06 / P1-07 / P1-08 (PERF-1) / P1-09**：去 4 处 `devices.find or {}` 死分支（统一 404）；`/api/reality/auto-dest` 四合一修复；`shadow_metrics()` 改 $O(M\log M)$ 排序秩和法（Mann-Whitney U）；`chain_quic` 加 `_SYNC_LOCK` 且 `_spawn` 先登记 `_PROCS` 再落 `.pid`。
+  - **P1-10 ~ P1-13**：`config_rev()` 纳 `ai.preferred_node`/`subscription_rev`、Clash `_groups_for` 保留 AI 首选主节点；全项目统一锁序 `_APPLY_RUN_LOCK → wireguard.operation() → config.locked()`（非阻塞保持 409）且 `restore()` 失败回滚重跑 `_reapply(original)`；`geodata.auto_tick()` 默认 `validate=True`；`btf_sums_lookup()` 未命中按 TTL 刷新。
+- **运维脚本与 CI 门禁 P1-14 ~ P1-20** (`install.sh`, `upgrade.sh`, `uninstall.sh`, `.github/workflows/check.yml`, `scripts/release.py`, `backend/tests/test_protocol_hardening.py`):
+  - `install.sh` SSH 守卫 fail-closed（缺清单保持 `ZP_SELF_OK=0`）并默认锁最新稳定 tag；`upgrade.sh` 修复 `ZP_NO_RESTART=1` 误判回滚并新增 `MUTATED=0` 阶段守卫防止下载/校验失败破坏现网；`uninstall.sh` 增 `$ZP_HOME` 危险路径护栏并改 `sys.argv[1]` 传参。
+  - `check.yml` 升级 `drill` 为硬门禁（去 `continue-on-error`）、`python` 作业补齐官方 Linux `sing-box` + `mihomo` 解锁全量真内核测试、`windows` filter 纳入 `share_links.py`/`clients.py`、`push: branches: [main]` 消除 tag 空跑；`release.py` `step_ci()` 增 `--event push` 并拒全跳过空跑。
+- **桌面端核心运行时 P1-22 ~ P1-24、P1-26 ~ P1-30** (`macos/Sources/ZeroProxyMac/Services/*`, `windows/src-tauri/src/*`):
+  - **macOS (v1.3.12)**：TUN 分离独立 cache/log + 冷启孤儿回收 + `ps comm` 校验与 `SIGKILL` 升级（`P1-22`）；`ConnectionController` 异步串行 `withOpLock` + 冷启代理清理同步 + 断连防复活（`P1-23`）；先落位 `.connected` 再刷遥测（`P1-24`）；`SingBoxEngine` `NSLock` + 首帧归零退避 + `NetworkWatcher` 串行队列（`P1-26`）；保留服务端 AI 默认选路（`P1-10`）；250 MiB 流式 SHA-256 + `downloadPath` + `codesign --strict` + `swap.sh` 超时中止（`P1-29`）。
+  - **Windows (v1.0.4)**：先 `Connected` 再刷遥测（`P1-24`）；`iphlpapi` 物理网卡枚举过滤 Wintun/TUN 且 `down` 不误触探测（`P1-27`）；补 `PBT_APMRESUMEAUTOMATIC (18)` + 原子 `swap(false)` + 异步线程恢复 + 2 MiB 轮转服务文件日志 `%PROGRAMDATA%\ZeroProxy\service.log`（`P1-28`）；分块流式下载（<=256 MiB）+ 流式 SHA-256 + 拉起 NSIS 前停核拆代理并 `app.exit(0)`（`P1-29`）；重配对/`Revoked` 统一持 `op_lock` 清 `cached-singbox.json`、`hot_reload_config` 显式区分 `Revoked`（`P1-30`）。
+- **版本**: 面板 5.4.16 → **5.4.17**；Mac 客户端 1.3.11 → **1.3.12**；Windows 客户端 1.0.3 → **1.0.4**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.16 线见 §8.226。
