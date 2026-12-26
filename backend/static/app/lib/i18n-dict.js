@@ -2335,6 +2335,14 @@ export const DICT = Object.freeze({
   "延迟抖动": "Jitter",
   "基线偏离": "Baseline drift",
   "时段节律": "Time cycle",
+  // ---- v5.4.12 连接场融合重构 ----
+  "AI 枢纽": "AI Hub",
+  "AI 核心枢纽": "AI Core Hub",
+  "AI 影子枢纽": "AI Shadow Hub",
+  "AI 预警枢纽": "AI Alert Hub",
+  "直通枢纽": "Direct Hub",
+  "节点神经元列表": "Node neuron list",
+  "服务异常": "Service error",
 });
 
 export const PATTERNS = Object.freeze([

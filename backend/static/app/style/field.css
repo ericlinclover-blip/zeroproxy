@@ -737,12 +737,12 @@ input, select, textarea {
   isolation: isolate;
   padding: 22px 26px 20px;
   color: var(--field-ink);
-  background-color: var(--field);
+  background-color: #070b14;
   background-image:
-    radial-gradient(ellipse 68% 58% at 18% 12%, rgba(56, 189, 248, 0.22), transparent 64%),
-    radial-gradient(ellipse 60% 52% at 86% 88%, rgba(99, 102, 241, 0.20), transparent 64%),
-    radial-gradient(var(--field-grid) 1px, transparent 1px);
-  background-size: 100% 100%, 100% 100%, 24px 24px;
+    radial-gradient(ellipse 58% 48% at 22% 14%, rgba(56, 189, 248, 0.09), transparent 64%),
+    radial-gradient(ellipse 52% 46% at 84% 86%, rgba(99, 102, 241, 0.08), transparent 64%),
+    radial-gradient(rgba(148, 163, 184, 0.09) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px;
   display: flex; flex-direction: column;
 }
 .field-caption {
@@ -767,82 +767,268 @@ input, select, textarea {
 }
 .field-summary { font-size: 12.5px; color: var(--field-muted); margin: 0; max-width: 540px; }
 
-/* Exact SVG 800x230 alignment preserved + living optical signal flow */
+/* Unified Neural-Path Topology (v5.4.12): Device -> AI Core -> 5 Neurons -> Egress */
 @keyframes zp-wire-flow {
   from { stroke-dashoffset: 24; }
   to { stroke-dashoffset: 0; }
 }
 @keyframes zp-dot-ripple {
-  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.50); }
-  70% { box-shadow: 0 0 0 10px rgba(56, 189, 248, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.42); }
+  70% { box-shadow: 0 0 0 9px rgba(56, 189, 248, 0); }
   100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
 }
 @keyframes zp-dot-ripple-ok {
-  0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.50); }
-  70% { box-shadow: 0 0 0 10px rgba(74, 222, 128, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+  0% { box-shadow: 0 0 0 0 rgba(46, 230, 168, 0.42); }
+  70% { box-shadow: 0 0 0 9px rgba(46, 230, 168, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(46, 230, 168, 0); }
 }
 
 .field-topology {
-  position: relative; height: 176px; min-height: 176px;
-  margin: 8px 0 24px; flex: none;
+  position: relative;
+  display: grid;
+  grid-template-columns: 122px minmax(112px, 0.95fr) minmax(224px, 266px) 138px;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 44px;
+  min-height: 368px;
+  margin: 14px 0 18px;
+  padding: 12px 4px;
+  flex: 1 0 auto;
+  isolation: isolate;
 }
-.field-wires { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.field-wires path { fill: none; stroke-width: 1.7px; vector-effect: non-scaling-stroke; }
-.wire-back { stroke: rgba(148, 163, 184, 0.22); }
-.field-wires .wire-device { stroke: var(--field-muted); opacity: 0.55; stroke-dasharray: 3 5; }
-.field-wires .wire-main {
-  stroke: var(--field-accent); opacity: 0.9;
-  stroke-dasharray: 6 6;
-  animation: zp-wire-flow 1.3s linear infinite;
+.field-stage {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
 }
-.field-wires .wire-alternate { stroke: rgba(148, 163, 184, 0.35); stroke-dasharray: 3 7; opacity: 0.6; }
-[data-state="verified"] .wire-main {
-  stroke: var(--field-ok); stroke-dasharray: none; opacity: 1; stroke-width: 2.3px;
-  filter: drop-shadow(0 0 8px rgba(74, 222, 128, 0.52));
-  animation: none;
+.stage-core { align-items: center; }
+.stage-nodes { gap: 8px; }
+
+.ai-hub {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  pointer-events: none;
 }
-[data-state="failed"] .wire-main { stroke: var(--field-err); opacity: 0.95; animation: none; }
-[data-state="off"] .wire-main { stroke: rgba(148, 163, 184, 0.38); opacity: 0.5; animation: none; }
+.ai-hub-anchor {
+  display: block;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+}
+.ai-hub-tag {
+  font: 600 9.5px var(--mono);
+  letter-spacing: 0.1em;
+  color: var(--field-muted);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
 
 .field-hop {
-  position: absolute; width: 30%; color: var(--field-ink);
-  border: 0; padding: 12px 8px 6px;
-  text-align: left; background: none; font-family: inherit;
+  position: relative;
+  width: 100%;
+  color: var(--field-ink);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 10px 12px;
+  text-align: left;
+  background: rgba(11, 17, 32, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-family: inherit;
   border-radius: 12px;
-  transition: box-shadow 0.18s var(--ease), background 0.18s var(--ease);
+  transition: border-color 0.2s var(--ease), background 0.2s var(--ease), box-shadow 0.2s var(--ease);
 }
 button.field-hop { cursor: pointer; }
 button.field-hop:hover {
-  background: rgba(255, 255, 255, 0.06);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  background: rgba(18, 27, 48, 0.92);
+  border-color: rgba(125, 211, 252, 0.34);
 }
 button.field-hop:hover strong { color: var(--field-accent); }
-.field-hop strong { display: block; font-size: 15px; font-weight: 650; margin: 4px 0 2px; overflow-wrap: anywhere; }
+.field-hop strong { display: block; font-size: 13.5px; font-weight: 650; margin: 3px 0 2px; overflow-wrap: anywhere; }
 .field-hop small { color: var(--field-muted); font: 10.5px var(--mono); display: block; overflow-wrap: anywhere; }
-.hop-index { font: 600 9px var(--mono); letter-spacing: 0.08em; color: var(--field-muted); }
-.hop-status { display: block; margin-top: 4px; font-size: 10.5px; color: var(--field-muted); }
-.field-dot {
-  position: absolute; top: 0; left: 0; transform: translate(-50%, -50%);
-  width: 11px; height: 11px; border-radius: 50%;
-  background: var(--field); border: 2px solid var(--field-accent);
-  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.18);
-}
-.hop-device { left: calc(100% * 65 / 800); top: calc(100% * 150 / 230); }
-.hop-entry { left: calc(100% * 320 / 800); top: calc(100% * 70 / 230); }
-.hop-exit { left: calc(100% * 570 / 800); top: calc(100% * 130 / 230); width: 28%; }
+.hop-index { display: block; font: 600 9px var(--mono); letter-spacing: 0.08em; color: var(--field-muted); }
+.hop-status { display: block; margin-top: 3px; font-size: 10.5px; color: var(--field-muted); }
 
-.field-hop[aria-pressed="true"] strong { color: var(--field-accent); text-decoration: underline; text-underline-offset: 4px; }
+/* 锚点紧贴对应边沿: 01 右缘出 → AI 核心 → 5 节点左右缘 → 03 左缘入 */
+.field-dot {
+  position: absolute;
+  width: 10px; height: 10px; border-radius: 50%;
+  background: #070b14; border: 2px solid var(--field-accent);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.14);
+}
+.hop-device .field-dot { right: -6px; top: 50%; transform: translateY(-50%); }
+.hop-exit .field-dot { left: -6px; top: 50%; transform: translateY(-50%); }
+.hop-entry {
+  padding: 2px 4px 6px 20px;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 0;
+  border-radius: 6px;
+}
+.hop-entry:hover {
+  background: rgba(255, 255, 255, 0.04);
+  border: 0;
+}
+.hop-entry[aria-pressed="true"] {
+  border: 0;
+  box-shadow: none;
+}
+.hop-entry .field-dot { left: 4px; top: 9px; transform: none; width: 7px; height: 7px; }
+.hop-entry .hop-index { display: inline; margin-right: 6px; }
+.hop-entry strong { display: inline; font-size: 11.5px; font-weight: 600; margin: 0; }
+.hop-entry small, .hop-entry .hop-status { font-size: 10px; display: inline; }
+.hop-entry small::before { content: " · "; opacity: 0.55; }
+.hop-entry .hop-status::before { content: " · "; opacity: 0.55; }
+
+/* 5 节点神经元嵌在神经网中: 左缘入点 + 健康激活环 + 贴合标签 + 右缘出点 */
+.field-neurons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.field-neuron {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px 9px 18px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(10, 16, 30, 0.82);
+  color: var(--field-ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s var(--ease), background 0.2s var(--ease), box-shadow 0.2s var(--ease);
+}
+.field-neuron:hover {
+  background: rgba(17, 26, 46, 0.94);
+  border-color: rgba(125, 211, 252, 0.36);
+}
+.field-neuron.is-selected {
+  background: rgba(18, 30, 54, 0.94);
+  border-color: rgba(125, 211, 252, 0.48);
+  box-shadow: 0 0 0 1px rgba(125, 211, 252, 0.16);
+}
+.field-neuron[data-health="failed"] {
+  border-color: rgba(255, 77, 94, 0.38);
+  background: rgba(34, 12, 20, 0.72);
+}
+.field-neuron[data-health="alert"] {
+  border-color: rgba(255, 77, 94, 0.46);
+}
+.field-neuron[data-health="warn"] {
+  border-color: rgba(255, 176, 32, 0.36);
+}
+.field-neuron[data-health="off"] {
+  opacity: 0.5;
+}
+.neuron-dot, .neuron-out {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.neuron-dot {
+  left: -5px;
+  width: 10px; height: 10px;
+  background: #070b14;
+  border: 2px solid #7fb2e5;
+}
+.neuron-out {
+  right: -4px;
+  width: 7px; height: 7px;
+  background: #070b14;
+  border: 1.5px solid rgba(148, 163, 184, 0.45);
+}
+.field-neuron[data-health="healthy"] .neuron-dot { border-color: #2ee6a8; background: #0d2b24; }
+.field-neuron[data-health="healthy"] .neuron-out { border-color: rgba(46, 230, 168, 0.72); }
+.field-neuron[data-health="warn"] .neuron-dot { border-color: #ffb020; background: #2c200b; }
+.field-neuron[data-health="warn"] .neuron-out { border-color: rgba(255, 176, 32, 0.72); }
+.field-neuron[data-health="alert"] .neuron-dot,
+.field-neuron[data-health="failed"] .neuron-dot { border-color: #ff4d5e; background: #2e0f17; }
+.field-neuron[data-health="alert"] .neuron-out,
+.field-neuron[data-health="failed"] .neuron-out { border-color: rgba(255, 77, 94, 0.7); }
+.field-neuron[data-health="off"] .neuron-dot { border-color: rgba(148, 163, 184, 0.4); }
+
+/* 节点健康环 = 激活强度 (同心贴合 .neuron-dot) */
+.neuron-ring {
+  position: absolute;
+  left: -10px; top: 50%;
+  width: 20px; height: 20px;
+  margin-top: -10px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  pointer-events: none;
+  opacity: var(--act, 0.35);
+  transition: opacity 0.25s var(--ease), transform 0.25s var(--ease);
+}
+.field-neuron[data-health="healthy"] .neuron-ring { border-color: rgba(46, 230, 168, 0.7); }
+.field-neuron[data-health="shadow"] .neuron-ring { border-color: rgba(127, 178, 229, 0.55); }
+.field-neuron[data-health="warn"] .neuron-ring { border-color: rgba(255, 176, 32, 0.78); }
+.field-neuron[data-health="alert"] .neuron-ring,
+.field-neuron[data-health="failed"] .neuron-ring { border-color: rgba(255, 77, 94, 0.85); }
+.field-neuron.is-selected .neuron-ring { transform: scale(1.18); opacity: 0.92; }
+
+.neuron-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.neuron-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--field-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.neuron-meta {
+  font: 10px var(--mono);
+  color: var(--field-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.neuron-badge {
+  flex-shrink: 0;
+  font: 600 10.5px var(--mono);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--field-muted);
+  white-space: nowrap;
+}
+.field-neuron[data-health="healthy"] .neuron-badge { background: rgba(46, 230, 168, 0.12); color: #5ef2c2; }
+.field-neuron[data-health="warn"] .neuron-badge { background: rgba(255, 176, 32, 0.14); color: #ffc554; }
+.field-neuron[data-health="alert"] .neuron-badge,
+.field-neuron[data-health="failed"] .neuron-badge { background: rgba(255, 77, 94, 0.16); color: #ff7a87; }
+
+.field-hop[aria-pressed="true"] {
+  border-color: rgba(125, 211, 252, 0.45);
+  box-shadow: 0 0 0 1px rgba(125, 211, 252, 0.16);
+}
+.field-hop[aria-pressed="true"] strong { color: var(--field-accent); }
 .field-hop[aria-pressed="true"] .field-dot {
   background: var(--field-accent);
-  animation: zp-dot-ripple 2.2s var(--ease-out) infinite;
+  animation: zp-dot-ripple 2.4s var(--ease-out) infinite;
 }
 .field-hop[data-state="unknown"] .field-dot { border-color: var(--field-muted); }
 .field-hop[data-state="failed"] .field-dot { border-color: var(--field-err); }
 .field-hop[data-state="off"] .field-dot { border-color: rgba(148, 163, 184, 0.45); }
 [data-state="verified"] .field-hop[aria-pressed="true"] .field-dot {
   background: var(--field-ok); border-color: var(--field-ok);
-  animation: zp-dot-ripple-ok 2.2s var(--ease-out) infinite;
+  animation: zp-dot-ripple-ok 2.4s var(--ease-out) infinite;
 }
 
 .field-metrics {
@@ -1169,34 +1355,40 @@ dialog.modal-mask:not([open]) { display: none; }
   .field-toolbar { margin-top: 12px; }
   .field-toolbar select { flex-basis: 100%; font-size: 16px; min-height: 44px; }
 
-  /* Preserve exact mobile vertical topology alignment geometry (<= 0.1px error) */
-  .field-topology { height: 270px; min-height: 270px; flex: none; margin: 18px 0 14px; }
-  .field-wires { display: none; }
-  .field-topology::before {
-    content: ""; position: absolute;
-    left: calc(13px / 2); top: calc(6px + 13px / 2);
-    bottom: calc(100% - 184px - 6px - 13px / 2);
-    transform: translateX(-50%);
-    border-left: 1px dashed rgba(148, 163, 184, 0.45);
+  /* 移动端 4 阶纵向神经拓扑栈 (零横滚 / 44px 触控 / ≥12px 字体) */
+  .field-topology {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    height: auto;
+    min-height: 0;
+    margin: 14px 0;
+    padding: 0;
   }
-  #connection-field .field-topology::before { border-left: 1px dashed rgba(148, 163, 184, 0.45); }
-  .field-topology::after {
-    content: ""; position: absolute;
-    left: calc(13px / 2); top: calc(88px + 6px + 13px / 2);
-    height: 96px; transform: translateX(-50%);
-    border-left: 1px dashed rgba(148, 163, 184, 0.45); pointer-events: none;
+  .field-ai-canvas { display: none; }
+  .stage-core { align-items: stretch; }
+  .ai-hub {
+    flex-direction: row;
+    justify-content: center;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(127, 178, 229, 0.24);
+    background: rgba(11, 17, 32, 0.85);
   }
-  [data-state="verified"] .field-topology::before,
-  [data-state="verified"] .field-topology::after { border-left: 2px solid var(--field-ok); }
-  [data-state="failed"] .field-topology::before,
-  [data-state="failed"] .field-topology::after { border-color: var(--field-err); }
-  .field-hop, .hop-exit { position: absolute; left: 0; width: 100%; padding: 0 0 0 30px; min-height: 68px; border: 0; }
-  .hop-device { top: 0; }
-  .hop-entry { top: 88px; }
-  .hop-exit { top: 184px; }
-  .field-dot { top: 6px; transform: none; width: 13px; height: 13px; }
-  .field-hop strong { font-size: 16px; margin: 2px 0; }
+  .ai-hub-anchor { width: 10px; height: 10px; background: #7fb2e5; }
+  .ai-hub-tag { font-size: 12px; }
+  .field-hop { width: 100%; min-height: 48px; padding: 10px 12px 10px 30px; }
+  .hop-device .field-dot, .hop-exit .field-dot, .hop-entry .field-dot {
+    left: 11px; right: auto; top: 17px; transform: none; width: 10px; height: 10px;
+  }
+  .field-hop strong { font-size: 15px; margin: 2px 0; }
   .field-hop small { font-size: 12px; }
+  .field-neuron { min-height: 44px; padding: 10px 12px 10px 36px; }
+  .neuron-dot { left: 12px; }
+  .neuron-ring { left: 7px; }
+  .neuron-out { display: none; }
+  .neuron-name, .neuron-meta, .neuron-badge { font-size: 12px; }
 
   .field-metrics { gap: 8px; }
   .field-metrics strong { font-size: 12px; }
@@ -1268,42 +1460,40 @@ dialog.modal-mask:not([open]) { display: none; }
   .first-device-actions .btn { width: 100%; justify-content: center; }
 }
 
-/* ---------- AI 神经核心层 (Phase 0 + Wave 1 F7 降噪 & 五大真实数据可视化升级) ---------- */
+/* ---------- AI 神经核心层 (v5.4.12 融合神经路径画布 + F7 降噪) ---------- */
 .field-ai-canvas {
   position: absolute; inset: 0;
   width: 100%; height: 100%;
-  z-index: -1;
+  z-index: 0;
   pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.6s var(--ease);
+  opacity: 1;
 }
-.connection-field.ai-layer-on .field-ai-canvas { opacity: 1; }
 
-/* 节点健康光环 (02 / ENTRY): 与 .field-dot 同心叠加, 仅 AI 层启用且有真实数据时点亮 */
+/* 节点健康光环 (02 / ENTRY 聚焦头): 与 .hop-entry .field-dot 同心叠加 */
 @keyframes zp-health-ring {
-  0%, 100% { transform: scale(1); opacity: 0.78; }
-  50% { transform: scale(1.65); opacity: 0.14; }
+  0%, 100% { transform: scale(1); opacity: 0.72; }
+  50% { transform: scale(1.55); opacity: 0.14; }
 }
 .hop-health-ring {
   position: absolute;
-  left: 0; top: 0;
-  width: 24px; height: 24px;
-  margin: -12px 0 0 -12px;
+  left: 7.5px; top: 12.5px;
+  width: 18px; height: 18px;
+  margin: -9px 0 0 -9px;
   border-radius: 50%;
-  border: 2px solid transparent;
+  border: 1.5px solid transparent;
   pointer-events: none;
   opacity: 0;
 }
 .connection-field.ai-layer-on .hop-health-ring.ring-live {
-  opacity: 0.85;
+  opacity: 0.8;
   animation: zp-health-ring var(--ring-dur, 4s) ease-in-out infinite;
 }
-.hop-health-ring.ring-ok { border-color: #2ee6a8; box-shadow: 0 0 12px rgba(46, 230, 168, 0.45); }
-.hop-health-ring.ring-warn { border-color: #ffb020; box-shadow: 0 0 12px rgba(255, 176, 32, 0.45); }
-.hop-health-ring.ring-bad { border-color: #ff4d5e; box-shadow: 0 0 12px rgba(255, 77, 94, 0.5); }
-.hop-health-ring.ring-shadow { border-color: #7fb2e5; box-shadow: 0 0 10px rgba(127, 178, 229, 0.35); }
+.hop-health-ring.ring-ok { border-color: #2ee6a8; box-shadow: 0 0 8px rgba(46, 230, 168, 0.35); }
+.hop-health-ring.ring-warn { border-color: #ffb020; box-shadow: 0 0 8px rgba(255, 176, 32, 0.35); }
+.hop-health-ring.ring-bad { border-color: #ff4d5e; box-shadow: 0 0 8px rgba(255, 77, 94, 0.4); }
+.hop-health-ring.ring-shadow { border-color: #7fb2e5; box-shadow: 0 0 6px rgba(127, 178, 229, 0.28); }
 @media (max-width: 600px) {
-  .hop-health-ring { left: 6.5px; top: 12.5px; margin: -12px 0 0 -12px; }
+  .hop-health-ring { left: 15px; top: 21px; margin: -10px 0 0 -10px; }
 }
 
 .field-ai-panel {

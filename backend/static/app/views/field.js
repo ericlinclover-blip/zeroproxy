@@ -89,10 +89,52 @@ export async function checkFieldRoute() {
   }
 }
 
+function renderNeurons(m) {
+  const box = $("#field-neurons");
+  if (!box) return;
+  const nodes = (S.dash?.nodes || []).filter((n) => !n.chain);
+  const validProbe = !!(S.probeData && probeMatchesRouting(S.dash, S.probeData));
+  const byId = new Map((validProbe ? (S.probeData.nodes || []) : []).map((p) => [p.node, p]));
+  const selectedId = m.kind === "node" && m.object ? m.object.id : "";
+
+  box.innerHTML = nodes.map((n) => {
+    const p = byId.get(n.id);
+    let health = "shadow";
+    let badge = "待测速";
+    if (!n.enabled) {
+      health = "off";
+      badge = "已停用";
+    } else if (p?.ok === false || n.service_state === "failed") {
+      health = "failed";
+      badge = p?.ok === false ? "握手失败" : "服务异常";
+    } else if (p?.ok === true) {
+      health = "healthy";
+      badge = p.ms != null ? `${Math.round(p.ms)}ms` : (p.kind === "udp" ? "UDP 监听" : "可达");
+    }
+    const sel = n.id === selectedId;
+    return `<button type="button" class="field-neuron${sel ? " is-selected" : ""}" data-neuron-id="${escAttr(n.id)}" data-health="${escAttr(health)}" aria-pressed="${sel}">` +
+      `<span class="neuron-ring" aria-hidden="true"></span>` +
+      `<span class="neuron-dot" aria-hidden="true"></span>` +
+      `<span class="neuron-main"><span class="neuron-name">${esc(n.name)}</span><span class="neuron-meta">${esc(n.transport || n.protocol || "—")} · ${esc(String(n.port || ""))}</span></span>` +
+      `<span class="neuron-badge">${esc(badge)}</span>` +
+      `<span class="neuron-out" aria-hidden="true"></span>` +
+      `</button>`;
+  }).join("");
+
+  box.querySelectorAll("[data-neuron-id]").forEach((btn) => {
+    btn.onclick = () => {
+      selection = `node:${btn.dataset.neuronId}`;
+      activeHop = "entry";
+      renderField();
+    };
+  });
+}
+
 export function renderField() {
   if (!S.dash || !$("#connection-field")) return;
   const m = currentModel(); selection = m.key || "";
-  // AI 神经核心层: 同步当前查看节点 (节点变化才刷新; AI 关/接口失败自动隐藏)
+  renderNeurons(m);
+  // AI 神经核心层: 先挂载 5 节点神经元再同步画布与健康环
   syncFieldAI(m.kind === "node" && m.object ? m.object.id : "");
   const root = $("#connection-field"); root.dataset.state = m.state;
   root.setAttribute("aria-busy", String(probing === selection));

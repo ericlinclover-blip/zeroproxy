@@ -1,21 +1,22 @@
-/** AI 神经核心层 (连接场 Phase 0 影子模式 + Wave 1 降噪与可视化升级)。
+/** AI 融合神经路径连接场引擎 (v5.4.12 重构 + F7 降噪纪律)。
  *
- *  严格纪律 (F7 + Eric 2026-12-26 可视化升级要求):
- *    - 零假动画: 流量粒子速度严格绑定真实实时速率 (0 B/s → 粒子完全静止);
- *      推理脉冲仅由真实 latest_infer_ts 前进触发, 禁止随机放电或无数据脉动。
- *    - F7 降噪硬门禁: 仅当后端 shadow.qualified === true (样本达标且 AUC 严
- *      格赢过规则基线) 时展示故障概率大数字、风险变色与切换建议; 未达标前
- *      中性展示「影子评估中」与 AUC vs 规则基线, 不误导用户。
- *    - 五大真实数据可视化层:
- *      1. 推理脉冲: latest_infer_ts 前进 → 全场扩散脉冲波 + 脉冲徽章时效
- *      2. 节点健康环: ENTRY 外圈呼吸环 (达标绑 prob; 未达标绑真实探活状态)
- *      3. 特征贡献: HealthNet.explain() 真实权重消融归因条
- *      4. 影子趋势: prob_series_60m 近 60 分钟真实迷你折线
- *      5. 流量粒子: 速度绑真实速率 (0 B/s 静止), 密度绑真实活跃连接数
+ *  架构原则 (Eric 2026-12-26 亲批):
+ *    1. 路径穿过 AI 核心: 设备 (01) → AI 核心枢纽 → 5 节点神经元 (02) → 出网 (03)。
+ *       核心是路径的必经枢纽, 不是旁观球。
+ *    2. 神经网即路径: 突触线就是流量通道, 粒子沿真实突触贝塞尔曲线流向核心再分发
+ *       到有效节点与出网; 速率严格绑定真实流量 (0 B/s 粒子完全静止, 零假动画)。
+ *    3. 节点即神经元: 5 节点嵌在神经网中, 健康环 = 激活强度, 故障节点突触变红断裂
+ *       (断口 + 红火花截断, 流量粒子不穿越故障突触)。
+ *    4. 推理脉冲: 每分钟真实推理 (latest_infer_ts 前进) 时核心放电, 光波沿突触扩散
+ *       到各节点并点亮抵达激活环 (故障节点在断口处阻断)。
+ *    5. 删悬浮虚线弧; 标签贴节点不漂移; 暗色高级感、克制发光。
  *
- *  降级: ai_core_enabled 关 / 接口失败 / 无数据 → 隐藏 AI 层, 退化为现有连接场。
+ *  F7 降噪与降级纪律不变:
+ *    - qualified !== true 前不展示概率大数字与切换建议, 面板中性展示「影子评估中」。
+ *    - ai_core_enabled 关或接口失败: 隐藏 AI 面板与 AI 光效, 保留极简静态路径拓扑。
  */
 import { $, esc, applyWidths } from "../lib/dom.js";
+import { probeMatchesRouting } from "../lib/format.js";
 import { S } from "../lib/state.js";
 import { api } from "../lib/api.js";
 
@@ -32,43 +33,48 @@ let shadowNode = "";
 let requestedNode = null;
 let fetchInFlight = false;
 let fetchTimer = 0;
-let lastInferKey = "";        // "node:ts" — 真实推理事件检测 (脉冲触发)
-let discharge = 0;            // 0..1 真实推理脉冲波强度 (仅新推理时置 1, 逐帧衰减)
+let lastInferKey = "";
+let pulseActive = false;
+let pulseT = 0;               // 0..1 真实推理脉冲沿突触传播进度
 
 /* 渲染输入 (全部来自真实数据) */
-let prob = null;              // 当前节点最新预测 prob
-let qualified = false;        // F7 展示资格 (AUC 赢过规则基线且样本达标)
-let connCount = 0;            // 活跃连接数 → 粒子密度
-let liveRateBps = 0;          // 仪表盘实时差分速率 (字节/秒)
-let shadowRateBps = 0;        // 后端遥测分钟速率兜底 (字节/秒)
-let prevTraffic = null;       // { t, total } 速率差分基线
+let prob = null;
+let qualified = false;
+let connCount = 0;
+let liveRateBps = 0;
+let shadowRateBps = 0;
+let prevTraffic = null;
 
 const effectiveRateBps = () => (liveRateBps > 0 ? liveRateBps : (shadowRateBps > 0 ? shadowRateBps : 0));
 
-const mouse = { x: -9999, y: -9999 };
-
-let tier = 1;                 // 0 低配 / 1 中档 / 2 高配
-let reduced = false;          // prefers-reduced-motion → 静止
+let tier = 1;
+let reduced = false;
 let pageVisible = true;
 
-const NEURONS_BY_TIER = [54, 96, 140];
-const STREAMS_BY_TIER = [32, 56, 84];
+const AMBIENT_BY_TIER = [14, 22, 30];
+const STREAMS_BY_TIER = [16, 26, 36];
 const CAP_CONNS = 120;
 const REFRESH_MS = 60000;
 
-let neurons = [];
+let ambient = [];
 let streams = [];
 
-/* ---------------- 颜色与格式化 ---------------- */
-function colorFor(p, isQualified) {
-  if (!isQualified || p == null) return [127, 178, 229]; // 中性蓝 = 影子评估 / 攒数据中
-  return p < 0.3 ? [46, 230, 168]                        // 绿
-    : p < 0.85 ? [255, 176, 32]                          // 琥珀
-      : [255, 77, 94];                                   // 红
-}
+/* ---------------- 颜色与格式化 (暗色高级感, 克制发光) ---------------- */
+const COL = {
+  healthy: [46, 230, 168],
+  shadow: [127, 178, 229],
+  warn: [255, 176, 32],
+  alert: [255, 77, 94],
+  failed: [255, 77, 94],
+  off: [120, 134, 156],
+};
 const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
+function colorFor(p, isQualified) {
+  if (!isQualified || p == null) return COL.shadow;
+  return p < 0.3 ? COL.healthy : p < 0.85 ? COL.warn : COL.alert;
+}
 function fmtNum(v) { return typeof v === "number" ? v.toFixed(3) : "—"; }
 function fmtRate(bps) {
   if (!(bps > 0)) return "0 B/s";
@@ -82,25 +88,23 @@ function fmtInferAge(ts) {
   return mins <= 0 ? "刚刚推理" : `上次推理 ${mins} 分钟前`;
 }
 
-/* 速率 → 粒子速度对数映射; 零流量严格返回 0 (禁止假动画)。 */
 function speedFactor() {
   const rate = effectiveRateBps();
   if (!(rate > 0)) return 0;
-  return clamp(Math.log2(1 + rate / 256) / 6, 0.08, 1.5);
+  return clamp(Math.log2(1 + rate / 256) / 6, 0.1, 1.45);
 }
 
-/* 连接数 → 粒子密度 (封顶 CAP_CONNS); 零连接保留少量静态基点。 */
 function targetStreamCount() {
   const base = STREAMS_BY_TIER[tier];
-  if (!(connCount > 0)) return Math.round(base * 0.35);
+  if (!(connCount > 0)) return Math.round(base * 0.45);
   return clamp(
-    Math.round(base * 0.35 + (connCount / CAP_CONNS) * base * 0.65),
-    Math.round(base * 0.35),
+    Math.round(base * 0.45 + (connCount / CAP_CONNS) * base * 0.55),
+    Math.round(base * 0.45),
     base,
   );
 }
 
-/* ---------------- canvas 生命周期 ---------------- */
+/* ---------------- 画布与确定性粒子初始化 ---------------- */
 function detectTier() {
   const mem = navigator.deviceMemory || 0;
   const cores = navigator.hardwareConcurrency || 0;
@@ -112,12 +116,12 @@ function detectTier() {
 }
 
 function buildField() {
-  const nCount = NEURONS_BY_TIER[tier];
-  neurons = [];
-  for (let i = 0; i < nCount; i += 1) {
-    const a = (i / nCount) * Math.PI * 2 + (i % 5) * 0.17;
-    const r = 95 + ((i * 73) % 100) / 100 * 410;
-    neurons.push({ a, r, sp: ((i % 2 ? 1 : -1) * 0.00035), ph: (i % 13) * 0.5, fire: 0 });
+  const count = AMBIENT_BY_TIER[tier];
+  ambient = [];
+  for (let i = 0; i < count; i += 1) {
+    const a = (i / count) * Math.PI * 2 + (i % 3) * 0.21;
+    const r = 0.22 + ((i * 37) % 100) / 100 * 0.42;
+    ambient.push({ a, r, sp: (i % 2 ? 1 : -1) * 0.00018 });
   }
   syncStreams();
 }
@@ -128,7 +132,8 @@ function syncStreams() {
     const idx = streams.length;
     streams.push({
       t: (idx * 0.6180339887) % 1,
-      s: 0.0012 + (idx % 7) * 0.00025,
+      s: 0.0014 + (idx % 5) * 0.00024,
+      lane: idx,
     });
   }
   if (streams.length > target) streams.length = target;
@@ -137,12 +142,170 @@ function syncStreams() {
 function resizeCanvas() {
   if (!canvas) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.round((canvas.offsetWidth || 800) * dpr);
-  const h = Math.round((canvas.offsetHeight || 420) * dpr);
+  const w = Math.round((canvas.offsetWidth || 640) * dpr);
+  const h = Math.round((canvas.offsetHeight || 360) * dpr);
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
   }
+}
+
+/* ---------------- 节点健康度单一口径 (同步 5 节点神经元环) ---------------- */
+function resolveNodeHealth(nid) {
+  const nodes = S.dash?.nodes || [];
+  const n = nodes.find((x) => x.id === nid);
+  if (!n || !n.enabled) return { health: "off", act: 0.14 };
+
+  const validProbe = !!(S.probeData && probeMatchesRouting(S.dash, S.probeData));
+  const p = validProbe ? (S.probeData.nodes || []).find((x) => x.node === nid) : null;
+  const nh = shadow?.node_health?.[nid] || null;
+
+  if (p?.ok === false || nh?.probe_ok === false || n.service_state === "failed") {
+    return { health: "failed", act: 0.94 };
+  }
+  const nProb = typeof nh?.prob === "number" ? nh.prob : (nid === shadowNode ? prob : null);
+  if (aiEnabled && qualified && typeof nProb === "number") {
+    if (nProb >= 0.85) return { health: "alert", act: 0.96 };
+    if (nProb >= 0.30) return { health: "warn", act: 0.72 };
+    return { health: "healthy", act: 0.66 + (1 - nProb) * 0.24 };
+  }
+  if (p?.ok === true || nh?.probe_ok === true) {
+    return { health: "healthy", act: 0.76 };
+  }
+  return { health: "shadow", act: 0.42 };
+}
+
+function syncNeuronDomHealth() {
+  const buttons = document.querySelectorAll("#field-neurons [data-neuron-id]");
+  buttons.forEach((btn) => {
+    const nid = btn.dataset.neuronId;
+    const { health, act } = resolveNodeHealth(nid);
+    btn.dataset.health = health;
+    btn.style.setProperty("--act", act.toFixed(2));
+  });
+  const hubTag = $("#field-ai-hub-tag");
+  if (hubTag) {
+    if (!aiEnabled) hubTag.textContent = "直通枢纽";
+    else if (qualified && prob != null && prob >= 0.85) hubTag.textContent = "AI 预警枢纽";
+    else if (qualified) hubTag.textContent = "AI 核心枢纽";
+    else hubTag.textContent = "AI 影子枢纽";
+  }
+}
+
+/* ---------------- 几何采样: 直接读 DOM 锚点, 零漂移 ---------------- */
+function measureGraph(dpr) {
+  const topo = $("#field-topology");
+  if (!topo) return null;
+  const tr = topo.getBoundingClientRect();
+  if (tr.width < 10 || tr.height < 10) return null;
+  const ptOf = (el) => {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      x: (r.left + r.width / 2 - tr.left) * dpr,
+      y: (r.top + r.height / 2 - tr.top) * dpr,
+    };
+  };
+  const client = ptOf($("#field-device .field-dot"));
+  const core = ptOf($("#field-ai-hub-anchor"));
+  const egress = ptOf($("#field-exit .field-dot"));
+  if (!client || !core || !egress) return null;
+
+  const nodes = [];
+  document.querySelectorAll("#field-neurons [data-neuron-id]").forEach((btn) => {
+    const inPt = ptOf(btn.querySelector(".neuron-dot"));
+    const outPt = ptOf(btn.querySelector(".neuron-out"));
+    if (!inPt || !outPt) return;
+    const nid = btn.dataset.neuronId;
+    const { health, act } = resolveNodeHealth(nid);
+    nodes.push({
+      id: nid,
+      inPt,
+      outPt,
+      health,
+      act,
+      selected: btn.classList.contains("is-selected"),
+    });
+  });
+  return { client, core, egress, nodes, W: tr.width * dpr, H: tr.height * dpr };
+}
+
+/* ---------------- 贝塞尔数学与断裂突触绘制 ---------------- */
+function cubicPt(p0, c1, c2, p3, t) {
+  const u = 1 - t;
+  const uu = u * u;
+  const tt = t * t;
+  return {
+    x: uu * u * p0.x + 3 * uu * t * c1.x + 3 * u * tt * c2.x + tt * t * p3.x,
+    y: uu * u * p0.y + 3 * uu * t * c1.y + 3 * u * tt * c2.y + tt * t * p3.y,
+  };
+}
+
+function makeSCurve(a, b, bend = 0) {
+  const dx = (b.x - a.x) * 0.48;
+  return [
+    a,
+    { x: a.x + dx, y: a.y + bend },
+    { x: b.x - dx, y: b.y - bend },
+    b,
+  ];
+}
+
+function strokeCurveSegment(curve, tStart, tEnd, steps = 18) {
+  const [p0, c1, c2, p3] = curve;
+  ctx.beginPath();
+  for (let i = 0; i <= steps; i += 1) {
+    const t = tStart + (tEnd - tStart) * (i / steps);
+    const pt = cubicPt(p0, c1, c2, p3, t);
+    if (i === 0) ctx.moveTo(pt.x, pt.y);
+    else ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.stroke();
+}
+
+function drawBrokenSynapse(curve, dpr, selected) {
+  const [p0, c1, c2, p3] = curve;
+  // 前半段: 红色实线到断口 (0 -> 0.43)
+  ctx.save();
+  ctx.strokeStyle = rgba(COL.failed, selected ? 0.82 : 0.52);
+  ctx.lineWidth = (selected ? 1.8 : 1.25) * dpr;
+  strokeCurveSegment(curve, 0, 0.43, 14);
+
+  // 断口两道斜向断裂刻痕 (//)
+  const b1 = cubicPt(p0, c1, c2, p3, 0.44);
+  const b2 = cubicPt(p0, c1, c2, p3, 0.56);
+  const tick = 4.2 * dpr;
+  ctx.strokeStyle = rgba(COL.failed, selected ? 0.95 : 0.72);
+  ctx.lineWidth = 1.4 * dpr;
+  for (const pt of [b1, b2]) {
+    ctx.beginPath();
+    ctx.moveTo(pt.x - tick * 0.55, pt.y - tick);
+    ctx.lineTo(pt.x + tick * 0.55, pt.y + tick);
+    ctx.stroke();
+  }
+
+  // 后半段: 暗红虚线残段 (0.58 -> 1.0)
+  ctx.setLineDash([3 * dpr, 4 * dpr]);
+  ctx.strokeStyle = rgba(COL.failed, selected ? 0.44 : 0.28);
+  ctx.lineWidth = 1.15 * dpr;
+  strokeCurveSegment(curve, 0.58, 1.0, 12);
+  ctx.restore();
+}
+
+function drawSynapse(curve, col, dpr, selected, widthScale = 1) {
+  const [p0, c1, c2, p3] = curve;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(p0.x, p0.y);
+  ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, p3.x, p3.y);
+  ctx.strokeStyle = rgba(col, selected ? 0.84 : 0.36);
+  ctx.lineWidth = (selected ? 1.9 : 1.15) * widthScale * dpr;
+  if (selected && aiEnabled) {
+    ctx.shadowColor = rgba(col, 0.55);
+    ctx.shadowBlur = 7 * dpr;
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
 /* ---------------- 数据接线 ---------------- */
@@ -157,21 +320,24 @@ function applyShadow(body, node) {
   const byNode = conns.by_node || {};
   connCount = node && typeof byNode[node] === "number" ? byNode[node] : (conns.total || 0);
 
-  // 后端遥测真实分钟速率 (独立存储, 不被 syncFieldAI 覆盖)
   shadowRateBps = typeof body?.traffic_rate_bps === "number" && body.traffic_rate_bps > 0
     ? body.traffic_rate_bps
     : 0;
 
-  // 真实推理事件脉冲: 仅当 latest_infer_ts 实际前进时触发全场放电波
+  // 真实推理事件脉冲: 仅 latest_infer_ts 前进时触发沿突触传播波
   const series = (body && body.prob_series_60m) || [];
   const latestTs = body?.latest_infer_ts || (series.length ? series[series.length - 1].ts : 0);
   const key = node + ":" + latestTs;
   if (latestTs && key !== lastInferKey) {
     lastInferKey = key;
-    discharge = 1;
+    if (!reduced) {
+      pulseActive = true;
+      pulseT = 0;
+    }
     triggerPulseBadge();
   }
   syncStreams();
+  syncNeuronDomHealth();
   renderEntryHealthRing();
   renderAiPanel();
 }
@@ -191,6 +357,8 @@ function degrade() {
   connCount = 0;
   shadowRateBps = 0;
   shadow = null;
+  pulseActive = false;
+  syncNeuronDomHealth();
   renderEntryHealthRing();
   renderAiPanel();
   setLayerVisible(false);
@@ -218,7 +386,6 @@ export function syncFieldAI(nodeId) {
   if (!enabled) { degrade(); return; }
   aiEnabled = true;
 
-  // 真实流量速率差分 (S.dash.traffic 为累计字节; 零变化 → liveRateBps=0, 保留后端遥测兜底)
   const tr = S.dash && S.dash.traffic;
   if (tr && tr.available !== false) {
     const total = Number(tr.total) || 0;
@@ -240,6 +407,7 @@ export function syncFieldAI(nodeId) {
     lastInferKey = "";
     fetchShadow(node);
   } else {
+    syncNeuronDomHealth();
     renderEntryHealthRing();
     renderRateLabel();
   }
@@ -253,7 +421,7 @@ function setLayerVisible(on) {
   if (root) root.classList.toggle("ai-layer-on", layerOn);
 }
 
-/* ---------------- 节点健康环 (02 / ENTRY) ---------------- */
+/* ---------------- ENTRY 聚焦头健康环 ---------------- */
 function renderEntryHealthRing() {
   const ring = $("#field-entry-ring");
   if (!ring) return;
@@ -261,21 +429,10 @@ function renderEntryHealthRing() {
   ring.classList.remove("ring-ok", "ring-warn", "ring-bad", "ring-shadow", "ring-live");
   if (!on || !shadow) return;
 
-  const healthMap = shadow.node_health || {};
-  const nh = shadowNode ? healthMap[shadowNode] : null;
-  let cls = "ring-shadow";
-  let dur = "4.6s";
-
-  if (qualified && prob != null) {
-    cls = prob < 0.3 ? "ring-ok" : prob < 0.85 ? "ring-warn" : "ring-bad";
-    dur = `${(3.6 - clamp(prob, 0, 1) * 2.4).toFixed(2)}s`;
-  } else if (nh && nh.probe_ok === true) {
-    cls = "ring-ok";
-    dur = "4.0s";
-  } else if (nh && nh.probe_ok === false) {
-    cls = "ring-bad";
-    dur = "2.2s";
-  }
+  const { health } = shadowNode ? resolveNodeHealth(shadowNode) : { health: "shadow" };
+  const map = { healthy: "ring-ok", warn: "ring-warn", alert: "ring-bad", failed: "ring-bad", shadow: "ring-shadow", off: "ring-shadow" };
+  const cls = map[health] || "ring-shadow";
+  const dur = health === "alert" || health === "failed" ? "2.1s" : health === "warn" ? "2.9s" : "4.2s";
   ring.classList.add(cls, "ring-live");
   ring.style.setProperty("--ring-dur", dur);
 }
@@ -308,8 +465,8 @@ function renderTrendSparkline() {
   const line = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
   const area = `${pts[0][0].toFixed(1)},${H} ${line} ${pts[pts.length - 1][0].toFixed(1)},${H}`;
   const c = colorFor(prob, qualified);
-  const stroke = rgba(c, 0.92);
-  const fill = rgba(c, 0.16);
+  const stroke = rgba(c, 0.9);
+  const fill = rgba(c, 0.14);
   const threshY = (H - pad - 0.85 * (H - pad * 2)).toFixed(1);
   const threshLine = qualified
     ? `<line x1="0" y1="${threshY}" x2="${W}" y2="${threshY}" stroke="rgba(255,77,94,0.45)" stroke-dasharray="3 3" stroke-width="1"></line>`
@@ -361,7 +518,7 @@ function renderRateLabel() {
     : "速率 0 B/s · 粒子静止";
 }
 
-/* ---------------- AI 面板 (F7 严格降噪 + 可视化卡片) ---------------- */
+/* ---------------- AI 面板 (F7 严格降噪) ---------------- */
 function renderAiPanel() {
   const panel = $("#field-ai-panel");
   if (!panel) return;
@@ -394,7 +551,6 @@ function renderAiPanel() {
       probEl.textContent = `${Math.round(prob * 100)}%`;
       probEl.style.color = css;
     } else {
-      // F7: 未赢过规则基线前严禁展示故障概率大数字
       probEl.textContent = hasSamples ? "影子评估中" : "攒数据中";
       probEl.style.color = "";
     }
@@ -441,161 +597,284 @@ function renderAiPanel() {
   renderContributions();
 }
 
-/* ---------------- 渲染循环 (零假动画: 全部绑定真实数据) ---------------- */
+/* ---------------- 融合神经路径主渲染循环 ---------------- */
+function hubColor(nodes) {
+  if (!aiEnabled) return COL.shadow;
+  const enabled = nodes.filter((n) => n.health !== "off");
+  if (enabled.length && enabled.every((n) => n.health === "failed")) return COL.failed;
+  if (qualified && prob != null) return colorFor(prob, true);
+  if (enabled.some((n) => n.health === "healthy") && !enabled.some((n) => n.health === "failed")) {
+    return COL.shadow; // 影子态克制中性蓝
+  }
+  return COL.shadow;
+}
+
+function drawCoreHub(core, dpr, col) {
+  const R = 31 * dpr;
+  ctx.save();
+
+  // 克制精密外环刻度
+  ctx.beginPath();
+  ctx.setLineDash([2 * dpr, 5 * dpr]);
+  ctx.arc(core.x, core.y, R + 8 * dpr, 0, Math.PI * 2);
+  ctx.strokeStyle = rgba(col, aiEnabled ? 0.26 : 0.14);
+  ctx.lineWidth = 1.1 * dpr;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 推理脉冲中心波环 (仅真实脉冲活跃时扩散)
+  if (aiEnabled && pulseActive && pulseT < 0.65) {
+    const w = pulseT / 0.65;
+    ctx.beginPath();
+    ctx.arc(core.x, core.y, R + w * 42 * dpr, 0, Math.PI * 2);
+    ctx.strokeStyle = rgba(col, (1 - w) * 0.45);
+    ctx.lineWidth = 1.6 * dpr;
+    ctx.stroke();
+  }
+
+  // 深曜石玻璃核 (暗色高级感, 克制发光)
+  const g = ctx.createRadialGradient(core.x - R * 0.28, core.y - R * 0.32, R * 0.1, core.x, core.y, R);
+  g.addColorStop(0, rgba(col, aiEnabled ? 0.32 : 0.14));
+  g.addColorStop(0.55, "rgba(11, 18, 34, 0.94)");
+  g.addColorStop(1, "rgba(7, 11, 20, 0.98)");
+  ctx.beginPath();
+  ctx.arc(core.x, core.y, R, 0, Math.PI * 2);
+  ctx.fillStyle = g;
+  if (aiEnabled) {
+    ctx.shadowColor = rgba(col, 0.38);
+    ctx.shadowBlur = 16 * dpr;
+  }
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.strokeStyle = rgba(col, aiEnabled ? 0.78 : 0.32);
+  ctx.lineWidth = 1.6 * dpr;
+  ctx.stroke();
+
+  // 内圈高光细边
+  ctx.beginPath();
+  ctx.arc(core.x, core.y, R - 4 * dpr, 0, Math.PI * 2);
+  ctx.strokeStyle = rgba(col, aiEnabled ? 0.22 : 0.08);
+  ctx.lineWidth = 0.8 * dpr;
+  ctx.stroke();
+
+  // 核心字标
+  ctx.fillStyle = "rgba(241, 245, 249, 0.94)";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `700 ${Math.round(13.5 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.fillText(aiEnabled ? "AI" : "HUB", core.x, core.y - 4.5 * dpr);
+  ctx.fillStyle = rgba(col, aiEnabled ? 0.9 : 0.65);
+  ctx.font = `600 ${Math.round(7.8 * dpr)}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  const sub = !aiEnabled ? "DIRECT" : (qualified ? (prob != null && prob >= 0.85 ? "ALERT" : "CORE") : "SHADOW");
+  ctx.fillText(sub, core.x, core.y + 8.5 * dpr);
+  ctx.restore();
+}
+
 function draw(now) {
   rafId = requestAnimationFrame(draw);
   if (!pageVisible || !ctx || !canvas) return;
-  if (!layerOn) return;
   if (reduced && lastFrame && now - lastFrame < 1000) return;
+  const dtMs = lastFrame ? Math.min(64, now - lastFrame) : 16;
   lastFrame = now;
+
   resizeCanvas();
   const W = canvas.width;
   const H = canvas.height;
   if (!W || !H) return;
-  const cx = W / 2;
-  const cy = H / 2;
-  const c = colorFor(prob, qualified);
-  const sf = speedFactor();
-  const activeMotion = !reduced && (sf > 0 || discharge > 0.05 || (qualified && prob != null && prob > 0.3));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const g = measureGraph(dpr);
   ctx.clearRect(0, 0, W, H);
+  if (!g) return;
 
-  // 背景星尘网格 (静态)
-  ctx.fillStyle = "rgba(120,180,255,.09)";
-  const step = tier === 0 ? 72 : 56;
-  for (let x = 40; x < W; x += step) {
-    for (let y = 30; y < H; y += step) {
-      ctx.beginPath(); ctx.arc(x, y, 1.3, 0, 7); ctx.fill();
+  const { client, core, egress, nodes } = g;
+  const sf = aiEnabled ? speedFactor() : 0;
+  const coreCol = hubColor(nodes);
+
+  // 推进真实推理脉冲 (0 -> 1, 约 1.35s 走完全路径)
+  if (pulseActive && !reduced) {
+    pulseT += dtMs / 1350;
+    if (pulseT >= 1) {
+      pulseActive = false;
+      pulseT = 0;
     }
   }
 
-  // 神经元节点 (零流量/无脉冲时静默构图, 仅随真实速率或推理波缓动)
-  const pos = neurons.map((n) => {
-    if (activeMotion) n.a += n.sp * (0.4 + sf * 1.4 + discharge * 2.0);
-    return {
-      x: cx + Math.cos(n.a) * n.r * 1.55,
-      y: cy + Math.sin(n.a) * n.r * 0.62 - Math.sin(n.a) * n.r * 0.12,
-      n,
-    };
-  });
-
-  // 突触连线
-  const synapseDist = 24000;
-  ctx.lineWidth = 1.0;
-  for (let i = 0; i < pos.length; i += 1) {
-    for (let j = i + 1; j < pos.length; j += 1) {
-      const dx = pos[i].x - pos[j].x;
-      const dy = pos[i].y - pos[j].y;
-      const d = dx * dx + dy * dy;
-      if (d < synapseDist) {
-        ctx.beginPath();
-        ctx.moveTo(pos[i].x, pos[i].y);
-        ctx.lineTo(pos[j].x, pos[j].y);
-        ctx.strokeStyle = rgba(c, (1 - d / synapseDist) * 0.22);
-        ctx.stroke();
+  // 0. 极克制的背景神经上下文晶格 (仅 AI 开启时在枢纽周遭低存在感呈现)
+  if (aiEnabled) {
+    const ambPts = ambient.map((a) => {
+      if (!reduced && (sf > 0 || pulseActive)) a.a += a.sp * (1 + sf * 1.6);
+      return {
+        x: core.x + Math.cos(a.a) * W * a.r * 0.62,
+        y: core.y + Math.sin(a.a) * H * a.r * 0.88,
+      };
+    });
+    ctx.save();
+    ctx.lineWidth = 0.75 * dpr;
+    const maxD2 = Math.pow(110 * dpr, 2);
+    for (let i = 0; i < ambPts.length; i += 1) {
+      for (let j = i + 1; j < ambPts.length; j += 1) {
+        const dx = ambPts[i].x - ambPts[j].x;
+        const dy = ambPts[i].y - ambPts[j].y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < maxD2) {
+          ctx.beginPath();
+          ctx.moveTo(ambPts[i].x, ambPts[i].y);
+          ctx.lineTo(ambPts[j].x, ambPts[j].y);
+          ctx.strokeStyle = rgba(coreCol, (1 - d2 / maxD2) * 0.08);
+          ctx.stroke();
+        }
       }
-    }
-  }
-
-  // 神经元放电: 仅真实推理脉冲波 + 鼠标近邻触发 (移除随机假放电)
-  discharge *= 0.93;
-  if (discharge < 0.01) discharge = 0;
-  for (const q of pos) {
-    const md = Math.hypot(q.x - mouse.x, q.y - mouse.y);
-    if (md < 180) q.n.fire = Math.max(q.n.fire, 0.85);
-    if (discharge > 0.18) {
-      const dist = Math.hypot(q.x - cx, q.y - cy);
-      const waveR = (1 - discharge) * 440;
-      if (Math.abs(dist - waveR) < 42) q.n.fire = 1;
-    }
-    q.n.fire *= 0.92;
-    const glow = q.n.fire * 8;
-    if (glow > 1) {
-      const g = ctx.createRadialGradient(q.x, q.y, 0, q.x, q.y, glow * 3);
-      g.addColorStop(0, rgba(c, 0.72));
-      g.addColorStop(1, rgba(c, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(q.x, q.y, glow * 3, 0, 7); ctx.fill();
-    }
-    ctx.beginPath();
-    ctx.arc(q.x, q.y, 2.2 + q.n.fire * 2.2, 0, 7);
-    ctx.fillStyle = rgba(c, 0.42 + q.n.fire * 0.55);
-    ctx.fill();
-  }
-
-  // 流量粒子流: 严格绑定真实速率 — 0 B/s 时粒子完全静止
-  const A = { x: W * 0.07, y: cy + 150 };
-  const B = { x: cx, y: cy };
-  const C = { x: W * 0.93, y: cy + 120 };
-  const bez = (p0, p1, p2, t) => {
-    const u = 1 - t;
-    return {
-      x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
-      y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y,
-    };
-  };
-  const ctrl1 = { x: (A.x + B.x) / 2, y: Math.min(A.y, B.y) - 120 };
-  const ctrl2 = { x: (B.x + C.x) / 2, y: Math.min(B.y, C.y) - 110 };
-  ctx.setLineDash([4, 12]);
-  ctx.strokeStyle = "rgba(110,190,255,.26)";
-  ctx.lineWidth = 2.0;
-  ctx.beginPath();
-  ctx.moveTo(A.x, A.y);
-  ctx.quadraticCurveTo(ctrl1.x, ctrl1.y, B.x, B.y);
-  ctx.quadraticCurveTo(ctrl2.x, ctrl2.y, C.x, C.y);
-  ctx.stroke();
-  ctx.setLineDash([]);
-
-  const particleAlpha = sf > 0 ? 0.9 : 0.28;
-  for (const s of streams) {
-    if (!reduced && sf > 0) {
-      s.t = (s.t + s.s * sf * 2.8) % 1;
-    }
-    const pt = s.t < 0.5 ? bez(A, ctrl1, B, s.t * 2) : bez(B, ctrl2, C, (s.t - 0.5) * 2);
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, sf > 0 ? 3.2 : 2.2, 0, 7);
-    ctx.fillStyle = `rgba(110,210,255,${particleAlpha})`;
-    if (sf > 0) {
-      ctx.shadowColor = "#4db8ff";
-      ctx.shadowBlur = 10;
-    }
-    ctx.fill();
-    ctx.shadowBlur = 0;
-  }
-
-  // 核心球 + 真实推理脉冲环 (无假持续脉动)
-  const riskPulse = !reduced && qualified && prob != null && prob > 0.3
-    ? 1 + Math.sin(now / (760 - prob * 480)) * 0.08
-    : 1;
-  const R = 64 * riskPulse;
-  if (discharge > 0.02) {
-    for (let i = 0; i < 2; i += 1) {
-      const wave = clamp(1 - discharge + i * 0.16, 0, 1);
-      const rr = R + wave * 300;
       ctx.beginPath();
-      ctx.arc(cx, cy, rr, 0, 7);
-      ctx.strokeStyle = rgba(c, Math.max(0, discharge * (0.55 - i * 0.18)));
-      ctx.lineWidth = 2.6 - i * 0.8;
+      ctx.arc(ambPts[i].x, ambPts[i].y, 1.2 * dpr, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(coreCol, 0.16);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // 1. 段 A: 设备 (01) → AI 核心 (主干突触束: 1 主轴 + 2 细谐波突触)
+  const trunkMain = makeSCurve(client, core, 0);
+  const trunkTop = makeSCurve(client, core, -12 * dpr);
+  const trunkBot = makeSCurve(client, core, 12 * dpr);
+  drawSynapse(trunkTop, coreCol, dpr, false, 0.65);
+  drawSynapse(trunkBot, coreCol, dpr, false, 0.65);
+  drawSynapse(trunkMain, coreCol, dpr, true, 1.05);
+
+  // 2. 段 B & C: AI 核心 → 5 节点神经元 → 出网 (03)
+  const activeRoutes = [];
+  const allRoutes = [];
+  for (let i = 0; i < nodes.length; i += 1) {
+    const nd = nodes[i];
+    const col = COL[nd.health] || COL.shadow;
+    const inCurve = makeSCurve(core, nd.inPt, 0);
+    const outCurve = makeSCurve(nd.outPt, egress, 0);
+    const route = { nd, col, inCurve, outCurve };
+    allRoutes.push(route);
+
+    if (nd.health === "failed") {
+      drawBrokenSynapse(inCurve, dpr, nd.selected);
+      drawBrokenSynapse(outCurve, dpr, nd.selected);
+    } else if (nd.health === "off") {
+      ctx.save();
+      ctx.setLineDash([2.5 * dpr, 4.5 * dpr]);
+      drawSynapse(inCurve, COL.off, dpr, false, 0.75);
+      drawSynapse(outCurve, COL.off, dpr, false, 0.75);
+      ctx.restore();
+    } else {
+      drawSynapse(inCurve, col, dpr, nd.selected, 1.0);
+      drawSynapse(outCurve, col, dpr, nd.selected, 0.95);
+      activeRoutes.push(route);
+    }
+  }
+
+  // 相邻有效神经元间超细树突连接 (强化「节点即神经元」一体感)
+  if (aiEnabled && activeRoutes.length >= 2) {
+    ctx.save();
+    ctx.lineWidth = 0.75 * dpr;
+    for (let i = 0; i < activeRoutes.length - 1; i += 1) {
+      const a = activeRoutes[i].nd.inPt;
+      const b = activeRoutes[i + 1].nd.inPt;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(a.x - 12 * dpr, (a.y + b.y) / 2, b.x, b.y);
+      ctx.strokeStyle = rgba(coreCol, 0.14);
       ctx.stroke();
     }
+    ctx.restore();
   }
-  const g = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.1, cx, cy, R);
-  g.addColorStop(0, "#ffffff");
-  g.addColorStop(0.35, rgba(c, 0.92));
-  g.addColorStop(1, rgba(c, 0.08));
-  ctx.beginPath();
-  ctx.arc(cx, cy, R, 0, 7);
-  ctx.fillStyle = g;
-  ctx.shadowColor = rgba(c, 0.8);
-  ctx.shadowBlur = 64;
-  ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = "#04101f";
-  ctx.textAlign = "center";
-  ctx.font = "800 24px sans-serif";
-  ctx.fillText("AI", cx, cy + 3);
-  ctx.font = "12px monospace";
-  ctx.fillText(qualified ? "HEALTHNET" : "SHADOW MODE", cx, cy + 22);
-  ctx.textAlign = "left";
+
+  // 3. 流量粒子: 沿真实突触流向核心再分发到有效节点与出网 (0 B/s 严格静止!)
+  if (aiEnabled && activeRoutes.length) {
+    const pAlpha = sf > 0 ? 0.92 : 0.26;
+    const pRad = (sf > 0 ? 2.15 : 1.55) * dpr;
+    ctx.save();
+    for (const s of streams) {
+      if (!reduced && sf > 0) {
+        s.t = (s.t + s.s * sf * 2.4) % 1;
+      }
+      const route = activeRoutes[s.lane % activeRoutes.length];
+      let pt;
+      let pCol;
+      if (s.t < 0.36) {
+        const u = s.t / 0.36;
+        const c = s.lane % 3 === 0 ? trunkTop : s.lane % 3 === 1 ? trunkBot : trunkMain;
+        pt = cubicPt(c[0], c[1], c[2], c[3], u);
+        pCol = coreCol;
+      } else if (s.t < 0.72) {
+        const u = (s.t - 0.36) / 0.36;
+        pt = cubicPt(route.inCurve[0], route.inCurve[1], route.inCurve[2], route.inCurve[3], u);
+        pCol = route.col;
+      } else {
+        const u = (s.t - 0.72) / 0.28;
+        pt = cubicPt(route.outCurve[0], route.outCurve[1], route.outCurve[2], route.outCurve[3], u);
+        pCol = route.col;
+      }
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pRad, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(pCol, pAlpha);
+      if (sf > 0) {
+        ctx.shadowColor = rgba(pCol, 0.65);
+        ctx.shadowBlur = 7 * dpr;
+      }
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+    ctx.restore();
+  }
+
+  // 4. 推理脉冲沿突触扩散到 5 个节点 (故障节点在断口 0.44 处火花阻断)
+  if (aiEnabled && pulseActive) {
+    ctx.save();
+    for (const r of allRoutes) {
+      if (r.nd.health === "off") continue;
+      if (pulseT <= 0.62) {
+        const u = pulseT / 0.62;
+        if (r.nd.health === "failed") {
+          const clampedU = Math.min(u, 0.44);
+          const pt = cubicPt(r.inCurve[0], r.inCurve[1], r.inCurve[2], r.inCurve[3], clampedU);
+          const fade = u > 0.44 ? Math.max(0, 1 - (u - 0.44) / 0.28) : 1;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, (u > 0.44 ? 4.2 : 2.8) * dpr, 0, Math.PI * 2);
+          ctx.fillStyle = rgba(COL.failed, 0.85 * fade);
+          ctx.fill();
+        } else {
+          const pt = cubicPt(r.inCurve[0], r.inCurve[1], r.inCurve[2], r.inCurve[3], u);
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 3.0 * dpr, 0, Math.PI * 2);
+          ctx.fillStyle = rgba(r.col, 0.92);
+          ctx.shadowColor = rgba(r.col, 0.7);
+          ctx.shadowBlur = 9 * dpr;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+      }
+      // 抵达有效神经元瞬间点亮激活光环
+      if (r.nd.health !== "failed" && pulseT >= 0.52 && pulseT <= 0.82) {
+        const k = 1 - Math.abs(pulseT - 0.64) / 0.18;
+        if (k > 0) {
+          ctx.beginPath();
+          ctx.arc(r.nd.inPt.x, r.nd.inPt.y, (10 + (1 - k) * 9) * dpr, 0, Math.PI * 2);
+          ctx.strokeStyle = rgba(r.col, k * 0.75);
+          ctx.lineWidth = 1.6 * dpr;
+          ctx.stroke();
+        }
+      }
+      // 有效节点继续沿出网突触扩散到 03 / EGRESS
+      if (r.nd.health !== "failed" && pulseT >= 0.58) {
+        const u = clamp((pulseT - 0.58) / 0.42, 0, 1);
+        const pt = cubicPt(r.outCurve[0], r.outCurve[1], r.outCurve[2], r.outCurve[3], u);
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 2.5 * dpr, 0, Math.PI * 2);
+        ctx.fillStyle = rgba(r.col, (1 - u * 0.45) * 0.85);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // 5. AI 核心枢纽本体 (压在主轴交汇点上)
+  drawCoreHub(core, dpr, coreCol);
 }
 
 /* ---------------- 启动 ---------------- */
@@ -620,22 +899,12 @@ export function startFieldAI() {
   if (motionQuery && motionQuery.addEventListener) {
     motionQuery.addEventListener("change", (e) => { reduced = e.matches; });
   }
-  const host = canvas.parentElement;
-  if (host) {
-    host.addEventListener("mousemove", (e) => {
-      const r = canvas.getBoundingClientRect();
-      const dpr = canvas.width / (r.width || 1);
-      mouse.x = (e.clientX - r.left) * dpr;
-      mouse.y = (e.clientY - r.top) * dpr;
-    }, { passive: true });
-    host.addEventListener("mouseleave", () => { mouse.x = -9999; mouse.y = -9999; }, { passive: true });
-  }
 
   fetchTimer = setInterval(() => { if (aiEnabled) fetchShadow(shadowNode); }, REFRESH_MS);
   rafId = requestAnimationFrame(draw);
 }
 
-/* 回归脚本/调试入口: 设定 mock 影子态 (默认 qualified=false 演练 F7 降噪; 传 true 演练达标态)。 */
+/* 回归脚本/调试入口: 设定 mock 影子态或达标态 */
 export function mockProb(p, isQualified = false) {
   if (!started) startFieldAI();
   const node = shadowNode || "vless-reality";

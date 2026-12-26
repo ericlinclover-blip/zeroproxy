@@ -336,13 +336,22 @@ def test_wave1_honest_kpi_ai_noise_reduction_and_mobile_clearance() -> Any:  # n
     assert "全部启用" not in status_js  # noqa: S101
     assert "节点握手失败 · 当前不可用" in dash_js  # noqa: S101
 
-    # F7 + Eric 可视化升级: 节点健康环 / 推理脉冲 / 影子趋势 / 特征贡献 / 零流量粒子静止
-    for elem_id in ("field-entry-ring", "field-ai-pulse", "field-ai-trend", "field-ai-contrib", "field-ai-rate"):
+    # F7 + Eric 可视化升级 + v5.4.12 融合神经路径重构
+    for elem_id in (
+        "field-topology", "field-ai-hub", "field-neurons", "field-entry-ring",
+        "field-ai-pulse", "field-ai-trend", "field-ai-contrib", "field-ai-rate",
+    ):
         assert f'id="{elem_id}"' in html  # noqa: S101
-    assert "shadow.qualified === true" in field_ai_js  # noqa: S101
+    assert 'class="field-wires"' not in html  # noqa: S101  # v5.4.12 彻底删除悬浮虚线弧
+    assert "body.qualified === true" in field_ai_js  # noqa: S101
+    assert "drawBrokenSynapse" in field_ai_js  # noqa: S101
+    assert "drawCoreHub" in field_ai_js  # noqa: S101
+    assert "measureGraph" in field_ai_js  # noqa: S101
     assert "影子评估中" in field_ai_js  # noqa: S101
     assert "if (!reduced && sf > 0)" in field_ai_js  # noqa: S101
     assert "Math.random()" not in field_ai_js  # noqa: S101  # 零随机假放电
+    field_js = (VIEWS / "field.js").read_text(encoding="utf-8")
+    assert "function renderNeurons(" in field_js  # noqa: S101
 
     # F14: 390px 底部安全留白与滚动内边距
     assert "scroll-padding-bottom:" in field_css  # noqa: S101
