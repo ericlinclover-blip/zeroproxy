@@ -2418,6 +2418,11 @@ export const DICT = Object.freeze({
   "Xray 服务": "Xray service",
   "Hysteria 2 服务": "Hysteria 2 service",
   "Nginx 服务": "Nginx service",
+  "正在准备安装包下载…": "Preparing installer download…",
+  "安装包已开始下载": "Installer download started",
+  "安装包下载失败:": "Installer download failed:",
+  "网络异常": "Network error",
+  "Windows 客户端安装包暂未发布到服务器：请先运行 windows CI job 生成 windows/dist/ZeroProxy-windows-x64.exe，或发布对应 GitHub Release (服务端会自动拉取)。": "Windows installer is not published on the server yet: run the windows CI job to build windows/dist/ZeroProxy-windows-x64.exe or publish the GitHub Release (the server fetches it automatically).",
 });
 
 export const PATTERNS = Object.freeze([
@@ -2459,6 +2464,7 @@ export const PATTERNS = Object.freeze([
   { "src": "^(.+?) · 升级任务已排队，正在准备…$", "en": "$1 · Upgrade task queued, preparing…" },
   { "src": "^升级任务已排队，正在准备…$", "en": "Upgrade task queued, preparing…" },
   { "src": "^(.+?) 服务$", "en": "$1 service" },
+  { "src": "^安装包下载失败: (.+)$", "en": "Installer download failed: $1" },
   // ---- AI 中央大脑复合插值串 (置顶优先) ----
   { "src": "^确认切换到「(.+?)」$", "en": "Confirm switch to \"$1\"" },
   { "src": "^将订阅主力首选节点切换为「(.+?)」（不动防火墙、端口、凭据与设备；支持在诊断页一键回滚），执行后立即探测验证并回填结果标签。$", "en": "Set \"$1\" as the primary preferred node in subscriptions (firewall, ports, credentials and devices are untouched; one-click rollback available in Diagnostics). The target node will be probed immediately to backfill the outcome label." },

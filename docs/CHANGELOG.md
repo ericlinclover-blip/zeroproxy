@@ -5994,4 +5994,5 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **EN 残留 / 全角冒号 / 维护区英文拼接清零** (`lib/i18n.js`, `lib/i18n-dict.js`, `tests/test_i18n_guard.py`):
   - `i18n.js` 扩展支持全角标点检测与英文态标点归一化（`：` / `。` / `，` / `（` / `）` / `「` / `」` / `；` / `、` 全部自动归一化为 ASCII，切回中文经 `origText` 原样还原），彻底清除独立 `：` / `。` 文本节点残留。
   - `i18n-dict.js` 补全全部 RouteNet 分组名与遥测归因、AI 决策账本与回滚/探活详情、路由器状态行（含多段 `·` 与 `已过期` 尾缀）、服务检查名（`Xray 服务` / `Hysteria 2 服务` / `Nginx 服务`），并逐条修正设备页与维护页跨 `<b>`/`<code>` 英文拼接空格与语法（`panel.js` / `traffic.js` / `clients.js` / `update.js`）。
+- **Windows 安装包下载失败可见提示** (`views/clients.js`, `lib/i18n-dict.js`): `#btn-win-download` / `#btn-mac-download` 改为受控下载，服务端返回非 200 或 JSON 错误时弹出持久错误 Toast（不再静默失败或误存 JSON 文本），随 v5.4.13 Release 补齐 `ZeroProxy-windows-x64.exe` 资产。
 - **版本**: 面板 5.4.12 → **5.4.13**；Mac **1.3.10** / Windows **1.0.1** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.12 线见 §8.222。

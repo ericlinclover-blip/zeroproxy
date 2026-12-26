@@ -677,6 +677,22 @@ function bind(dash, routers) {
   if (macBtn) macBtn.onclick = connectMacApp;
   const winBtn = $("#btn-win-connect");
   if (winBtn) winBtn.onclick = connectWindowsApp;
+  const winDlBtn = $("#btn-win-download");
+  if (winDlBtn) {
+    winDlBtn.onclick = (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      downloadDesktopInstaller(winDlBtn, "ZeroProxy-windows-x64.exe");
+    };
+  }
+  const macDlBtn = $("#btn-mac-download");
+  if (macDlBtn) {
+    macDlBtn.onclick = (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      downloadDesktopInstaller(macDlBtn, "ZeroProxy-macOS-arm64.dmg");
+    };
+  }
   const copy = $("#btn-copy-cmd");
   if (copy) copy.onclick = () => copyText(pairInfo.command);
   const add = $("#btn-add-device");
@@ -867,6 +883,45 @@ async function makePairCode() {
  *  路由器那边只是在等 (真机上表现为"卡在下载代理内核上不动")。提前取好, 安装就是
  *  纯局域网传输。
  */
+async function downloadDesktopInstaller(linkEl, fallbackName) {
+  if (!linkEl || linkEl.dataset.downloading === "1") return;
+  const url = linkEl.getAttribute("href");
+  if (!url) return;
+  linkEl.dataset.downloading = "1";
+  linkEl.setAttribute("aria-busy", "true");
+  toast("正在准备安装包下载…");
+  try {
+    const resp = await fetch(url, { credentials: "same-origin" });
+    const ct = (resp.headers.get("content-type") || "").toLowerCase();
+    if (!resp.ok || ct.includes("application/json")) {
+      let detail = "";
+      try {
+        const body = await resp.json();
+        detail = body?.error || body?.detail || "";
+      } catch {
+        detail = `HTTP ${resp.status}`;
+      }
+      toast("安装包下载失败: " + (detail || `HTTP ${resp.status}`), { kind: "error", persistent: true });
+      return;
+    }
+    const blob = await resp.blob();
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = linkEl.getAttribute("download") || fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+    toast("安装包已开始下载");
+  } catch (e) {
+    toast("安装包下载失败: " + (e?.message || "网络异常"), { kind: "error", persistent: true });
+  } finally {
+    delete linkEl.dataset.downloading;
+    linkEl.removeAttribute("aria-busy");
+  }
+}
+
 async function prepareCore(arch) {
   try {
     await api(`/api/devices/cores/${encodeURIComponent(arch)}/prepare`, { method: "POST" });
