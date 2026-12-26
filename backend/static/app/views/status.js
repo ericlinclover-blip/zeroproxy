@@ -12,6 +12,7 @@ import { api } from "../lib/api.js";
 import { openQr } from "../lib/dialog.js";
 import { S } from "../lib/state.js";
 import { settleApply, confirmationNotice, reportDroppedChange } from "../lib/jobs.js";
+import { srcText } from "../lib/i18n.js";
 import { renderField } from "./field.js";
 import { renderBanner } from "../lib/render.js";
 
@@ -380,7 +381,9 @@ export async function runProbe(force) {
   if (!btn || btn.disabled) return;
   btn.disabled = true;
   const label = btn.querySelector("span") || btn;
-  const original = label.textContent;
+  // srcText: EN 模式下 textContent 捕获到的是译文, 写回后中文源丢失
+  // (引擎只译含 CJK 的节点), 切回中文会残留英文。先取引擎记录的中文源。
+  const original = srcText(label) ?? label.textContent;
   label.textContent = "测速中…";
   const grid = $("#node-grid");
   if (grid) grid.classList.add("probing");   // 逐行呼吸, 提示"正在重新握手"

@@ -2250,6 +2250,56 @@ export const DICT = Object.freeze({
   "· 本地开发跳过服务操作": "· local dev — service operation skipped",
   "· WireGuard 未启用 (本地开发跳过服务操作)": "· WireGuard not enabled (local dev — service operation skipped)",
   "QUIC 内层通了但读不到出口 IP (落地端 UDP 端口 / 密码不匹配?):": "QUIC inner layer is up but the exit IP could not be read (exit UDP port / password mismatch?):",
+  // ---- v5.4.10: 升级 audit/步骤名/步骤详情 + core_update 消息 + WireGuard 空状态 ----
+  // 升级流程 (update.py audit + upgrade.sh add_step + update.js 汇总)
+  "升级已开始, 面板会自动重启, 完成后本页会自动刷新": "Upgrade started — the panel restarts automatically; this page refreshes when it finishes",
+  "升级任务已排队 (含 Xray / Hysteria 2 内核)": "Upgrade task queued (Xray / Hysteria 2 core included)",
+  "备份代码与 state.json": "Back up code and state.json",
+  "下载新版本代码": "Download new code",
+  "安装新代码": "Install new code",
+  "同步 Python 依赖": "Sync Python dependencies",
+  "重载 systemd 单元": "Reload systemd units",
+  "安装证书续期钩子": "Install certificate renewal hook",
+  "安装终端快捷命令 (z)": "Install terminal shortcut (z)",
+  "升级 Xray Core": "Upgrade Xray core",
+  "升级 Hysteria 2": "Upgrade Hysteria 2",
+  "跳过配置落地": "Skip config deployment",
+  "重启面板": "Restart the panel",
+  "面板已就绪": "Panel is ready",
+  "升级中断": "Upgrade interrupted",
+  "完成": "Done",
+  "SHA256 校验失败, 已保留现有版本": "SHA256 check failed — existing version kept",
+  "产物校验失败, 已保留现有版本": "Artifact check failed — existing version kept",
+  "下载失败, 已保留现有版本": "Download failed — existing version kept",
+  "压缩包解不开, 已保留现有版本": "Archive could not be opened — existing version kept",
+  // 服务核心 (core_update.py) 全部用户可见消息
+  "上游未返回稳定发行版": "Upstream returned no stable release",
+  "发行版本与确认的版本不一致": "Release version does not match the confirmed version",
+  "上游未提供与本机架构匹配且带 SHA-256 的发行包": "Upstream offers no release package matching this machine's architecture with SHA-256",
+  "镜像与直连都读不到发行文件": "Release file unreadable via both the mirror and a direct connection",
+  "读不到发行包大小": "Release package size unreadable",
+  "无法读取最新发行版": "Could not read the latest release",
+  "下载超出发行包大小或时间限制": "Download exceeded the release size or time limit",
+  "发行包大小或 SHA-256 校验失败": "Release package size or SHA-256 check failed",
+  "发行包下载失败": "Release package download failed",
+  "暂时无法读取官方发行信息": "Official release info temporarily unreadable",
+  "未确认目标进程稳定运行，请查看服务日志": "Target process not confirmed running stably — check the service log",
+  "未确认当前核心由本机标准服务运行，请先检查运行状态": "Current core not confirmed to run as a standard local service — check its status first",
+  "已装版本发生变化，请重新检查后再试": "Installed version changed — run the check again",
+  "候选核心超过大小限制": "Candidate core exceeds the size limit",
+  "候选二进制的版本与所选版本不一致": "Candidate binary version does not match the selected version",
+  "无法验证监听端口，请先安装 iproute2": "Could not verify the listening port — install iproute2 first",
+  // WireGuard 空状态与混淆表单 (EN 值带空格用于衔接相邻 <code> 等节点)
+  "还没有客户端。点「添加设备」生成第一份配置；面板会同时给出二维码与": "No clients yet. Click \"Add device\" to generate the first config; the panel gives you the QR code and ",
+  "下载。": " download.",
+  "服务端公钥": "Server public key ",
+  "重新随机混淆参数": "Re-randomize obfuscation parameters",
+  "H4 (传输数据 Header)": "H4 (data transport header)",
+  "Jc (前置垃圾包数)": "Jc (pre-handshake junk packet count)",
+  "S1 / S2 (握手包填充)": "S1 / S2 (handshake packet padding)",
+  "开启后，标准 WireGuard 和 GL.iNet 兼容配置将不再提供；需兼容设备时请先关闭混淆并保存。": "With it on, standard WireGuard and GL.iNet-compatible configs are no longer offered; turn obfuscation off and save first for such devices.",
+  "设备已回报应用这一版配置": "Device reported applying this config",
+  "内核调优": "Kernel tuning",
 });
 
 export const PATTERNS = Object.freeze([
@@ -2742,6 +2792,20 @@ export const PATTERNS = Object.freeze([
   { "src": "^影子评估 · AUC (.+?) · 误报 (.+?) · 样本 (.+?) · (.+)$", "en": "Shadow evaluation · AUC $1 · false alarm $2 · samples $3 · $4" },
   { "src": "^影子模式攒数据中 · (.+)$", "en": "Shadow mode · accumulating data · $1" },
   { "src": "^AUC (.+?) · 误报 (.+?) · 召回 (.+?) · 样本 (.+?) · (.+)$", "en": "AUC $1 · false alarm $2 · recall $3 · samples $4 · $5" },
+  // ---- v5.4.10: 升级 audit/步骤详情复合串 + core_update 捕获串 ----
+  { "src": "^无法启动升级任务: (.+)$", "en": "Could not start the upgrade task: $1" },
+  { "src": "^升级任务启动失败: (.+)$", "en": "Upgrade task failed to start: $1" },
+  { "src": "^未找到升级脚本 (.+?); 请先执行一次 README 里的「一键升级」命令 \\(它会随代码把 upgrade\\.sh 装到面板目录\\)$", "en": "Upgrade script $1 not found; run the \"one-click upgrade\" command from the README once (it installs upgrade.sh into the panel directory along with the code)" },
+  { "src": "^设备已回报应用这一版配置 \\(v(.+)\\)$", "en": "Device reported applying this config (v$1)" },
+  { "src": "^上游稳定版 v(.+) · (.+)$", "en": "Upstream stable v$1 · $2" },
+  { "src": "^拿不到官方 SHA256, 已保留现有版本 \\(可设 (.+?) 或 (ZP_ALLOW_UNVERIFIED=1)\\)$", "en": "Official SHA256 unavailable — existing version kept (set $1 or $2)" },
+  { "src": "^写入 (.+) 失败; 续期后需手动 reload nginx \\/ restart xray$", "en": "Failed to write $1; after renewal, reload nginx / restart xray manually" },
+  { "src": "^退出码 (.+); 详见 (.+)$", "en": "Exit code $1; see $2 for details" },
+  { "src": "^(.+) \\(最近 5 份自动保留; 含单元、依赖清单与 state\\.db\\)$", "en": "$1 (the last 5 are kept automatically; includes units, the dependency list and state.db)" },
+  { "src": "^命令执行失败 \\(退出码 (.+)\\), 详见日志$", "en": "Command failed (exit code $1); see the log for details" },
+  { "src": "^无法读取 (.+) 当前配置的监听端口$", "en": "Could not read the listening port of the current $1 config" },
+  { "src": "^未确认目标进程监听 (.+)，请查看服务日志$", "en": "Target process listening on $1 not confirmed — check the service log" },
+  { "src": "^未确认旧服务恢复：(.+)$", "en": "Old service recovery not confirmed: $1" },
 ]);
 
 /**
@@ -2930,6 +2994,13 @@ export const FRAGMENTS = Object.freeze({
   "继续使用当前内层": "Keep the current inner layer",
   "不必为了复制配对码而轮换落地端共享凭据": "No need to rotate the exit's shared credentials just to copy the pairing code",
   "轮换会影响其它入口": "rotation affects other entries",
+  // ---- v5.4.10: 升级汇总尾部/耗时/就绪状态词级兜底 + 安装命令 echo ----
+  "连接面板": "connection panel",
+  "低延迟防膨胀已生效": "low-latency anti-bufferbloat is active",
+  "已用": "used",
+  "步未成功": "steps failed",
+  "可访问": "reachable",
+  "上游稳定版": "Upstream stable",
 });
 
 /**

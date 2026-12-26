@@ -1010,16 +1010,6 @@ dialog.modal-mask::backdrop { background: transparent; }
 }
 
 /* ---------- ZeroProxy for Mac 一键下载与配对卡片 ---------- */
-.mac-dl-pill {
-  gap: 6px;
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-  background: color-mix(in srgb, var(--accent-soft) 55%, var(--card));
-  color: var(--text);
-}
-.mac-dl-pill:hover {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  color: var(--accent);
-}
 .mac-hero-card {
   position: relative;
   overflow: hidden;

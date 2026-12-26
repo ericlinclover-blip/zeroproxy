@@ -24,7 +24,7 @@ import { DICT, PATTERNS, FRAGMENTS } from "./i18n-dict.js";
 const LS_KEY = "zp-lang";
 const CJK = /[\u4e00-\u9fff\u3400-\u4dbf]/;
 const ATTRS = ["placeholder", "title", "aria-label", "alt"];
-const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "CODE", "PRE", "IFRAME"]);
+const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "PRE", "IFRAME"]);
 const MAX_DEPTH = 4;
 
 const compiled = [];
@@ -173,6 +173,35 @@ function restoreFrom(root) {
       origAttr.delete(el);
     }
   });
+}
+
+/**
+ * Source text of an element for capture/restore patterns. Views that save
+ * `label.textContent`, swap in busy text and write it back lose the Chinese
+ * source in EN mode: textContent assignment replaces the text node, and the
+ * engine only translates nodes containing CJK, so the restored English node
+ * survives a switch back to Chinese ("Node speed test" residue). Reading the
+ * engine's recorded source first keeps the round-trip language-neutral.
+ * Returns null when the element carries no translatable text of its own.
+ * Known limitation: origText is keyed by node object (WeakMap), so nodes
+ * cloned from already-translated DOM (innerHTML/textContent copies) carry no
+ * record and fall through to the textContent fallback; no current caller
+ * hits that path.
+ */
+export function srcText(el) {
+  if (!el) return null;
+  let found = null;
+  walkText(el, (node) => {
+    // 有意不早退: walkText 回调无 break 语义, 单按钮子树极小, 走完全树成本可忽略。
+    if (found) return;
+    const o = origText.get(node);
+    if (o != null) {
+      found = o;
+      return;
+    }
+    if (CJK.test(node.data)) found = node.data;
+  });
+  return found;
 }
 
 function updateButton() {

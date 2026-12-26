@@ -12,7 +12,6 @@ import { api } from "../lib/api.js";
 import { S } from "../lib/state.js";
 import { settleApply } from "../lib/jobs.js";
 import { openConfirm, openQr } from "../lib/dialog.js";
-import { activateWorkspace } from "./workspace.js";
 
 /** 当前 tab / 本页的临时状态 (不放进 S.dash: 它属于视图, 不属于服务器数据) */
 let tab = "router";
@@ -28,23 +27,6 @@ let coreTimer = null;     // "准备内核"期间的轮询定时器
 
 const KIND_LABEL = { router: "路由器", phone: "手机", desktop: "电脑" };
 const TPL_LABEL = { "": "跟随面板", smart: "智能分流", global: "全局代理", direct: "全部直连" };
-
-/* 「Mac 客户端」pill (订阅 / 客户端卡头): 不再直接下载 —— 下载入口收敛进
- * Mac 原生客户端卡片 (主=一键安装命令, 次=.dmg)。点击 = 切到「电脑」tab
- * 并滚动到该卡片。 */
-function gotoMacCard() {
-  activateWorkspace("devices");
-  const tabBtn = document.getElementById("client-tab-desktop");
-  if (tabBtn && !tabBtn.classList.contains("on")) tabBtn.click();
-  requestAnimationFrame(() => {
-    const card = document.getElementById("mac-native-card");
-    card?.scrollIntoView({ behavior: "smooth", block: "start" });
-    card?.focus({ preventScroll: true });
-  });
-}
-for (const pillId of ["btn-mac-download-subs", "btn-mac-download-clients"]) {
-  document.getElementById(pillId)?.addEventListener("click", gotoMacCard);
-}
 
 let diagnosticTimer, diagnosticPolling = false;
 export function renderClients(dash) {

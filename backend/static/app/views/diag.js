@@ -5,6 +5,7 @@ import { api } from "../lib/api.js";
 import { S, reloadDash } from "../lib/state.js";
 import { waitPendingApply, settleApply, assertApplyResult } from "../lib/jobs.js";
 import { renderSteps } from "../lib/render.js";
+import { srcText } from "../lib/i18n.js";
 import { renderSidebar } from "./status.js";
 
 /* ---------------- 诊断 / 修复 ---------------- */
@@ -14,7 +15,8 @@ import { renderSidebar } from "./status.js";
 async function runDiagnose() {
   const btn = $("#btn-diag");
   const label = btn.querySelector("span") || btn;
-  const original = label.textContent;
+  // srcText: 取引擎记录的中文源, 避免 EN 模式下捕获译文导致切回中文残留。
+  const original = srcText(label) ?? label.textContent;
   btn.disabled = true;
   label.textContent = "诊断中…";
   // 结果落在下方「诊断」卡片里: 先把用户带过去, 再放一句"正在跑"的占位 ——
@@ -187,7 +189,7 @@ export async function renderAiShadow() {
 const diagAllBtn = $("#btn-diag-all");
 if (diagAllBtn) {
   diagAllBtn.onclick = async () => {
-    const original = diagAllBtn.textContent;
+    const original = srcText(diagAllBtn) ?? diagAllBtn.textContent;
     diagAllBtn.disabled = true;
     diagAllBtn.textContent = "全部运行中…";
     // 每步自带按钮态与错误提示; 单步失败不阻断后续。逐步包 try: 三步内部虽各自
@@ -276,7 +278,7 @@ $("#btn-restore-runtime").onclick = () => openConfirm({
 $("#btn-apply").onclick = async () => {
   const btn = $("#btn-apply");
   const label = btn.querySelector("span") || btn;
-  const original = label.textContent;
+  const original = srcText(label) ?? label.textContent;
   await waitPendingApply();
   btn.disabled = true; label.textContent = "应用中…";
   try {

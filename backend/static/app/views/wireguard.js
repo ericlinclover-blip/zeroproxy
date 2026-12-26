@@ -12,6 +12,7 @@ import { S } from "../lib/state.js";
 import { fmtBytes, fmtTime } from "../lib/format.js";
 import { openConfirm, openQr } from "../lib/dialog.js";
 import { applyAction, settleApply, confirmationNotice } from "../lib/jobs.js";
+import { srcText } from "../lib/i18n.js";
 import { clearDraft } from "../lib/drafts.js";
 
 const EXPIRES = [
@@ -543,7 +544,8 @@ function editPeer(wg, id) {
 }
 
 async function updatePeer(id, payload, btn, busyText) {
-  const original = btn ? btn.textContent : "";
+  // srcText: 取引擎记录的中文源, 避免 EN 模式下捕获译文导致切回中文残留。
+  const original = btn ? (srcText(btn) ?? btn.textContent) : "";
   if (btn) { btn.disabled = true; if (busyText) btn.textContent = busyText; }
   try {
     const body = await api(`/api/wireguard/peers/${encodeURIComponent(id)}`, {
