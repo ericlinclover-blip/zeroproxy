@@ -143,9 +143,15 @@ def _wg_transaction(fn: Any) -> Any:  # noqa: ANN401
     @wraps(fn)
     def wrapped(*args, **kwargs) -> Any:  # noqa: ANN002, ANN003, ANN401, D401, RUF100
         """wrapped。."""  # noqa: D401
+        acquired = False
         try:
-            # P1-11: 全项目统一锁序 _APPLY_RUN_LOCK -> wireguard.operation() -> config.locked()
-            with _APPLY_RUN_LOCK, wireguard.operation():
+            # P1-11: 全项目统一锁序 _APPLY_RUN_LOCK -> wireguard.operation() -> config.locked(),
+            # 非阻塞尝试获取 _APPLY_RUN_LOCK 保持并发 WireGuard 事务立即返回 409 的原语义。
+            acquired = _APPLY_RUN_LOCK.acquire(blocking=False)
+            if not acquired:
+                msg = "另一个配置或 WireGuard 事务正在进行中，请稍后重试"  # noqa: RUF001
+                raise wireguard.OperationBusy(msg)  # noqa: TRY301
+            with wireguard.operation():
                 return fn(*args, **kwargs)
         except Exception as exc:
             request = kwargs.get("request") or next((arg for arg in args if isinstance(arg, Request)), None)
@@ -155,6 +161,9 @@ def _wg_transaction(fn: Any) -> Any:  # noqa: ANN401
             if isinstance(exc, (wireguard.OperationBusy, ValueError)):
                 return _err(str(exc), 409)
             raise
+        finally:
+            if acquired:
+                _APPLY_RUN_LOCK.release()
     return wrapped
 
 def _client_ip(request: Request) -> str:

@@ -600,7 +600,9 @@ def cert_not_after(cert_file: str) -> int:
 
 def _xray_nodes_enabled(state: dict) -> bool:
     nodes = state.get("nodes") or {}
-    return any(bool(nodes.get(nid)) for nid in ("vless-reality", "vless-xhttp", "vless-ws", "trojan"))
+    return bool(nodes.get("xray")) or any(
+        bool(nodes.get(nid)) for nid in ("vless-reality", "vless-xhttp", "vless-ws", "trojan")
+    )
 
 
 def cert_days_left(state: dict) -> int:

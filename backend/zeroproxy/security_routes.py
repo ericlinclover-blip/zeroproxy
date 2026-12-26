@@ -176,9 +176,10 @@ def _precheck_sensitive_auth(
 
 
 def _record_totp_failure(r: Any, state: dict, ip: str, bucket: str, detail: str) -> JSONResponse:  # noqa: ANN401
-    block = r._login_failed(state, bucket)  # noqa: SLF001
-    config.audit(state, "login_totp_failed", detail, actor=ip)
-    config.save_state(state)
+    with config.locked():
+        block = r._login_failed(state, bucket)  # noqa: SLF001
+        config.audit(state, "login_totp_failed", detail, actor=ip)
+        config.save_state(state)
     resp = r._err(detail, 400)  # noqa: SLF001
     if block:
         resp.headers["Retry-After"] = str(block)

@@ -5013,14 +5013,17 @@ def test_install_sh_hands_a_dropping_ssh_session_off_to_a_detached_run(tmp_path:
         'SCRIPT_DIR="${H_SRC_DIR}"\n'
         # 镜像表非空: 真实的 install.sh 里它至少有自建反代一条 (bash 3.2 下空数组 + set -u
         # 会报 unbound, 而 macOS 自带的就是 3.2)
-        'GH="https://github.com"\nGH_PROXIES=("https://mirror.example")\n'
+        'GH="https://github.com"\nGH_API="http://127.0.0.1:1"\nGH_PROXIES=("https://mirror.example")\n'
         'ZP_REPO="owner/repo"\nZP_DEFAULT_REF="main"\n'
-        'ZP_REF=""\n'
+        'ZP_REF="main"\n'
         "info() { printf '[info] %s\\n' \"$*\"; }\n"
         "ok() { printf '[ok] %s\\n' \"$*\"; }\n"
         "warn() { printf '[warn] %s\\n' \"$*\"; }\n"
         "fail() { printf '[fail] %s\\n' \"$*\"; exit 1; }\n"
         'zp_url() { if [ -z "$1" ]; then printf %s "$2"; else printf %s/%s "$1" "$2"; fi; }\n'
+        'sha256_file() { printf "deadbeef1234567890"; }\n'
+        'fetch_zp_sums() { [ "${H_FAIL_SUMS:-0}" = "1" ] && return 1; printf "deadbeef1234567890  install.sh\\n" > "$1"; }\n'
+        'manifest_hash_of() { awk \'$2=="install.sh"{print $1}\' "$1"; }\n'
         # 桩: "取回来的那份脚本" = 一个只往标准输出写一行的真脚本 (那一行注释是为了过
         # install.sh 的"内容得像一份 install.sh"这道 sanity check)
         'fetch_github_file() { printf \'#!/usr/bin/env bash\\n# ZP_DETACHED\\necho CHILD-RAN\\n\' > "$2"; }\n'
@@ -5042,13 +5045,18 @@ def test_install_sh_hands_a_dropping_ssh_session_off_to_a_detached_run(tmp_path:
             ["bash", str(harness)], env=env, capture_output=True, text=True, timeout=60,  # noqa: S607
         check=False)
 
-    # (a) SSH 会话里: 交给独立会话, 子进程的输出落在日志里, 本进程到此为止
+    # (a) SSH 会话里 + 清单校验通过: 交给独立会话, 子进程的输出落在日志里, 本进程到此为止
     done = run(SSH_CONNECTION="1.2.3.4 5000 5.6.7.8 22")
     assert done.returncode == 0, done.stdout + done.stderr  # noqa: S101
     log = (tmp_path / "home" / "data" / "install.log").read_text(encoding="utf-8")
     assert "CHILD-RAN" in log, log  # noqa: S101
     assert "独立会话" in done.stdout, done.stdout  # noqa: S101
     assert "IN-PLACE-RAN" not in done.stdout, "已经交出去了, 不该再往下跑"  # noqa: S101
+
+    # (a2) P1-14 fail-closed: 取不到 SHA256SUMS 时拒绝在独立会话执行未校验副本, 退回当前会话
+    unverified = run(SSH_CONNECTION="1.2.3.4 5000 5.6.7.8 22", H_FAIL_SUMS="1")
+    assert unverified.returncode == 0, unverified.stdout + unverified.stderr  # noqa: S101
+    assert "IN-PLACE-RAN" in unverified.stdout, unverified.stdout  # noqa: S101
 
     # (b) tmux / screen 里 (本来就不怕断线)、(c) 子进程自己、(d) 本地代码目录、(e) 明确要求前台
     ssh = {"SSH_CONNECTION": "1.2.3.4 5000 5.6.7.8 22"}
