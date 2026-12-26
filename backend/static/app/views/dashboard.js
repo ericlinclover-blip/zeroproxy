@@ -134,7 +134,7 @@ export function renderDash(quiet) {
   if (visible("sec-sys")) renderSystem(S.dash);
   if (visible("sec-panel")) renderPanel(S.dash);
   if (visible("sec-audit")) renderAudit(S.dash.audit, S.dash.audit_facets, S.dash.audit_stats, S.dash.audit_more);
-  if (visible("diag-card")) renderAiShadow(true);
+  if (visible("diag-card") || visible("ai-brain-card")) renderAiShadow(true);
   renderKpis();
   renderDashboardBanner();
   renderTriage();

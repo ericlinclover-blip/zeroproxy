@@ -144,8 +144,11 @@ export function renderField() {
   $("#field-headline").textContent = probing === selection ? "正在检查当前路线。" : m.title;
   $("#field-summary").textContent = m.kind === "chain" ? "检查入口服务器到落地端的连接；设备到入口仍需设备端验证。" : "选择路线，再点击任一段查看证据。检查不会切换设备出口。";
   const select = $("#field-object-select");
-  const options = m.options.map((o) => `<option value="${escAttr(o.key)}">${esc(o.kind === "chain" ? "落地 · " : "节点 · ")}${esc(o.object.name || o.object.label || o.object.host)}${o.object.enabled ? "" : "（停用）"}</option>`).join("");
-  if (select.innerHTML !== options) select.innerHTML = options;
+  const optSig = JSON.stringify(m.options.map((o) => [o.key, o.kind, o.object.name || o.object.label || o.object.host, !!o.object.enabled]));
+  if (select.dataset.optSig !== optSig) {
+    select.dataset.optSig = optSig;
+    select.innerHTML = m.options.map((o) => `<option value="${escAttr(o.key)}">${esc(o.kind === "chain" ? "落地 · " : "节点 · ")}${esc(o.object.name || o.object.label || o.object.host)}${o.object.enabled ? "" : "（停用）"}</option>`).join("");
+  }
   select.value = selection; select.disabled = !m.options.length;
   select.onchange = () => { selection = select.value; activeHop = "entry"; renderField(); };
   const chain = m.chain, p = m.probe;

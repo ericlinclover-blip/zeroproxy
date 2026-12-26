@@ -5982,3 +5982,16 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   3. **决策记录账本**：`ai.db` 新增 `ai_decision` 表（90 天保留 + 行数封顶），`GET /api/ai/decisions` 与 `POST /api/ai/decisions/{id}/rollback` 接入诊断页，每次执行/拦截/回滚可查可回滚。
   4. **RouteNet 影子骨架**：`GET /api/ai/routenet` 基于真实遥测与链式状态输出分组分流参考（主代理/AI 专线/流媒体/落地出口）及单域名模拟预览，严格只读绝不自动修改分流规则。
 - **版本**: 面板 5.4.11 → **5.4.12**（连接场重构与 AI 中央大脑合版）；Mac **1.3.10** / Windows **1.0.1** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.11 线见 §8.221。
+
+### 8.223 v5.4.13: 线上 v5.4.12 验收三项修复 —— 连接场 5 节点同场高亮保活 · 诊断区 AI 中央大脑独立右列补齐 · EN 残留/全角冒号/拼接瑕疵清零 (2026-12-26)
+- **背景**: v5.4.12 线上实查发现三处体验与布局缺口（`outputs/ZeroProxy-线上验收修复派单-2026-12-26.md`）：①连接场需确保 5 节点同场神经元并强化下拉切换高亮保活；②诊断区 AI 决策账本与 RouteNet 藏于左列底部且右列大面积空白；③EN 模式仍存在路由器状态行中文、RouteNet 中文、独立全角冒号与维护区跨标签英文拼接瑕疵。
+- **连接场 5 节点同场神经元与下拉切换保活** (`views/field.js`, `views/field-ai.js`, `style/field.css`):
+  - `.field-topology` 改为流体四列网格，适配全桌面宽度不裁切；强化 `.field-neuron.is-selected` 左侧亮条与健康色光环、选中突触线加粗提亮，其余 4 节点同场保持清晰突触连接。
+  - `#field-object-select` 改为基于 `dataset.optSig` 判重，消除 EN 模式下每轮刷新重建 `<option>` 的抖动；`field-ai.js` `fetchShadow` 改用序列号防竞态，杜绝下拉切换节点时丢弃最新影子请求。
+- **诊断区双列 Bento 重排与 AI 中央大脑独立卡片** (`index.html`, `views/workspace.js`, `views/dashboard.js`, `views/diag.js`, `style/field.css`):
+  - 将「AI 影子评估 / 白名单自动动作门禁 / RouteNet 分流建议 / AI 决策记录」抽离为独立卡片 `#ai-brain-card`，桌面端（≥1100px）左列 `#diag-card`（`grid-row: span 2`）与右列 `#unlock-card` + `#ai-brain-card` 垂直配对，彻底消除右列大面积空白并让 AI 决策账本与 RouteNet 首屏可见。
+  - `renderAiShadow()` 移除提前 `return` 阻断，确保即使 `ai.enabled=false` 或 `/api/ai/shadow` 暂不可用时，RouteNet 分流建议、AI 决策记录与自动动作门禁卡仍完整渲染；`renderCachedDiag()` 同步回填外部设备诊断证据。
+- **EN 残留 / 全角冒号 / 维护区英文拼接清零** (`lib/i18n.js`, `lib/i18n-dict.js`, `tests/test_i18n_guard.py`):
+  - `i18n.js` 扩展支持全角标点检测与英文态标点归一化（`：` / `。` / `，` / `（` / `）` / `「` / `」` / `；` / `、` 全部自动归一化为 ASCII，切回中文经 `origText` 原样还原），彻底清除独立 `：` / `。` 文本节点残留。
+  - `i18n-dict.js` 补全全部 RouteNet 分组名与遥测归因、AI 决策账本与回滚/探活详情、路由器状态行（含多段 `·` 与 `已过期` 尾缀）、服务检查名（`Xray 服务` / `Hysteria 2 服务` / `Nginx 服务`），并逐条修正设备页与维护页跨 `<b>`/`<code>` 英文拼接空格与语法（`panel.js` / `traffic.js` / `clients.js` / `update.js`）。
+- **版本**: 面板 5.4.12 → **5.4.13**；Mac **1.3.10** / Windows **1.0.1** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.12 线见 §8.222。

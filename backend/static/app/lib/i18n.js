@@ -23,6 +23,8 @@ import { DICT, PATTERNS, FRAGMENTS } from "./i18n-dict.js";
 
 const LS_KEY = "zp-lang";
 const CJK = /[\u4e00-\u9fff\u3400-\u4dbf]/;
+const FW_PUNCT = /[\uff1a\uff0c\u3002\uff08\uff09\u300c\u300d\u3001\uff1b\uff01\uff1f]/;
+const CJK_OR_FW = /[\u4e00-\u9fff\u3400-\u4dbf\uff1a\uff0c\u3002\uff08\uff09\u300c\u300d\u3001\uff1b\uff01\uff1f]/;
 const ATTRS = ["placeholder", "title", "aria-label", "alt"];
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "PRE", "IFRAME"]);
 const MAX_DEPTH = 4;
@@ -91,10 +93,40 @@ function lookup(n) {
   return byFragments(n) ?? fallback;
 }
 
+const FW_MAP = {
+  "\uff1a": ":",
+  "\uff0c": ",",
+  "\u3002": ".",
+  "\uff08": "(",
+  "\uff09": ")",
+  "\u300c": "\"",
+  "\u300d": "\"",
+  "\u3001": ",",
+  "\uff1b": ";",
+  "\uff01": "!",
+  "\uff1f": "?",
+};
+
+function normalizeEnPunct(s) {
+  if (!s || !FW_PUNCT.test(s)) return s;
+  return String(s)
+    .replace(/[\uff1a\uff0c\u3002\uff08\uff09\u300c\u300d\u3001\uff1b\uff01\uff1f]/g, (ch) => FW_MAP[ch] || ch)
+    .replace(/([:,;])(?=\S)/g, "$1 ")
+    .replace(/ {2,}/g, " ");
+}
+
+function translateStr(raw) {
+  const n = norm(raw);
+  const hit = CJK.test(n) ? lookup(n) : null;
+  if (hit != null) return normalizeEnPunct(hit);
+  if (FW_PUNCT.test(raw)) return normalizeEnPunct(raw);
+  return null;
+}
+
 /** Public translator: wraps a source string for the current language. */
 export function t(s) {
-  if (!s || lang !== "en" || !CJK.test(String(s))) return s;
-  const en = lookup(norm(s));
+  if (!s || lang !== "en" || !CJK_OR_FW.test(String(s))) return s;
+  const en = translateStr(String(s));
   return en == null ? s : en;
 }
 
@@ -107,8 +139,8 @@ export function onLangChange(fn) {
 }
 
 function translateText(node) {
-  if (!node.data || !CJK.test(node.data)) return;
-  const en = lookup(norm(node.data));
+  if (!node.data || !CJK_OR_FW.test(node.data)) return;
+  const en = translateStr(node.data);
   // Guard: an identical result (identity patterns, untranslated capture
   // fragments) must NOT be re-assigned — setData fires a mutation record even
   // when the value is unchanged, which would self-feed the observer forever.
@@ -120,8 +152,8 @@ function translateText(node) {
 function translateAttrs(el) {
   for (const a of ATTRS) {
     const v = el.getAttribute(a);
-    if (!v || !CJK.test(v)) continue;
-    const en = lookup(norm(v));
+    if (!v || !CJK_OR_FW.test(v)) continue;
+    const en = translateStr(v);
     if (en == null || en === v) continue; // same self-feed guard as above
     let m = origAttr.get(el);
     if (!m) {

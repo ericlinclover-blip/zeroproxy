@@ -134,6 +134,7 @@ export function renderCachedDiag() {
         '<div class="note">还没运行过节点探测。点「运行节点探测」单独测, 或「全部运行」一起测。</div>';
     }
   }
+  renderDeviceEvidence();
   renderAiShadow();
 }
 
@@ -163,8 +164,17 @@ export async function renderAiShadow(force = false) {
   const el = $("#diag-ai-shadow");
   if (!el) return;
   const dash = S.dash || {};
-  if (!(dash.ai && dash.ai.enabled)) {
+  const aiOn = !!(dash.ai && dash.ai.enabled);
+  // RouteNet 影子建议与决策账本独立于 HealthNet 采样进度，始终可读
+  renderAiRouteNet();
+  renderAiDecisions();
+  if (!aiOn) {
     el.textContent = "AI 小核心未开启。到「服务器连接设置 → AI 小核心」开启后开始攒数据。";
+    renderAiAutoBox({
+      qualified: false,
+      preferred_node: dash.ai?.preferred_node || "",
+      auto_policy: { auto_enabled: false, auto_min_confidence: 0.88, auto_cooldown_s: 900 },
+    });
     return;
   }
   if (!aiShadowCache) el.textContent = "正在读取 AI 影子数据…";
@@ -172,6 +182,11 @@ export async function renderAiShadow(force = false) {
   if (!el.isConnected) return;   // 等待期间 DOM 被重绘掉
   if (!body || body.ok === false) {
     el.textContent = "AI 影子数据暂时读不到（接口失败或库未就绪）。稍后刷新重试。";
+    renderAiAutoBox({
+      qualified: false,
+      preferred_node: dash.ai?.preferred_node || "",
+      auto_policy: { auto_enabled: false, auto_min_confidence: 0.88, auto_cooldown_s: 900 },
+    });
     return;
   }
   const fmtNum = (v) => (typeof v === "number" ? v.toFixed(3) : "—");
@@ -185,8 +200,6 @@ export async function renderAiShadow(force = false) {
     el.textContent = "神经核心攒数据中 · 暂无已回填样本";
   }
   renderAiAutoBox(body);
-  renderAiRouteNet();
-  renderAiDecisions();
 }
 
 const AI_ACTION_LABELS = {

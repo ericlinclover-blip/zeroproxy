@@ -7,7 +7,7 @@ const WORKSPACES = {
   network: { title: "网络总览", description: "实时链路状态、节点启停、流量趋势与链式出口管理。", ids: ["network-summary", "first-device-card", "connection-field", "sec-nodes", "sec-traffic", "chain-intro"] },
   devices: { title: "设备与订阅", description: "路由器一键接入、多格式订阅导入与 WireGuard 密钥管理。", ids: ["sec-clients", "sec-subs", "sec-wireguard"] },
   routing: { title: "分流与传输", description: "智能场景预设、分流策略预览、广告防护与传输底层调优。", ids: ["sec-routing", "sec-adv"] },
-  diagnostics: { title: "连接诊断", description: "服务健康、深度握手、端口可达与流媒体解锁检测。", ids: ["diag-card", "unlock-card"] },
+  diagnostics: { title: "连接诊断", description: "服务健康、深度握手、端口可达与流媒体解锁检测。", ids: ["diag-card", "unlock-card", "ai-brain-card"] },
   maintenance: { title: "系统与维护", description: "TLS 证书、内核版本、备份恢复、安全设置与版本更新。", ids: ["sec-sys", "sec-tasks", "sec-panel", "sec-audit", "update-card"] },
 };
 let current = "network";

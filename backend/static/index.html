@@ -650,13 +650,6 @@
       <div id="diag-probe-list" aria-live="polite" class="note">未测试</div>
       <div class="tile-head mt-4"><h3>外部设备证据</h3></div>
       <div id="diag-device-list" class="note">到「设备」运行已配对路由器的分阶段诊断。</div>
-      <div class="tile-head mt-4"><h3>AI 影子评估</h3><span class="hint">HealthNet 神经核心 · 只读巡检</span></div>
-      <div id="diag-ai-shadow" class="note" aria-live="polite">AI 小核心未开启或正在攒数据。</div>
-      <div id="diag-ai-auto" class="ai-brain-box mt-2" aria-live="polite"></div>
-      <div class="tile-head mt-3"><h3>RouteNet 分流建议</h3><span class="hint">影子骨架 · 只读参考</span></div>
-      <div id="diag-ai-routenet" class="ai-brain-box" aria-live="polite">等待读取分流建议…</div>
-      <div class="tile-head mt-3"><h3>AI 决策记录</h3><span class="hint">来自 ai.db · 支持一键回滚</span><span class="grow"></span><button type="button" class="btn ghost small" id="btn-ai-decisions-refresh">刷新记录</button></div>
-      <div id="diag-ai-decisions" class="ai-brain-box" aria-live="polite">暂无决策记录。</div>
       <div class="row mt-3"><button class="btn ghost small" id="btn-export-diag">导出脱敏诊断</button><button class="btn ghost small" id="btn-restore-runtime" disabled>恢复最近成功配置</button></div>
       <div class="row hidden mt-4" id="diag-actions">
         <button class="btn small" id="btn-repair">一键修复 (重新生成 + 重启)</button>
@@ -672,6 +665,20 @@
       </div>
       <div class="muted fs-sm mb-3" id="unlock-summary">检查目标端点的 HTTP 响应；不证明设备当前路线、账号权限或完整服务解锁。</div>
       <div class="grid" id="unlock-grid"></div>
+    </section>
+
+    <section class="card reveal" id="ai-brain-card">
+      <div class="tile-head">
+        <h2>AI 中央大脑</h2>
+        <span class="hint">HealthNet 影子评估 · 自动动作门禁 · RouteNet · 决策账本</span>
+      </div>
+      <div class="tile-head mt-2"><h3>AI 影子评估</h3><span class="hint">HealthNet 神经核心 · 只读巡检</span></div>
+      <div id="diag-ai-shadow" class="note" aria-live="polite">AI 小核心未开启或正在攒数据。</div>
+      <div id="diag-ai-auto" class="ai-brain-box mt-2" aria-live="polite"></div>
+      <div class="tile-head mt-3"><h3>RouteNet 分流建议</h3><span class="hint">影子骨架 · 只读参考</span></div>
+      <div id="diag-ai-routenet" class="ai-brain-box" aria-live="polite">等待读取分流建议…</div>
+      <div class="tile-head mt-3"><h3>AI 决策记录</h3><span class="hint">来自 ai.db · 支持一键回滚</span><span class="grow"></span><button type="button" class="btn ghost small" id="btn-ai-decisions-refresh">刷新记录</button></div>
+      <div id="diag-ai-decisions" class="ai-brain-box" aria-live="polite">暂无决策记录。</div>
     </section>
 
     <section class="card reveal" id="sec-sys">

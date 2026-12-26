@@ -32,7 +32,7 @@ let aiEnabled = false;
 let shadow = null;
 let shadowNode = "";
 let requestedNode = null;
-let fetchInFlight = false;
+let fetchSeq = 0;
 let fetchTimer = 0;
 let lastInferKey = "";
 let pulseActive = false;
@@ -299,11 +299,11 @@ function drawSynapse(curve, col, dpr, selected, widthScale = 1) {
   ctx.beginPath();
   ctx.moveTo(p0.x, p0.y);
   ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, p3.x, p3.y);
-  ctx.strokeStyle = rgba(col, selected ? 0.84 : 0.36);
-  ctx.lineWidth = (selected ? 1.9 : 1.15) * widthScale * dpr;
+  ctx.strokeStyle = rgba(col, selected ? 0.92 : 0.44);
+  ctx.lineWidth = (selected ? 2.2 : 1.25) * widthScale * dpr;
   if (selected && aiEnabled) {
-    ctx.shadowColor = rgba(col, 0.55);
-    ctx.shadowBlur = 7 * dpr;
+    ctx.shadowColor = rgba(col, 0.62);
+    ctx.shadowBlur = 9 * dpr;
   }
   ctx.stroke();
   ctx.restore();
@@ -366,17 +366,16 @@ function degrade() {
 }
 
 async function fetchShadow(node) {
-  if (fetchInFlight) return;
-  fetchInFlight = true;
+  const seq = ++fetchSeq;
   try {
     const q = node ? `?node=${encodeURIComponent(node)}` : "";
     const body = await api(`/api/ai/shadow${q}`);
+    if (seq !== fetchSeq) return;
     if (body && body.ok) applyShadow(body, node || body.prob_node || "");
     else degrade();
   } catch {
+    if (seq !== fetchSeq) return;
     degrade();
-  } finally {
-    fetchInFlight = false;
   }
 }
 
