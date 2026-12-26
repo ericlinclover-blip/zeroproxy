@@ -58,7 +58,7 @@ def ai_decisions(request: Request, limit: int = 20) -> Any:  # noqa: ANN401
 
 def _ai_actor(request: Request, state: dict[str, Any]) -> str:
     """管理员身份标识 (user@ip), 供审计与决策账本留痕。."""
-    user = str((state.get("admin") or {}).get("user") or "admin")
+    user = str((state.get("admin") or {}).get("username") or "admin")  # A2-9
     return f"{user}@{_client_ip(request)}"
 
 

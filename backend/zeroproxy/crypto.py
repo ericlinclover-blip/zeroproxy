@@ -1,7 +1,7 @@
 """密钥与凭据生成。. # noqa: CPY001, EXE002.
 
-- VLESS UUID: 由 用户名+密码 经 SHA256 确定性派生 (技术文档 §2.2: 16 字节身份字段),
-  保证重新生成配置时 UUID 稳定不变, 客户端无需重新导入。
+- VLESS UUID: 随机生成并持久化 (new_vless_uuid), 与管理员口令无关;
+  derive_uuid 仅为老测试兼容保留, 新代码禁止调用 (见其 docstring)。
 - Reality: X25519 密钥对 (Xray REALITY 使用的曲线), 首次部署生成, 之后持久化。
 - 管理密码: PBKDF2-SHA256 加盐哈希, 不存明文。.
 .
@@ -107,6 +107,7 @@ PBKDF2_ITERATIONS = 600_000  # 与同仓备份 KDF 同级; 存量 4 段哈希按
 #: 用常量而不是内联字面量, 免得下次再踩同一个坑。
 LEGACY_PBKDF2_ITERATIONS = 120_000
 PBKDF2_DIGEST = "sha256"
+PBKDF2_MAX_ITERATIONS = 2_000_000  # P3 上界
 
 
 def hash_password(password: str, salt: bytes | None = None, iterations: int | None = None) -> str:
@@ -118,6 +119,9 @@ def hash_password(password: str, salt: bytes | None = None, iterations: int | No
     .
     """
     rounds = int(iterations or PBKDF2_ITERATIONS)
+    if not 1 <= rounds <= PBKDF2_MAX_ITERATIONS:  # P3: 轮数上下界, 防误配/恶意参数拖死进程
+        msg = "PBKDF2 iterations out of range"
+        raise ValueError(msg)
     if salt is None:
         salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac(PBKDF2_DIGEST, password.encode(), salt, rounds)
@@ -149,6 +153,8 @@ def verify_password(password: str, stored: str) -> bool:
     elif len(parts) == 3 and parts[0] == "pbkdf2":  # noqa: PLR2004
         rounds, salt_hex, digest_hex = LEGACY_PBKDF2_ITERATIONS, parts[1], parts[2]
     else:
+        return False
+    if not 1 <= rounds <= PBKDF2_MAX_ITERATIONS:  # P3: 存量哈希轮数异常直接拒绝, 防 DoS
         return False
     try:
         salt = bytes.fromhex(salt_hex)

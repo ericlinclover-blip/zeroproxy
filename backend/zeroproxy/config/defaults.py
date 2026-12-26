@@ -476,7 +476,7 @@ def _merge(base: dict, extra: dict, depth: int = 0) -> None:
                 continue   # 类型被改坏 → 保留默认值
         if _too_deep(value):
             continue       # 深到存不下盘的嵌套 → 直接丢掉
-        base[key] = value
+        base[key] = copy.deepcopy(value)  # P3-5 防共享引用串扰
 
 __all__ = [  # noqa: RUF022
     "annotations",

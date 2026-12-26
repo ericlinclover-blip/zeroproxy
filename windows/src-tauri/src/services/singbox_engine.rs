@@ -676,6 +676,7 @@ impl SingBoxEngine {
                             return;
                         }
                         let Ok(msg) = msg else { break };
+                        attempt = 0; // P2(6b): 收到帧即重置退避 (对齐 Mac P1-26)
                         if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
                             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                                 let up =

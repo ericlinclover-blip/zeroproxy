@@ -93,6 +93,7 @@ jobs:
               - 'backend/static/**'
               - 'backend/zeroproxy/client/agent/**'
               - 'backend/zeroproxy/client/luci/**'
+              - 'windows/ui/**'
             shell:
               - *all
               - 'install.sh'
@@ -102,6 +103,7 @@ jobs:
               - 'backend/zeroproxy/client/router-install.sh'
               - 'backend/zeroproxy/client/runtime/**'
               - 'backend/zeroproxy/client/luci/cgi'
+              - 'scripts/*.sh'
             drill:
               - *all
               - 'backend/**'
@@ -171,7 +173,7 @@ jobs:
       # 3.9.0: ruff F/I/E 门禁 + mypy 全包 (34 文件) + lockfile 与
       # SHA256SUMS 一致性 (后者由 test_second_pass 兜底, 这里防 lock 漂移)。
       - run: pip install 'ruff==0.17.*' 'mypy==2.5.*' uv
-      - run: ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py scripts/sync_versions.py
+      - run: ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py scripts/sync_versions.py scripts/sign_release.py
       - run: mypy backend/zeroproxy/
       - run: |
           uv pip compile --no-header --python-version 3.10 --universal \
@@ -212,6 +214,7 @@ jobs:
           import pathlib, subprocess
           files = list(pathlib.Path('backend/static').rglob('*.js'))
           files += list(pathlib.Path('backend/zeroproxy/client/luci').glob('*.js'))
+          files += list(pathlib.Path('windows/ui').glob('*.js'))  # Wave3: windows/ui 纳入语法检查
           for path in files:
               source = path.read_text()
               if path.name == 'status.js' and 'luci' in path.parts:
@@ -227,21 +230,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # apt 缓存 (lists + 已下载包): 免每 run 重下 shellcheck 依赖 (~15-20s)。
-      - uses: actions/cache@v4
-        with:
-          path: |
-            /var/lib/apt/lists
-            /var/cache/apt/archives
-          key: ${{ runner.os }}-apt-shellcheck-v1
-          restore-keys: ${{ runner.os }}-apt-shellcheck-
+      # Wave3 CI-1: 不再缓存 root 属主 apt 系统目录 (runner 恢复/保存权限恒失败)。
       - name: shellcheck (warning 级)
         run: |
           command -v shellcheck >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck)
           shellcheck -S warning install.sh upgrade.sh uninstall.sh dev.sh \
             backend/zeroproxy/client/luci/cgi \
             backend/zeroproxy/client/router-install.sh \
-            backend/zeroproxy/client/runtime/*.sh
+            backend/zeroproxy/client/runtime/*.sh \
+            scripts/*.sh
 
   # P1-18: drill 已在 Ubuntu CI 稳定全绿, 移除 continue-on-error 升级为硬门禁。
   drill:

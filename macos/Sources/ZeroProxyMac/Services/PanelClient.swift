@@ -48,7 +48,16 @@ final class PanelClient {
         }
     }
 
+    // PERF-5: 长生命周期池化 session (按 insecure+timeout 分桶), 心跳/遥测复用
+    // 连接与 TLS 会话, 不再每请求新建/销毁。调用方不得 invalidate 池中 session。
+    private static var sessionPool: [String: URLSession] = [:]
+    private static let poolLock = NSLock()
+
     private func makeSession(insecure: Bool, timeout: TimeInterval = 20) -> URLSession {
+        let key = "\(insecure)-\(timeout)"
+        Self.poolLock.lock()
+        defer { Self.poolLock.unlock() }
+        if let pooled = Self.sessionPool[key] { return pooled }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout + 10
@@ -56,7 +65,9 @@ final class PanelClient {
         // Always bypass system proxy when speaking directly to the ZeroProxy panel
         // so pairing, subscription refresh, and heartbeats never deadlock on a switching tunnel.
         config.connectionProxyDictionary = [:]
-        return URLSession(configuration: config, delegate: SelfSignedDelegate(allowInsecure: insecure), delegateQueue: nil)
+        let session = URLSession(configuration: config, delegate: SelfSignedDelegate(allowInsecure: insecure), delegateQueue: nil)
+        Self.sessionPool[key] = session
+        return session
     }
 
     func pair(ticket: PairingTicket, appVersion: String) async throws -> DeviceCredential {
@@ -78,7 +89,6 @@ final class PanelClient {
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let session = makeSession(insecure: ticket.insecureTLS)
-        defer { session.finishTasksAndInvalidate() }
         let (data, resp) = try await session.data(for: req)
         try validateHTTP(resp: resp, data: data)
 
@@ -111,7 +121,6 @@ final class PanelClient {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
 
         let session = makeSession(insecure: credential.insecureTLS, timeout: 25)
-        defer { session.finishTasksAndInvalidate() }
         let (data, resp) = try await session.data(for: req)
         try validateHTTP(resp: resp, data: data)
         return data
@@ -152,7 +161,6 @@ final class PanelClient {
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let session = makeSession(insecure: credential.insecureTLS, timeout: 12)
-        defer { session.finishTasksAndInvalidate() }
         let (data, resp) = try await session.data(for: req)
         try validateHTTP(resp: resp, data: data)
         return try JSONDecoder().decode(HeartbeatReply.self, from: data)
@@ -167,7 +175,6 @@ final class PanelClient {
         req.setValue("Bearer \(credential.secret)", forHTTPHeaderField: "Authorization")
 
         let session = makeSession(insecure: credential.insecureTLS, timeout: 12)
-        defer { session.finishTasksAndInvalidate() }
         let (data, resp) = try await session.data(for: req)
         try validateHTTP(resp: resp, data: data)
         return try JSONDecoder().decode(MacAppReleaseInfo.self, from: data)

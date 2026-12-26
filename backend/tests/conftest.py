@@ -73,6 +73,22 @@ def home(tmp_path: Any, monkeypatch: Any) -> Path:  # noqa: ANN401
 
 
 @pytest.fixture(autouse=True)
+def _fast_pbkdf2(monkeypatch: Any) -> Any:  # noqa: ANN401
+    """PERF-6: 测试态降低 PBKDF2 轮数 (生产常量不变, 有独立断言测试钉死)。.
+
+    ZP_TEST_PBKDF2_ITERATIONS=0 可关闭降轮, 跑真实轮数。
+    """
+    rounds = int(os.environ.get("ZP_TEST_PBKDF2_ITERATIONS", "1000"))
+    if rounds > 0:
+        from zeroproxy import crypto  # noqa: PLC0415
+        from zeroproxy.routes import maintenance  # noqa: PLC0415
+
+        monkeypatch.setattr(crypto, "PBKDF2_ITERATIONS", rounds)
+        monkeypatch.setattr(maintenance, "BACKUP_KDF_ITERATIONS", rounds)
+    yield  # noqa: PT022
+
+
+@pytest.fixture(autouse=True)
 def _clean_router_core_state() -> Any:  # noqa: ANN401
     """`router_client.CORE_STATE` 是**模块级全局**, 用例之间必须清。.
 

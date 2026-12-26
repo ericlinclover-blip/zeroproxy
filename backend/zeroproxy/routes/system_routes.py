@@ -264,7 +264,8 @@ def session_handoff(payload: HandoffIn, request: Request) -> Any:  # noqa: ANN40
         state = load_state()
         entry = (state.get("handoffs") or {}).pop(token, None)
         if not entry or int(entry.get("expires") or 0) < time.time():
-            save_state(state)
+            if entry:  # A2-5: 仅真清理了过期票据才落盘, 无效令牌不写盘
+                save_state(state)
             return _err("交接票据已失效, 请在新域名上用账号密码登录", 401)
         # 票据绑定签发时的来源 IP (P3-13): 票据会出现在 URL / 日志里, 被截获后
         # 10 分钟内任意 IP 都能换一个管理员会话 —— 这里让它只对原 IP 有效。

@@ -326,11 +326,11 @@ final class SystemProxyManager {
         proc.arguments = args
         let pipe = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        proc.standardError = FileHandle.nullDevice  // P2(3): 不读的 Pipe 会堵死子进程
         do {
             try proc.run()
-            proc.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
             return (proc.terminationStatus == 0, String(data: data, encoding: .utf8) ?? "")
         } catch {
             return (false, "")

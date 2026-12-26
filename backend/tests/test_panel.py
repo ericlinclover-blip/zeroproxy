@@ -399,7 +399,10 @@ def test_public_panel_probe_requires_the_panel_response(monkeypatch: Any, payloa
         response.status = status
         return response
 
-    monkeypatch.setattr(services.urllib.request, "urlopen", open_url)
+    class _Opener:  # P3-3 后 probe 走禁重定向 opener
+        def open(self, url: Any, timeout: Any = None) -> Any:  # noqa: ANN401
+            return open_url(url, timeout)
+    monkeypatch.setattr(services.urllib.request, "build_opener", lambda *a: _Opener())  # noqa: ARG005
     assert services.probe_public_panel(DOMAIN)[0] is ready  # noqa: S101
 
 

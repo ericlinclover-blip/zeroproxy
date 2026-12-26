@@ -16,8 +16,7 @@
 #      requirements 改动, 只在依赖变更时才有意义 —— CI 兜底。
 #    * 17 个真内核测试 (xray -test / 真 hysteria 进程): 本地默认 skip;
 #      解锁方法见 CI python job: ZP_XRAY_BIN / ZP_HYSTERIA2_BIN 指向真二进制。
-#    * shellcheck (shell job): 范围 = install/upgrade/uninstall/dev + cgi +
-#      router-install.sh + runtime/*.sh, 不含本目录 —— 另一条路。
+#    * shellcheck/JS/go: 本脚本 [4/6]-[6/6] 已对齐 CI (工具缺失时跳过并明示)。
 #    * drill / router / swift: 各自独立的 job。
 #    * 本地 .venv 是 Python 3.14, CI 是 3.10/3.12 —— ruff/mypy 版本已对齐
 #      (0.17.* / 2.5.*), 解释器差异由 CI 的 matrix 兜底。
@@ -40,18 +39,57 @@ else
   RUFF="ruff"; MYPY="mypy"; PY="python3"
 fi
 
-echo "== [1/3] ruff (与 CI lint job 同命令) =="
+echo "== [1/6] ruff (与 CI lint job 同命令) =="
 "$RUFF" check backend/zeroproxy backend/tests \
-  scripts/bump_version.py scripts/release.py scripts/sync_versions.py
+  scripts/bump_version.py scripts/release.py scripts/sync_versions.py scripts/sign_release.py
 
-echo "== [2/3] mypy (与 CI lint job 同) =="
+echo "== [2/6] mypy (与 CI lint job 同) =="
 "$MYPY" backend/zeroproxy/
 
 if [ "${QUICK:-0}" = "1" ]; then
-  echo "== [3/3] pytest: 跳过 (QUICK=1) =="
+  echo "== [3/6] pytest: 跳过 (QUICK=1) =="
 else
-  echo "== [3/3] pytest (与 CI python job 同; 真内核测试本地 skip, 见头注) =="
+  echo "== [3/6] pytest (与 CI python job 同; 真内核测试本地 skip, 见头注) =="
   "$PY" -m pytest backend/tests -q -rs
 fi
+
+# Wave3 对齐 CI: shellcheck / JS 语法 / go test / 版本单源 (工具缺失则跳过并明示)
+echo "== [4/6] shellcheck (与 CI shell job 同范围) =="
+if command -v shellcheck >/dev/null; then
+  shellcheck -S warning install.sh upgrade.sh uninstall.sh dev.sh \
+    backend/zeroproxy/client/luci/cgi \
+    backend/zeroproxy/client/router-install.sh \
+    backend/zeroproxy/client/runtime/*.sh \
+    scripts/*.sh
+else
+  echo "shellcheck 未安装, 跳过 (CI shell job 兜底)"
+fi
+
+echo "== [5/6] JS 语法 (backend/static + luci + windows/ui, 与 CI router job 同) =="
+if command -v node >/dev/null; then
+  "$PY" - <<'PYEOF'
+import pathlib, subprocess
+files = list(pathlib.Path('backend/static').rglob('*.js'))
+files += list(pathlib.Path('backend/zeroproxy/client/luci').glob('*.js'))
+files += list(pathlib.Path('windows/ui').glob('*.js'))
+for path in files:
+    source = path.read_text()
+    if path.name == 'status.js' and 'luci' in path.parts:
+        source = 'function luciModule(view, E) {\n' + source + '\n}'
+    subprocess.run(['node', '--input-type=module', '--check'], input=source,
+                   text=True, check=True)
+print(f"JS syntax OK: {len(files)} files")
+PYEOF
+else
+  echo "node 未安装, 跳过 (CI router job 兜底)"
+fi
+
+echo "== [6/6] go test + 版本单源 =="
+if command -v go >/dev/null; then
+  (cd backend/zeroproxy/client/agent && go test ./...)
+else
+  echo "go 未安装, 跳过 (CI router job 兜底)"
+fi
+"$PY" scripts/sync_versions.py --check
 
 echo "== 本地门禁: 全绿 =="

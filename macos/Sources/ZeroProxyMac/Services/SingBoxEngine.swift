@@ -40,6 +40,13 @@ final class SingBoxEngine {
     private var apiSecret: String = ""
     private var trafficTask: URLSessionWebSocketTask?
     private var trafficSession: URLSession?
+    // PERF-5: loopback Clash API 长生命周期 session, 遥测/探针复用连接。
+    private static let loopbackSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 5
+        cfg.connectionProxyDictionary = [:]
+        return URLSession(configuration: cfg)
+    }()
     private var trafficReconnectAttempt = 0
     private var intentionalStop = false
 
@@ -239,11 +246,8 @@ final class SingBoxEngine {
         }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 3
-        cfg.connectionProxyDictionary = [:]
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
+        req.timeoutInterval = 3
+        let session = Self.loopbackSession
         do {
             let (data, resp) = try await session.data(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -278,11 +282,8 @@ final class SingBoxEngine {
         }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 5
-        cfg.connectionProxyDictionary = [:]
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
+        req.timeoutInterval = 5
+        let session = Self.loopbackSession
         _ = try? await session.data(for: req)
     }
 
@@ -406,12 +407,13 @@ final class SingBoxEngine {
         proc.executableURL = binary
         proc.arguments = ["check", "-c", config.path]
         let errPipe = Pipe()
-        proc.standardOutput = Pipe()
+        // P2(3): stdout 丢弃、stderr 先排空再 wait, 防 >64KB 输出管道死锁。
+        proc.standardOutput = FileHandle.nullDevice
         proc.standardError = errPipe
         try proc.run()
+        let data = errPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            let data = errPipe.fileHandleForReading.readDataToEndOfFile()
             let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "exit \(proc.terminationStatus)"
             throw EngineError.invalidConfig(String(text.prefix(200)))
         }
@@ -521,11 +523,7 @@ final class SingBoxEngine {
     private func waitUntilReady(timeout: TimeInterval) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         guard let url = URL(string: "http://127.0.0.1:\(clashAPIPort)/version") else { return false }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 1.0
-        cfg.connectionProxyDictionary = [:]
-        let session = URLSession(configuration: cfg)
-        defer { session.finishTasksAndInvalidate() }
+        let session = Self.loopbackSession
 
         while Date() < deadline {
             let (priv, proc, secret) = withStateLock { (isPrivilegedTun, process, apiSecret) }
@@ -533,6 +531,7 @@ final class SingBoxEngine {
                 return false
             }
             var req = URLRequest(url: url)
+            req.timeoutInterval = 1.0
             req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
             if let (_, resp) = try? await session.data(for: req),
                (resp as? HTTPURLResponse)?.statusCode == 200 {

@@ -327,7 +327,10 @@ impl ConnectionController {
             log::warn!("配置缓存目录创建失败: {e}");
             return;
         }
-        if let Err(e) = std::fs::write(&path, data) {
+        // P2(6c): tmp+rename 原子写, 写一半被杀不损坏离线回退缓存。
+        let tmp = path.with_extension("json.tmp");
+        let result = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = result {
             log::warn!("配置缓存写入失败: {e}");
         }
     }

@@ -280,7 +280,7 @@ def diagnose_bundle(request: Request) -> Any:  # noqa: ANN401
         "configured": bool(state.get("configured")),
         "cert": _cert_view(state),
         "ports": state.get("ports") or {},
-        "nodes_enabled": sorted(k for k, v in (state.get("nodes") or {}).items() if isinstance(v, dict) and v.get("enabled")),
+        "nodes_enabled": sorted(k for k, v in (state.get("nodes") or {}).items() if v is True or (isinstance(v, dict) and v.get("enabled"))),  # A2-1 布尔映射
         "wireguard_enabled": bool((state.get("wireguard") or {}).get("enabled")),
         "chain_entries": len((state.get("chain") or {}).get("entries") or []),
         "checks": checks,
@@ -668,8 +668,9 @@ def geodata_update(request: Request, force: int = 0) -> Any:  # noqa: ANN401
             name=f"zp-geo-{job_id}",
             daemon=True,
         ).start()
-    except Exception:
+    except Exception as exc:
         _GEO_UPDATE_LOCK.release()   # 线程没起来就别把锁留着 (否则再也下不了)
+        _finish_job(job_id, [], f"任务启动失败: {exc}")  # A2-3 不留永久 running
         raise
     body = _dashboard_body(state, request)
     body["ok"] = True
@@ -727,9 +728,15 @@ def geodata_force_check(request: Request) -> Any:  # noqa: ANN401
         if not _require_auth(state, request):
             return _err("未登录", 401)
 
-    # 直接刷新缓存
+    # A2-2: 真正强制核对 Geo 上游 (此前误调面板版本 update.status)
+    report = geodata.check_remote()
+    _ok, build_info = geodata.dataset_info()
+    with config.locked():
+        fresh = load_state()
+        geodata.record_check(fresh, report, build_info or None)
+        save_state(fresh)
+        geo_status = geodata.status(fresh)
     update_status = update.status(force=True)
-    geo_status = geodata.status(state)
     return {
         **update_status,
         "geo": geo_status,

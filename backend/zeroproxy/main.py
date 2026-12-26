@@ -229,15 +229,42 @@ def _cert_loop(stop: threading.Event) -> None:
             return
 
 
+def _state_signature() -> tuple:
+    """PERF-2: state.json/state.db(+wal) 的 (mtime_ns, size) 签名, 供看门狗快路径。."""
+    sig: list[tuple[int, int] | None] = []
+    paths = config.paths()
+    for key in ("state", "state_db"):
+        for suffix in ("", "-wal"):
+            try:
+                st = os.stat(paths[key] + suffix)  # noqa: PTH116
+                sig.append((st.st_mtime_ns, st.st_size))
+            except OSError:  # noqa: PERF203
+                sig.append(None)
+    return tuple(sig)
+
+
 def _change_guard_loop(stop: threading.Event, home: str) -> None:
     if os.environ.get("ZP_CHANGE_GUARD_AUTO", "1") == "0":
         return
+    # PERF-2 快路径: 状态文件签名未变且上次确认无活跃 pending_change 时,
+    # 跳过每秒全量 load_state() (抢锁+makedirs+deepcopy+审计解析+递归 merge)。
+    # 有活跃变更时仍每秒加载以保证到期回滚时效 (活跃期短暂)。
+    last_sig: tuple | None = None
+    last_active = True
     while not stop.wait(1):
         if config.paths()["home"] != home:
             return
         try:
-            if change_guard.due(config.load_state()):
+            sig = _state_signature()
+            if sig == last_sig and not last_active:
+                continue
+            state = config.load_state()
+            last_sig = _state_signature()
+            last_active = change_guard.active(state)
+            if change_guard.due(state):
                 routes.rollback_network_change()  # type: ignore[attr-defined]
+                last_sig = None
+                last_active = True
         except Exception as exc:  # noqa: BLE001
             # 回滚函数自己会把 apply 失败写成 rollback_failed。这里接住的是它抛出来的
             # 异常: 不记下来的话状态仍停在「等待确认」, 界面看不到原因, 看门狗每秒空转。

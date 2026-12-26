@@ -108,8 +108,12 @@ def probe_public_panel(domain: str, port: int = 443, timeout: float = 10.0) -> t
         if int(port) in (80, 443)
         else f"https://{domain}:{port}/api/info"
     )
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):  # P3-3 禁跟随重定向防 SSRF
+        def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN202, PLR0913, PLR0917, ARG002
+            return None
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310 — 固定 https
+        opener = urllib.request.build_opener(_NoRedirect)
+        with opener.open(url, timeout=timeout) as resp:
             if resp.geturl() != url or resp.status != 200:  # noqa: PLR2004
                 return False, f"{url} 未直接返回面板信息 (HTTP {resp.status})"
             try:
@@ -307,7 +311,7 @@ PUBLIC_IP_TTL = 3600
 #: 失败后的重试间隔 —— 部署那一刻网络可能还没就绪, 不能把"读不到"缓存一小时
 PUBLIC_IP_RETRY = 300
 #: 回显服务 (直连, 不走任何代理)。三个都拿不到就认输。
-IP_ECHO_DIRECT = ("http://api.ipify.org", "http://ip.3322.net", "http://ifconfig.me/ip")
+IP_ECHO_DIRECT = ("https://api.ipify.org", "https://ifconfig.me/ip", "http://ip.3322.net")  # A1-6 HTTPS 优先
 
 _PUBLIC_IP: dict = {"ip": "", "at": 0.0, "detail": "", "busy": False}
 _PUBLIC_IP_LOCK = threading.Lock()
@@ -333,11 +337,15 @@ def refresh_public_ip(timeout: float = 5.0) -> dict:
                 body = resp.read(256).decode("utf-8", "replace")
         except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException):
             continue
-        found = _IPV4_RE.search(body) or _IPV6_RE.search(body)
+        found = _IPV4_RE.search(body) or _IPV6_RE.search(body) or re.search(r"[0-9a-f:]*::[0-9a-f:]*", body, re.IGNORECASE)
         if found:
+            try:
+                ip = str(ipaddress.ip_address(found.group(0)))  # A1-6 校验+规范化 (含压缩 IPv6)
+            except ValueError:
+                continue
             with _PUBLIC_IP_LOCK:
-                _PUBLIC_IP.update({"ip": found.group(0), "at": time.time(), "detail": "OK"})
-            return {"ip": found.group(0), "ok": True}
+                _PUBLIC_IP.update({"ip": ip, "at": time.time(), "detail": "OK"})
+            return {"ip": ip, "ok": True}
     with _PUBLIC_IP_LOCK:
         # 把时间戳推到"再等 PUBLIC_IP_RETRY 秒才算过期", 而不是记成刚成功过
         _PUBLIC_IP.update(
@@ -448,17 +456,21 @@ def generate_self_signed(
             .sign(key, hashes.SHA256())
         )
         os.makedirs(os.path.dirname(cert_path), exist_ok=True)  # noqa: PTH103, PTH120
-        with open(cert_path, "wb") as fh:  # noqa: PTH123
-            fh.write(cert.public_bytes(serialization.Encoding.PEM))
-        with open(key_path, "wb") as fh:  # noqa: PTH123
-            fh.write(
-                key.private_bytes(
-                    serialization.Encoding.PEM,
-                    serialization.PrivateFormat.TraditionalOpenSSL,
-                    serialization.NoEncryption(),
-                ),
-            )
-        os.chmod(key_path, 0o600)  # noqa: PTH101
+        # A1-5: 同目录临时文件原子替换; 私钥以 0600 创建, 无 0644 窗口。
+        def _atomic_write(path: str, data: bytes, mode: int) -> None:
+            tmp = f"{path}.tmp{os.getpid()}"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)  # noqa: PTH105
+        _atomic_write(cert_path, cert.public_bytes(serialization.Encoding.PEM), 0o644)
+        _atomic_write(key_path, key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        ), 0o600)
         return True, f"自签名证书 {host} ({days} 天)"  # noqa: TRY300
     except Exception as exc:  # noqa: BLE001
         return False, f"自签证书生成失败: {exc}"
