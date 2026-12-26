@@ -551,8 +551,8 @@ rollback() {
   fi
   warn "回滚到升级前的代码与运行版本 ..."
   rm -rf "$ZP_HOME/zeroproxy" "$ZP_HOME/static"
-  if [ -d "$CODE_BACKUP/zeroproxy" ]; then cp -r "$CODE_BACKUP/zeroproxy" "$ZP_HOME/zeroproxy"; fi
-  if [ -d "$CODE_BACKUP/static" ]; then cp -r "$CODE_BACKUP/static" "$ZP_HOME/static"; fi
+  if [ -d "$CODE_BACKUP/zeroproxy" ]; then cp -R "$CODE_BACKUP/zeroproxy" "$ZP_HOME/zeroproxy"; fi
+  if [ -d "$CODE_BACKUP/static" ]; then cp -R "$CODE_BACKUP/static" "$ZP_HOME/static"; fi
   if [ -f "$CODE_BACKUP/state.json" ] || [ -f "$CODE_BACKUP/state.db" ]; then
     restore_state_files "$CODE_BACKUP" || warn "状态库回滚失败 (state.json / state.db)"
   fi
@@ -690,8 +690,8 @@ begin_step "备份代码与 state.json"
 CODE_BACKUP="$BACKUP_DIR/code-$STAMP"
 rm -rf "$CODE_BACKUP"          # 保证目录不存在: 否则 cp -r 会套出 zeroproxy/zeroproxy
 mkdir -p "$CODE_BACKUP"
-cp -r "$ZP_HOME/zeroproxy" "$CODE_BACKUP/zeroproxy"
-cp -r "$ZP_HOME/static" "$CODE_BACKUP/static"
+cp -R "$ZP_HOME/zeroproxy" "$CODE_BACKUP/zeroproxy"
+cp -R "$ZP_HOME/static" "$CODE_BACKUP/static"
 if [ -f "$STATE_FILE" ] || [ -f "$STATE_DB" ]; then
   backup_state_files "$CODE_BACKUP" || fail "备份 state.json / state.db 失败"
 fi
@@ -797,8 +797,8 @@ add_step true "下载新版本代码" "v$FROM_VERSION → v$TO_VERSION ($ZP_REPO
 step_log "安装新代码 → $ZP_HOME ..."
 begin_step "安装新代码"
 rm -rf "$ZP_HOME/zeroproxy" "$ZP_HOME/static"
-cp -r "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
-cp -r "$SRC_DIR/backend/static" "$ZP_HOME/static"
+cp -R "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
+cp -R "$SRC_DIR/backend/static" "$ZP_HOME/static"
 cp "$SRC_DIR/backend/requirements.txt" "$ZP_HOME/requirements.txt"
 if [ -f "$SRC_DIR/backend/requirements-runtime.lock" ]; then
   cp "$SRC_DIR/backend/requirements-runtime.lock" "$ZP_HOME/requirements-runtime.lock"
@@ -1026,13 +1026,14 @@ fi
 # ---------- 8. 收尾 ----------
 FINISHED_AT="$(date +%s)"
 CURRENT=""
+_steps_out="$(steps_json)"
 if [ "${ROLLED_BACK:-0}" = "1" ] || [ "${PANEL_READY:-0}" != "1" ]; then
   STATUS_STATE="failed"
   STATUS_MSG="升级失败, 代码已自动回滚到升级前版本"
-elif printf '%s' "$(steps_json)" | grep -q '"ok":false'; then
+elif grep -q '"ok":false' <<< "$_steps_out"; then
   # 关键步骤失败判为 failed; 若仅可选步骤失败 (如内核下载未果但已保留现有可用内核),
   # 核心面板已就绪且可用, 判为 success (面板显示 "X 步有告警", 避免因可选内核网络波动阻断更新)
-  if printf '%s' "$(steps_json)" | grep -qE '"name":"(下载新版本代码|安装新代码|同步 Python 依赖|重载 systemd 单元|按 state\.json 重新生成配置并热重载|面板已就绪)","ok":false'; then
+  if grep -qE '"name":"(下载新版本代码|安装新代码|同步 Python 依赖|重载 systemd 单元|按 state\.json 重新生成配置并热重载|面板已就绪)","ok":false' <<< "$_steps_out"; then
     STATUS_STATE="failed"
     STATUS_MSG="升级过程中关键步骤失败, 详见面板「程序更新」卡片"
   else

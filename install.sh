@@ -909,8 +909,8 @@ fi
 
 # 先清掉旧代码再拷贝, 保证脚本可重复执行 (否则 cp -r 会套出 zeroproxy/zeroproxy)
 rm -rf "$ZP_HOME/zeroproxy" "$ZP_HOME/static"
-cp -r "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
-cp -r "$SRC_DIR/backend/static" "$ZP_HOME/static"
+cp -R "$SRC_DIR/backend/zeroproxy" "$ZP_HOME/zeroproxy"
+cp -R "$SRC_DIR/backend/static" "$ZP_HOME/static"
 cp "$SRC_DIR/backend/requirements.txt" "$ZP_HOME/requirements.txt"
 # 锁版本清单 (uv pip compile 产出): 安装时优先用它 —— 线上依赖可重现,
 # 不会因为上游发了个新版本就让某次安装/升级装出另一套依赖。
@@ -1187,7 +1187,8 @@ warn "请在云安全组单独核对端口计划中的公网入口"
 BIND_PORT="${NGINX_PANEL_BIND:-${ZP_BIND_PORT:-9900}}"
 PANEL_READY=0
 for _try in $(seq 1 30); do
-  if curl -fsS --max-time 3 "http://127.0.0.1:$BIND_PORT/api/info" 2>/dev/null | grep -q '"name"'; then
+  _probe="$(curl -fsS --max-time 3 "http://127.0.0.1:$BIND_PORT/api/info" 2>/dev/null || true)"
+  if grep -q '"name"' <<< "$_probe"; then
     PANEL_READY=1
     break
   fi
@@ -1195,11 +1196,13 @@ for _try in $(seq 1 30); do
 done
 HOP_HTTP="no"
 HOP_TLS="no"
-if curl -fsS --max-time 8 -H "Host: $SERVER_IP" "http://127.0.0.1/api/info" 2>/dev/null | grep -q '"name"'; then
+_probe="$(curl -fsS --max-time 8 -H "Host: $SERVER_IP" "http://127.0.0.1/api/info" 2>/dev/null || true)"
+if grep -q '"name"' <<< "$_probe"; then
   HOP_HTTP="yes"
 fi
 # TLS 那一跳从本机回环打 (-k: 自签证书, 且 SNI 是 127.0.0.1): 只确认 nginx → 面板这一段
-if curl -fsSk --max-time 8 -H "Host: $SERVER_IP" "https://127.0.0.1:$PANEL_PORT/api/info" 2>/dev/null | grep -q '"name"'; then
+_probe="$(curl -fsSk --max-time 8 -H "Host: $SERVER_IP" "https://127.0.0.1:$PANEL_PORT/api/info" 2>/dev/null || true)"
+if grep -q '"name"' <<< "$_probe"; then
   HOP_TLS="yes"
 fi
 if [ "$HOP_HTTP" = "yes" ] || [ "$HOP_TLS" = "yes" ]; then

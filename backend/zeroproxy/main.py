@@ -107,14 +107,21 @@ def _check_startup_ports() -> None:
             print(f"[zeroproxy] {msg}", file=sys.stderr)  # noqa: T201
 
 
+def _run_bg_once(label: str, fn: Any) -> None:  # noqa: ANN401
+    """执行单次后台周期任务, 失败时向 stderr 留痕而非静默吞异常。."""
+    try:
+        fn()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[zeroproxy] {label}异常: {type(exc).__name__}: {exc}", file=sys.stderr)  # noqa: T201
+
+
 def _geodata_loop(stop: threading.Event) -> None:
     if os.environ.get(GEODATA_AUTO_ENV, "1") == "0":
         return
     if stop.wait(GEODATA_FIRST_DELAY):
         return
     while not stop.is_set():
-        with contextlib.suppress(Exception):
-                _geodata_once()
+        _run_bg_once("GeoIP 自动检查", _geodata_once)
         if stop.wait(GEODATA_CHECK_INTERVAL):
             return
 
@@ -147,8 +154,7 @@ def _wireguard_loop(stop: threading.Event) -> None:
     if os.environ.get("ZP_WIREGUARD_AUTO", "1") == "0":
         return
     while not stop.wait(WIREGUARD_CHECK_INTERVAL):
-        with contextlib.suppress(Exception):
-                _wireguard_once()
+        _run_bg_once("WireGuard 到期检查", _wireguard_once)
 
 
 def _cert_once() -> None:
@@ -191,8 +197,7 @@ def _cert_loop(stop: threading.Event) -> None:
     if stop.wait(CERT_FIRST_DELAY):
         return
     while not stop.is_set():
-        with contextlib.suppress(Exception):
-                _cert_once()
+        _run_bg_once("证书自动续期", _cert_once)
         if stop.wait(CERT_CHECK_INTERVAL):
             return
 

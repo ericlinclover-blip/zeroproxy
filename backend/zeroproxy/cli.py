@@ -157,8 +157,12 @@ def _menu_passwd() -> int:
     current = (state.get("admin") or {}).get("username") or ""
     _out("")
     _out(f"  当前用户名: {current or '(未初始化)'}   (直接回车保持不变)")
-    name = _ask("  新用户名: ").strip() or None
-    password = _ask_password("  新密码 (至少 6 位): ")
+    raw_name = _ask("  新用户名: ")
+    if raw_name == _EOF:
+        _out("已取消")
+        return 1
+    name = raw_name.strip() or None
+    password = _ask_password(f"  新密码 (至少 {account.PASSWORD_MIN} 位): ")
     if not password:
         _out("× 密码为空, 已取消")  # noqa: RUF001
         return 1
@@ -394,26 +398,30 @@ def _guarded(fn: Any) -> int:  # noqa: ANN401
         return 1
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: D401, PLR0911, RUF100
+def _print_status() -> int:
+    _out("ZeroProxy 终端管理")
+    for line in status_lines():
+        _out(line)
+    return 0
+
+
+_CMD_DISPATCH: dict[str, str] = {
+    "": "menu", "menu": "menu", "m": "menu",
+    "passwd": "_menu_passwd", "password": "_menu_passwd", "pw": "_menu_passwd", "1": "_menu_passwd",
+    "update": "run_update", "upgrade": "run_update", "2": "run_update",
+    "totp-reset": "reset_totp", "reset-totp": "reset_totp", "2fa-reset": "reset_totp",
+    "3": "_menu_totp_reset",
+    "status": "_print_status", "show": "_print_status", "info": "_print_status",
+}
+
+
+def main(argv: list[str] | None = None) -> int:  # noqa: D401, RUF100
     """main。."""  # noqa: D401
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0].strip().lower() if args else ""
-    if cmd in ("", "menu", "m"):
-        return _guarded(menu)
-    if cmd in ("passwd", "password", "pw", "1"):
-        return _guarded(_menu_passwd)
-    if cmd in ("update", "upgrade", "2"):
-        return _guarded(run_update)
-    if cmd in ("totp-reset", "reset-totp", "2fa-reset"):
-        return _guarded(reset_totp)
-    if cmd in ("status", "show", "info", "3"):
-        def _status() -> int:
-            _out("ZeroProxy 终端管理")
-            for line in status_lines():
-                _out(line)
-            return 0
-
-        return _guarded(_status)
+    fn_name = _CMD_DISPATCH.get(cmd)
+    if fn_name is not None:
+        return _guarded(globals()[fn_name])
     if cmd == "install-shortcut":
         # 安装脚本用: cli install-shortcut [bin_dir]
         return install_shortcut(args[1] if len(args) > 1 else None)

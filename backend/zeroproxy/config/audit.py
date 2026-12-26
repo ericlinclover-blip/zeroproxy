@@ -16,9 +16,22 @@ AUDIT_ACTIONS: dict[str, tuple[str, str]] = {
     "setup": ("初始化部署", "config"),
     "login": ("登录面板", "auth"),
     "login_failed": ("登录失败", "auth"),
+    "login_totp_failed": ("两步验证失败", "auth"),
     "logout": ("退出登录", "auth"),
     "logout_all": ("吊销全部会话", "auth"),
+    "session_revoke": ("注销指定会话", "auth"),
+    "account_update": ("修改管理员账号", "auth"),
+    "account_update_cli": ("终端修改管理员账号", "auth"),
+    "account_update_failed": ("修改管理员账号失败", "auth"),
+    "subscription_rotate": ("轮换订阅链接令牌", "auth"),
+    "totp_setup": ("初始化两步验证", "auth"),
+    "totp_enable": ("开启两步验证", "auth"),
+    "totp_disable": ("关闭两步验证", "auth"),
+    "totp_recovery_regen": ("重新生成恢复码", "auth"),
+    "totp_reset_cli": ("终端关闭两步验证", "auth"),
+    "handoff_login": ("交接票据登录", "auth"),
     "settings": ("修改设置", "config"),
+    "domain_change": ("修改面板域名", "config"),
     "network_confirm": ("保留网络变更", "config"),
     "network_rollback": ("恢复网络变更", "config"),
     "network_rollback_failed": ("网络回滚失败", "config"),
@@ -37,8 +50,12 @@ AUDIT_ACTIONS: dict[str, tuple[str, str]] = {
     "chain_warmup": ("预热入口链路", "chain"),
     "chain_warmup_failed": ("链路预热失败", "chain"),
     "chain_transport": ("切换内层传输", "chain"),
+    "chain_quic_pin_blocked": ("链路证书钉扎拦截", "chain"),
+    "chain_quic_pin_warning": ("链路证书钉扎告警", "chain"),
     "device_pair": ("生成客户端配对码", "device"),
     "device_add": ("客户端接入", "device"),
+    "device_credentials": ("下发客户端凭据", "device"),
+    "client_core": ("切换客户端内核", "device"),
     "device_rename": ("重命名客户端", "device"),
     "device_toggle": ("客户端总开关", "device"),
     "device_template": ("客户端分流模板", "device"),
@@ -59,6 +76,7 @@ AUDIT_ACTIONS: dict[str, tuple[str, str]] = {
     "handoff_ip_mismatch": ("交接票据来源 IP 不符", "auth"),
     "update": ("升级面板", "system"),
     "renew_cert": ("证书续期", "system"),
+    "cert_auto_renew": ("自动续期证书", "system"),
     "audit_clear": ("清空操作记录", "data"),
     "ai_switch_node": ("AI 切换主力节点", "config"),
     "ai_restart_kernel": ("AI 重启代理内核", "config"),
@@ -80,12 +98,15 @@ AUDIT_CATEGORIES: dict[str, str] = {
 }
 
 #: 失败的动作: 除了 `*_failed` 这个约定, 还有这几个写法不规则的。
-AUDIT_FAILING = {"login_failed", "geodata_update_failed"}
+AUDIT_FAILING = {"login_failed", "geodata_update_failed", "chain_quic_pin_blocked"}
 
 #: 不可逆 / 影响面大的动作: 面板上单独标一下, 方便回看"谁动过这一下"。
 #: 设备被移除 = 那台机器上的代理立刻失效 (不能靠"再装一次"恢复), 值得单独标出来。
 AUDIT_RISK = {
-    "setup", "restore", "update", "logout_all", "chain_delete", "audit_clear", "device_remove",
+    "setup", "restore", "update", "logout_all", "session_revoke",
+    "account_update", "account_update_cli", "domain_change", "subscription_rotate",
+    "totp_disable", "totp_recovery_regen", "totp_reset_cli",
+    "chain_delete", "audit_clear", "device_remove",
     "wireguard_peer_remove", "wireguard_peer_rotate",
 }
 

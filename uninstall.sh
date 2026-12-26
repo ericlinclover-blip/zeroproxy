@@ -66,7 +66,11 @@ else
   rm -rf "$ZP_HOME"
 fi
 
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+_ufw_out=""
+if command -v ufw >/dev/null; then
+  _ufw_out="$(ufw status 2>/dev/null || true)"
+fi
+if [ -n "$_ufw_out" ] && grep -q "Status: active" <<< "$_ufw_out"; then
   info "回收 ufw 放行规则 ..."
   ufw delete allow "$PANEL_PORT/tcp" >/dev/null 2>&1 || true
   ufw delete allow 8443/tcp >/dev/null 2>&1 || true
