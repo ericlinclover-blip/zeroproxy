@@ -167,7 +167,7 @@ python3 scripts/bump_version.py patch       # 升面板版本 + 同步全部锚�
 python3 scripts/release.py                  # 体检→推 main→tag→等 CI 绿→等线上可见
 ```
 
-CI job 对照（`.github/workflows/check.yml`）：python（pytest，py3.10/3.12，下载真实 xray/hysteria 二进制）、lint（ruff+mypy+lock 漂移）、router（go test + node --check 全部前端 JS）、shell（shellcheck）、drill（router_install_check.py，**continue-on-error 观察态**）、swift（macos-latest swift test，兼编译主程序）。
+CI job 对照（`.github/workflows/check.yml`，2026-12-26 发版链路加速批起）：push/PR 下由 `changes` job（dorny/paths-filter）按路径分区门控——python（pytest，py3.10/3.12，真实 xray/hysteria 二进制）、lint（ruff+mypy+lock 漂移）、router（go test + node --check 全部前端 JS）、shell（shellcheck）、drill（router_install_check.py，**continue-on-error 观察态**）、swift（macos-latest swift test，兼编译主程序）、windows-test/windows-package（Tauri cargo test / 未签名 NSIS，两 job 并行）。workflow 自改动命中 ci 锚 → 全 job 跑；workflow_dispatch = Windows 迭代通道（只跑两 windows job）不变。缓存：python/lint/drill pip、router/drill GOCACHE、shell apt、swift SPM .build、windows rust-cache + tauri-cli 二进制。swift 排队降级规则（macOS runner 容量，0 step cancelled）留痕于 check.yml 文件头。
 
 ## 6. 已知文档陈旧点（引用前先看这里）
 
