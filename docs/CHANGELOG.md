@@ -6020,3 +6020,20 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **Hysteria 2 & 证书/内核底座** (`hysteria_config.py`, `chain_quic.py`, `services.py`, `dae_config.py`, `install.sh`, `upgrade.sh`): 已有可用 Let's Encrypt 真证书时 Hysteria 2 优先复用真证书并联动客户端切 `insecure=0` / `skip-cert-verify: false`（零 MITM）；自签证书升级 ECDSA P-256 且 URI 自动附 `pinSHA256` 固定；QUIC 补 `udpIdleTimeout: 60s`；Mihomo/sing-box 补 `alpn: ["h3"]` 与 BBR 档位同步；三处 certbot 续期钩子同步补 `restart hysteria2`；`dae` 切换 `tls_implementation: utls` + `utls_imitate: chrome_auto`；Xray `policy.levels.0` 补显式超时；`install.sh`/`upgrade.sh` 补 UDP 缓冲内核参数（`udp_rmem_min` / `udp_wmem_min` / `optmem_max`）。
 - **回归验证**: 新增 `backend/tests/test_protocol_hardening.py`（含真实 `sing-box check` 实证），全套协议与面板回归测试通过。
 - **版本**: 面板 5.4.14 → **5.4.15**；Windows **1.0.2** / Mac **1.3.10** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.14 线见 §8.224。
+
+### 8.226 v5.4.16: Wave 2-A P0 紧急热修 —— Windows SYSTEM 服务提权/管道死锁根治 · macOS 系统代理还原修复 · 后端备份注入/匿名拉取 DoS/供应链摘要加固 (Mac v1.3.11 / Windows v1.0.3) (2026-12-26)
+- **背景**: 基于 Wave 0 核心净化筛查报告（`outputs/ZeroProxy-核心净化筛查报告-2026-12-26.md`），按 Eric 拍板优先执行 Wave 2-A 紧急 P0 止血，一次性清零线上 8 项 P0 与 3 项关联 P1（`P0-01~P0-08` + `P1-21/25/31`）。
+- **Windows 常驻服务提权清零与命名管道重构 (`P0-01~P0-04`, `P1-21`, `P1-31`)** (`service_host.rs`, `rpc.rs`, `service_bridge.rs`, `zeroproxy-service.rs`, `core/pairing.rs`, `tests/named_pipe_e2e.rs`):
+  - **P0-01 受保护目录**：提权安装时将 `zeroproxy-service.exe` / `sing-box.exe` / `wintun.dll` / `libcronet.dll` 复制至 `%ProgramFiles%\ZeroProxy\service\`（受保护 SDDL 仅 SYSTEM/Administrators 可写，Users 只读执行），自动迁移存量 `%LOCALAPPDATA%` 服务注册，启动内核前强校验位于受保护目录，卸载干净清理服务与目录。
+  - **P0-02 配置白名单与每用户随机密钥**：`sanitize_service_config` 改为严格白名单（强制覆盖 `log` 禁 `output`、清 `external_ui*`、拒绝非回环 `inbounds` 与越界本地路径、`route.rule_set(local)` 限 `work_dir` 内）；退役全局可读 `MachineGuid` 派生，改为安装时 `BCryptGenRandom` 生成 32B 每用户随机密钥落盘 `%ProgramData%\ZeroProxy\rpc-auth\<SID>.key`（受保护单用户+SYSTEM ACL）。
+  - **P0-03 / P0-04 / P1-21 管道可用性与并发防死锁**：修复 `OpenThreadToken(GetCurrentThread())`（纠正误传 `-1`）；两端全面启用 `FILE_FLAG_OVERLAPPED` + 独立 `OVERLAPPED`/Event 并于关闭前 `CancelIoEx`（删除客户端非法 `DisconnectNamedPipe`）；`ConnectNamedPipe` 的 `ERROR_PIPE_CONNECTED (535)` 正确视为连接成功；新增 `#[cfg(windows)]` 真机命名管道集成测试 `tests/named_pipe_e2e.rs`。
+  - **P1-31 配对校验**：ZPM1 校验段要求 `len>=6` 纯十六进制；深链 `insecure` 仅采纳首个同名参数。
+- **macOS 系统代理还原与配对安全 (`P0-05`, `P1-25`, `P1-31`)** (`SystemProxyManager.swift`, `AppModels.swift`, `ConnectionController.swift`, `Wave2AP0Tests.swift`):
+  - **P0-05**：修复 `networksetup` 的 `Enabled: Yes` 被误比对 `"1"` 导致断开时 100% 抹除原系统代理的致命缺陷，兼容 `yes`/`1`/`true`。
+  - **P1-25**：空绕过列表显式传 `"Empty"` 彻底还原，新增 `127.0.0.1:2080` 自环快照过滤与 PAC（`AutoProxyURL`）快照/暂停/还原。
+  - **P1-31**：同步补齐 ZPM1 校验段 `len>=6` 纯 hex 与 `http://`/`https://` 面板 URL 白名单。
+- **后端核心安全止血 (`P0-06`, `P0-07`, `P0-08`)** (`wireguard.py`, `routes/maintenance.py`, `router_client.py`, `routes/clients.py`, `core_update.py`, `update.py`, `tests/test_wave2a_p0.py`):
+  - **P0-06**：`wg0.conf` 写入字段强校验单行无控制字符、密钥 32B Base64 正则、`peer.name` 剥离换行防 `PostUp` 注入；`_restore_validate` 补齐 `wireguard`/`reality`/`hysteria_masquerade`/`xhttp`/`chain` 校验。
+  - **P0-07**：`/c/agent/bin/{arch}` 改为非阻塞后台异步拉取（503 `Retry-After` + 60–300s 指数退避负缓存 + `configured` & `RELEASE_ARCHES` 守卫 + 32 MiB 下载硬上限），消除匿名线程池耗尽 DoS。
+  - **P0-08**：`core_update` 直连 `github.com` 优先，摘要仅信官方直连源，仅凭第三方反代不可达官方锚点时 fail-closed 拒绝安装并给出明确中文错误文案；同步收紧 `update.py` 版本号正则。
+- **版本**: 面板 5.4.15 → **5.4.16**；Mac 客户端 1.3.10 → **1.3.11**；Windows 客户端 1.0.2 → **1.0.3**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.15 线见 §8.225。
