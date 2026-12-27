@@ -234,19 +234,33 @@ async fn full_deep_link_wakeup_and_pairing_chain_e2e() {
         .expect(".zpconnect 配对成功");
     assert_eq!(cred2.device_id, "dv11223344");
 
-    // 7. 顺带验证在线更新元数据查询 + PE 魔数校验下载全链
+    // 7. 顺带验证在线更新元数据查询 + 强制签名拦截 (无清单拒绝) + shadow 逃生下载与 PE 魔数校验
     let latest = client.fetch_latest_app(&cred).await.expect("查询最新版本应成功");
     assert_eq!(latest.version, "9.9.9");
     let dl_dest = tmp.path().join("ZeroProxy-Setup-9.9.9.exe");
+    let blocked = client
+        .download_update_installer(
+            &cred,
+            latest.download_path.as_deref().unwrap_or("/c/windows/app/download"),
+            latest.sha256.as_deref(),
+            latest.manifest.as_ref(),
+            zeroproxy_windows_lib::core::release_signing::SigningMode::Enforce,
+            &dl_dest,
+        )
+        .await;
+    assert!(blocked.is_err(), "enforce 模式下缺少签名清单必须拒绝下载");
+    assert!(!dl_dest.exists());
     client
         .download_update_installer(
             &cred,
             latest.download_path.as_deref().unwrap_or("/c/windows/app/download"),
             latest.sha256.as_deref(),
+            latest.manifest.as_ref(),
+            zeroproxy_windows_lib::core::release_signing::SigningMode::Shadow,
             &dl_dest,
         )
         .await
-        .expect("同源更新包下载与 MZ 校验应通过");
+        .expect("shadow 逃生模式同源更新包下载与 MZ 校验应通过");
     let downloaded = std::fs::read(&dl_dest).unwrap();
     assert!(downloaded.len() >= 1024 && &downloaded[..2] == b"MZ");
 
