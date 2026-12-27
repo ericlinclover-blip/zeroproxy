@@ -45,6 +45,8 @@ pub fn sanitize_download_path(path: &str) -> Result<&str, PanelError> {
 /// 心跳/更新接口里的客户端版本元数据 (Mac: MacAppReleaseInfo)。
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct AppReleaseInfo {
+    #[serde(default)]
+    pub ready: Option<bool>,
     pub version: String,
     #[serde(default)]
     pub download_path: Option<String>,
@@ -56,6 +58,15 @@ pub struct AppReleaseInfo {
     pub sha256: Option<String>,
     #[serde(default)]
     pub manifest: Option<Value>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+impl AppReleaseInfo {
+    /// 服务端未就绪 (ready=false) 或版本号为空时不得触发更新提示。
+    pub fn is_ready(&self) -> bool {
+        self.ready.unwrap_or(true) && !self.version.trim().is_empty()
+    }
 }
 
 /// Phase A: 端侧心跳上报的单节点聚合指标 (仅节点级延迟与失败率, 绝不含域名或源连接明细)。

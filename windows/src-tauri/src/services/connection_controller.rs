@@ -1224,7 +1224,8 @@ impl ConnectionController {
         // 更新提示 (Mac sendHeartbeatTick 的 mac_app 分支): 面板下发了更新的
         // windows_app 且不在忙 → updateState = available (W1 只提示; 下载/安装 W2)。
         if let Some(windows_app) = reply.windows_app.as_ref() {
-            if !state.current_update_state().is_busy()
+            if windows_app.is_ready()
+                && !state.current_update_state().is_busy()
                 && is_newer_semver(&windows_app.version, crate::APP_VERSION)
             {
                 let download_path = windows_app
@@ -1271,7 +1272,7 @@ impl ConnectionController {
         let client = PanelClient::new(cred.insecure_tls);
         match client.fetch_latest_app(&cred).await {
             Ok(info) => {
-                if is_newer_semver(&info.version, crate::APP_VERSION) {
+                if info.is_ready() && is_newer_semver(&info.version, crate::APP_VERSION) {
                     let download_path = info
                         .download_path
                         .clone()

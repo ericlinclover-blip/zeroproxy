@@ -1,11 +1,17 @@
 import Foundation
 
 struct MacAppReleaseInfo: Decodable, Equatable {
+    let ready: Bool?
     let version: String
     let download_path: String?
     let manifest_path: String?
     let asset_name: String?
     let sha256: String?
+    let reason: String?
+
+    var isReadyForUpdate: Bool {
+        (ready ?? true) && !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 struct AiHintReply: Decodable, Equatable {

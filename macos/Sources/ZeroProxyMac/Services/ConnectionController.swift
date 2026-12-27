@@ -42,6 +42,8 @@ final class ConnectionController: ObservableObject {
     private var staleCleanupTask: Task<Void, Never>?
     /// P1-29: 服务端 /c/mac/app/latest 返回的期望 SHA-256。
     private var availableUpdateSha256: String?
+    private var availableUpdateManifestPath: String?
+    private var availableUpdateAssetName: String?
 
     private func withOpLock<T>(_ body: () async -> T) async -> T {
         if opLocked {
@@ -453,8 +455,11 @@ final class ConnectionController: ObservableObject {
         Task {
             do {
                 let info = try await panelClient.fetchLatestMacApp(credential: cred)
-                if AppUpdater.isNewer(remote: info.version, local: Self.appVersion) {
+                AppUpdater.log("checkForUpdates ready=\(info.ready.map(String.init) ?? "nil") remote=\(info.version) local=\(Self.appVersion) reason=\(info.reason ?? "")")
+                if info.isReadyForUpdate, AppUpdater.isNewer(remote: info.version, local: Self.appVersion) {
                     availableUpdateSha256 = info.sha256
+                    availableUpdateManifestPath = info.manifest_path
+                    availableUpdateAssetName = info.asset_name
                     updateState = .available(version: info.version, downloadPath: info.download_path ?? "/c/mac/app/download")
                     if userInitiated {
                         showNotice(lang == .en ? "New version v\(info.version) available" : "发现新版本 v\(info.version)，可一键更新")
@@ -462,10 +467,16 @@ final class ConnectionController: ObservableObject {
                 } else {
                     updateState = .idle
                     if userInitiated {
-                        showNotice(lang == .en ? "ZeroProxy v\(Self.appVersion) is up to date" : "当前 v\(Self.appVersion) 已是最新版本")
+                        if info.ready == false {
+                            let detail = (info.reason?.isEmpty == false) ? info.reason! : "新版本更新包尚未就绪，请稍后再试"
+                            showNotice(lang == .en ? "Update package is not ready yet" : detail)
+                        } else {
+                            showNotice(lang == .en ? "ZeroProxy v\(Self.appVersion) is up to date" : "当前 v\(Self.appVersion) 已是最新版本")
+                        }
                     }
                 }
             } catch {
+                AppUpdater.log("checkForUpdates failed: \(error.localizedDescription)")
                 if userInitiated {
                     updateState = .idle
                     showNotice(lang == .en ? "Update check failed: \(error.localizedDescription)" : "检查更新失败：\(error.localizedDescription)")
@@ -479,18 +490,30 @@ final class ConnectionController: ObservableObject {
               case .available(let version, let path) = updateState else { return }
         haptic(.alignment)
         updateState = .downloading(version: version, progress: 0)
+        AppUpdater.log("performSelfUpdate triggered: current=v\(Self.appVersion) target=v\(version) path=\(path)")
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                let manifestData = try? await self.panelClient.fetchReleaseManifest(credential: cred)
-                let targetAsset = "ZeroProxy-macOS-\(PanelClient.cpuArch()).zip"
+                var manifestData: Data?
+                do {
+                    manifestData = try await self.panelClient.fetchReleaseManifest(
+                        credential: cred,
+                        manifestPath: self.availableUpdateManifestPath
+                    )
+                    AppUpdater.log("fetched release manifest bytes=\(manifestData?.count ?? 0)")
+                } catch {
+                    AppUpdater.log("fetchReleaseManifest failed: \(error.localizedDescription)")
+                }
+                let targetAsset = self.availableUpdateAssetName ?? "ZeroProxy-macOS-\(PanelClient.cpuArch()).zip"
                 let staged = try await self.updater.downloadAndVerify(
                     credential: cred,
                     downloadPath: path,
                     expectedSha256: self.availableUpdateSha256,
                     manifestData: manifestData,
-                    assetName: targetAsset
+                    assetName: targetAsset,
+                    expectedVersion: version,
+                    currentVersion: Self.appVersion
                 ) { [weak self] frac in
                     Task { @MainActor in
                         guard let self else { return }
@@ -512,11 +535,16 @@ final class ConnectionController: ObservableObject {
                 // before touching the bundle, so teardown order relative to the swap is
                 // preserved — and if the script launch itself fails, the catch path below
                 // leaves timers/watchers alive instead of running zombie.
-                try updater.launchAtomicSwapAndRelaunch(stagingRoot: staged.stagingRoot, stagedApp: staged.stagedApp)
+                try updater.launchAtomicSwapAndRelaunch(
+                    stagingRoot: staged.stagingRoot,
+                    stagedApp: staged.stagedApp,
+                    expectedVersion: version
+                )
                 // Tear down system proxy & sing-box cleanly before termination
                 cleanupBeforeTermination()
                 NSApp.terminate(nil)
             } catch {
+                AppUpdater.log("performSelfUpdate failed: \(error.localizedDescription)")
                 updateState = .available(version: version, downloadPath: path)
                 showNotice(lang == .en ? "Update failed: \(noticeFor(error))" : "更新未完成：\(noticeFor(error))")
             }
@@ -736,9 +764,12 @@ final class ConnectionController: ObservableObject {
                 await applyAiHint(hint, epoch: epoch, targets: targets)
             }
             if let macApp = reply.mac_app,
+               macApp.isReadyForUpdate,
                !updateState.isBusy,
                AppUpdater.isNewer(remote: macApp.version, local: Self.appVersion) {
                 availableUpdateSha256 = macApp.sha256
+                availableUpdateManifestPath = macApp.manifest_path
+                availableUpdateAssetName = macApp.asset_name
                 updateState = .available(
                     version: macApp.version,
                     downloadPath: macApp.download_path ?? "/c/mac/app/download"
