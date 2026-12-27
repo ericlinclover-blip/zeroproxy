@@ -40,6 +40,8 @@ struct BridgeInner {
     current_conn: AtomicU64,
     /// 缓存的在线状态 (StateView.service_online 数据源)。
     online: AtomicBool,
+    /// 最近一次探测失败原因 (供一键修复与排障面板回显真实原因)。
+    last_probe_error: Mutex<Option<String>>,
     /// 服务 ping 应答里的 work_dir (%PROGRAMDATA%\ZeroProxy)。
     work_dir: Mutex<Option<PathBuf>>,
     exit_cb: Mutex<Option<ExitEventCallback>>,
@@ -54,17 +56,57 @@ struct Conn {
     pending: Arc<Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>>>,
 }
 
-fn load_current_user_token() -> Option<HmacSha256Alias> {
-    let sid = service_host::current_user_sid_string()?;
+/// 解包服务端 RPC 应答信封: `{"id": u64, "ok": true, "result": obj}` → `Ok(result)`，
+/// `{"id": u64, "ok": false, "error": str}` → `Err(error)`。
+/// 历史缺陷根因: 旧代码未解包直接把外层信封返回给调用方，导致 `probe()` 查 `v["protocol"]`、
+/// `start_engine()` 查 `v["generation"]`、`stop_engine()` 查 `v["stopped"]` 全部恒为 None。
+pub fn unwrap_rpc_response(frame: &Value) -> Result<Value, String> {
+    let Some(ok) = frame.get("ok").and_then(Value::as_bool) else {
+        return Err("服务应答格式无效（缺少 ok 字段）".to_string());
+    };
+    if ok {
+        Ok(frame.get("result").cloned().unwrap_or_else(|| json!({})))
+    } else {
+        let msg = frame
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("后台服务返回未指明错误");
+        Err(msg.to_string())
+    }
+}
+
+/// 校验解包后的 ping result 负载并提取服务 work_dir。
+pub fn parse_ping_result(result: &Value) -> Result<Option<PathBuf>, String> {
+    let proto = result.get("protocol").and_then(Value::as_u64);
+    if proto != Some(rpc::PROTOCOL_VERSION as u64) {
+        return Err(format!(
+            "后台服务协议版本不匹配（期望 v{}，实际 {:?}）",
+            rpc::PROTOCOL_VERSION,
+            proto
+        ));
+    }
+    let work_dir = result
+        .get("work_dir")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    Ok(work_dir)
+}
+
+fn load_current_user_token_detailed() -> Result<HmacSha256Alias, String> {
+    let sid = service_host::current_user_sid_string()
+        .ok_or_else(|| "无法获取当前登录用户 SID".to_string())?;
     let work_dir = service_host::service_work_dir();
-    let secret = service_host::load_rpc_key_for_sid(&work_dir, &sid).ok()?;
-    rpc::token_from_secret(&secret).ok()
+    let secret = service_host::load_rpc_key_for_sid(&work_dir, &sid)?;
+    rpc::token_from_secret(&secret)
 }
 
 impl ServiceBridge {
     /// 构造 (不连接)。密钥文件尚未就绪时先为 None, 后续 probe/reconnect 懒加载。
     pub fn new() -> Self {
-        let token = load_current_user_token();
+        let token = load_current_user_token_detailed().ok();
         if token.is_none() {
             log::warn!("服务 RPC 密钥未就绪 —— 桥暂离线, 引擎走子进程模式 (安装服务后自动重探)");
         }
@@ -75,6 +117,7 @@ impl ServiceBridge {
                 disconnected: Arc::new(AtomicBool::new(false)),
                 current_conn: AtomicU64::new(0),
                 online: AtomicBool::new(false),
+                last_probe_error: Mutex::new(None),
                 work_dir: Mutex::new(None),
                 exit_cb: Mutex::new(None),
                 next_id: AtomicU64::new(0),
@@ -89,11 +132,23 @@ impl ServiceBridge {
                 return Ok(tok.clone());
             }
         }
-        if let Some(tok) = load_current_user_token() {
-            *self.inner.token.lock().unwrap_or_else(|e| e.into_inner()) = Some(tok.clone());
-            return Ok(tok);
-        }
-        Err("服务 RPC 鉴权密钥不可用".to_string())
+        let tok = load_current_user_token_detailed()?;
+        *self.inner.token.lock().unwrap_or_else(|e| e.into_inner()) = Some(tok.clone());
+        Ok(tok)
+    }
+
+    /// 清除旧连接与缓存密钥令牌 (在「一键修复」重装服务并轮换密钥后必须先调用)。
+    pub fn reset_for_reprobe(&self) {
+        self.disconnect();
+        *self.inner.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub fn last_probe_error(&self) -> Option<String> {
+        self.inner
+            .last_probe_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn set_exit_callback(&self, cb: ExitEventCallback) {
@@ -112,31 +167,63 @@ impl ServiceBridge {
             .clone()
     }
 
+    /// 探测: 连接 + ping，并返回具体失败原因。
+    /// 若首次调用因密钥轮换/连接失效失败，自动断链并刷新密钥后重试一次。
+    pub fn probe_detailed(&self) -> Result<(), String> {
+        let first = self.call_once(rpc::M_PING, json!({}), 3);
+        let outcome = match first {
+            Ok(v) => Ok(v),
+            Err(ref e) if e.contains("服务应答超时") => first,
+            Err(_) => {
+                self.reset_for_reprobe();
+                self.call_once(rpc::M_PING, json!({}), 3)
+            }
+        };
+        match outcome {
+            Ok(v) => match parse_ping_result(&v) {
+                Ok(dir) => {
+                    if let Some(d) = dir {
+                        *self.inner.work_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(d);
+                    }
+                    self.inner.online.store(true, Ordering::SeqCst);
+                    *self
+                        .inner
+                        .last_probe_error
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
+                    Ok(())
+                }
+                Err(e) => {
+                    self.inner.online.store(false, Ordering::SeqCst);
+                    *self
+                        .inner
+                        .last_probe_error
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+                    log::warn!("服务管道探测协议校验失败: {e}");
+                    Err(e)
+                }
+            },
+            Err(e) if e.contains("服务应答超时") && self.inner.online.load(Ordering::SeqCst) => {
+                // OBS-a: 服务已在线但因 sing-box check 暂忙时保持在线态, 下一 tick 复探
+                Ok(())
+            }
+            Err(e) => {
+                self.inner.online.store(false, Ordering::SeqCst);
+                *self
+                    .inner
+                    .last_probe_error
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(e.clone());
+                log::warn!("服务管道探测失败: {e}");
+                Err(e)
+            }
+        }
+    }
+
     /// 探测: 连接 + ping。成功 → online=true 并缓存 work_dir; 失败 → false。
     pub fn probe(&self) -> bool {
-        let outcome = self
-            .ensure_token()
-            .ok()
-            .map(|_| self.call_once(rpc::M_PING, json!({}), 3));
-        let ok = match outcome {
-            Some(Ok(v)) => {
-                let good =
-                    v.get("protocol").and_then(Value::as_u64) == Some(rpc::PROTOCOL_VERSION as u64);
-                if good {
-                    if let Some(dir) = v.get("work_dir").and_then(Value::as_str) {
-                        *self.inner.work_dir.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(PathBuf::from(dir));
-                    }
-                }
-                good
-            }
-            Some(Err(e)) if e.contains("服务应答超时") => {
-                self.inner.online.load(Ordering::SeqCst)
-            }
-            _ => false,
-        };
-        self.inner.online.store(ok, Ordering::SeqCst);
-        ok
+        self.probe_detailed().is_ok()
     }
 
     /// 同步 RPC (默认超时 CALL_TIMEOUT_SECS)。失败自动重连(并刷新密钥)重试一次。
@@ -224,7 +311,7 @@ impl ServiceBridge {
                 return Err(format!("服务应答超时 ({timeout_secs}s)"));
             }
             match rx.recv_timeout(remaining.min(std::time::Duration::from_millis(500))) {
-                Ok(value) => return Ok(value),
+                Ok(value) => return unwrap_rpc_response(&value),
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     self.forget_pending(&conn, id);
                     self.inner.disconnected.store(true, Ordering::SeqCst);
@@ -274,18 +361,36 @@ impl ServiceBridge {
         self.disconnect();
         #[cfg(windows)]
         {
-            let handle = unsafe {
-                win::create_file(
-                    rpc::PIPE_NAME,
-                    win::GENERIC_READ | win::GENERIC_WRITE,
-                    win::OPEN_EXISTING,
-                )
-            };
+            let mut handle = win::INVALID_HANDLE_VALUE;
+            let mut last_err = 0u32;
+            for attempt in 0..3 {
+                handle = unsafe {
+                    win::create_file(
+                        rpc::PIPE_NAME,
+                        win::GENERIC_READ | win::GENERIC_WRITE,
+                        win::OPEN_EXISTING,
+                    )
+                };
+                if handle != win::INVALID_HANDLE_VALUE {
+                    break;
+                }
+                last_err = unsafe { win::last_error() };
+                if last_err == win::ERROR_PIPE_BUSY && attempt < 2 {
+                    unsafe {
+                        win::wait_named_pipe(rpc::PIPE_NAME, 1500);
+                    }
+                    continue;
+                }
+                break;
+            }
             if handle == win::INVALID_HANDLE_VALUE {
-                return Err(format!(
-                    "服务管道不可达 (err {}) —— 服务未运行或未安装",
-                    unsafe { win::last_error() }
-                ));
+                let hint = match last_err {
+                    2 => "服务尚未建立管道或未运行",
+                    5 => "管道访问权限被拒绝",
+                    231 => "服务管道正忙",
+                    _ => "服务未运行或管道不可达",
+                };
+                return Err(format!("服务管道不可达 (err {last_err}，{hint})"));
             }
             let conn_id = self.inner.next_id.fetch_add(1, Ordering::SeqCst) + 1;
             self.inner.current_conn.store(conn_id, Ordering::SeqCst);
@@ -447,6 +552,7 @@ mod win {
     pub const OPEN_EXISTING: u32 = 3;
     pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     pub const INVALID_HANDLE_VALUE: isize = -1;
+    pub const ERROR_PIPE_BUSY: u32 = 231;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -459,8 +565,14 @@ mod win {
             dw_flags_and_attributes: u32,
             h_template_file: isize,
         ) -> isize;
+        pub fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
         pub fn CloseHandle(h_object: isize) -> i32;
         pub fn GetLastError() -> u32;
+    }
+
+    pub unsafe fn wait_named_pipe(name: &str, timeout_ms: u32) -> bool {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { WaitNamedPipeW(wide.as_ptr(), timeout_ms) != 0 }
     }
 
     pub unsafe fn create_file(name: &str, access: u32, _disp: u32) -> isize {
@@ -515,5 +627,51 @@ mod tests {
         let bridge = ServiceBridge::new();
         bridge.set_exit_callback(Arc::new(|_code, _session| {}));
         bridge.set_exit_callback(Arc::new(|_code, _session| {}));
+    }
+
+    #[test]
+    fn unwrap_rpc_response_and_parse_ping_extract_inner_result_envelope() {
+        // 回归 Windows 1.0.9 "后台服务暂未响应" 根因:
+        // 服务端返回 {"id":1,"ok":true,"result":{"service":"zeroproxy","protocol":1,"work_dir":"..."}}
+        // 客户端必须解包 result 才能拿到 protocol/work_dir/generation/running/stopped。
+        let ping_frame = rpc::build_response_ok(
+            1,
+            json!({
+                "service": "zeroproxy",
+                "protocol": rpc::PROTOCOL_VERSION,
+                "work_dir": r"C:\ProgramData\ZeroProxy",
+            }),
+        );
+        let unwrapped = unwrap_rpc_response(&ping_frame).expect("ok=true 信封应解包成功");
+        let work_dir = parse_ping_result(&unwrapped)
+            .expect("解包后的 protocol 必须匹配")
+            .expect("work_dir 必须被提取");
+        assert_eq!(work_dir, PathBuf::from(r"C:\ProgramData\ZeroProxy"));
+
+        // start_engine / engine_status / stop_engine 应答信封均应正确解包
+        let start_frame = rpc::build_response_ok(2, json!({ "generation": 42 }));
+        let start_res = unwrap_rpc_response(&start_frame).unwrap();
+        assert_eq!(start_res.get("generation").and_then(Value::as_u64), Some(42));
+
+        let status_frame = rpc::build_response_ok(3, json!({ "running": true, "generation": 42 }));
+        let status_res = unwrap_rpc_response(&status_frame).unwrap();
+        assert_eq!(status_res.get("running").and_then(Value::as_bool), Some(true));
+
+        let stop_frame = rpc::build_response_ok(4, json!({ "stopped": true }));
+        let stop_res = unwrap_rpc_response(&stop_frame).unwrap();
+        assert_eq!(stop_res.get("stopped").and_then(Value::as_bool), Some(true));
+
+        // 服务端业务错误 (ok=false) 必须映射为 Err(reason), 绝不当成 Ok
+        let err_frame = rpc::build_response_err(5, "请求签名校验失败 —— 令牌与调用方身份不一致。");
+        let err_msg = unwrap_rpc_response(&err_frame).unwrap_err();
+        assert!(err_msg.contains("请求签名校验失败"), "{err_msg}");
+
+        // 缺少 ok 字段的畸形帧必须报错
+        assert!(unwrap_rpc_response(&json!({"id": 6})).is_err());
+
+        // 协议版本不匹配必须返回明确错误
+        let bad_proto = json!({"protocol": 999, "work_dir": r"C:\ProgramData\ZeroProxy"});
+        let proto_err = parse_ping_result(&bad_proto).unwrap_err();
+        assert!(proto_err.contains("协议版本不匹配"), "{proto_err}");
     }
 }

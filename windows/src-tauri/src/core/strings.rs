@@ -194,13 +194,26 @@ pub fn service_repaired(lang: &str) -> String {
     }
 }
 
-/// 常驻服务修复后仍未连通管道。
+/// 常驻服务修复后仍未连通管道 (无诊断详情兜底)。
 pub fn service_repair_not_online(lang: &str) -> String {
     if is_en(lang) {
-        "Service installer finished but background service did not respond yet. Retry or restart Windows."
+        "Service installer finished but background service did not respond yet. Retry or open the log folder."
             .to_string()
     } else {
         "服务安装已执行，但后台服务暂未响应。请稍后重试或查看日志目录。".to_string()
+    }
+}
+
+/// 常驻服务修复后仍未连通管道 (携带 SCM 状态 / 通道错误 / service.log 真实诊断)。
+pub fn service_repair_not_online_detail(lang: &str, detail: &str) -> String {
+    let trimmed = detail.trim();
+    if trimmed.is_empty() {
+        return service_repair_not_online(lang);
+    }
+    if is_en(lang) {
+        format!("Service installed, but health check failed: {trimmed}")
+    } else {
+        format!("服务安装已执行，但健康检查未通过：{trimmed}")
     }
 }
 

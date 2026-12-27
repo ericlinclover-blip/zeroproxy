@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroproxy_windows_lib::services::rpc::{self, win_pipe};
+use zeroproxy_windows_lib::services::service_bridge;
 use zeroproxy_windows_lib::services::service_host;
 
 const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
@@ -141,7 +142,15 @@ fn windows_named_pipe_overlapped_impersonation_535_and_concurrent_rw() {
             while let Some(frame) = reader.next_frame() {
                 assert!(rpc::verify_request(&server_token, &frame), "请求签名应有效");
                 let id = frame["id"].as_u64().unwrap();
-                let resp = rpc::build_response_ok(id, json!({"echo": id}));
+                let resp = rpc::build_response_ok(
+                    id,
+                    json!({
+                        "echo": id,
+                        "service": "zeroproxy",
+                        "protocol": rpc::PROTOCOL_VERSION,
+                        "work_dir": r"C:\ProgramData\ZeroProxy",
+                    }),
+                );
                 win_pipe::overlapped_write_all(server_pipe, &rpc::encode_frame(&resp))
                     .expect("服务端回包应成功");
                 handled += 1;
@@ -198,7 +207,13 @@ fn windows_named_pipe_overlapped_impersonation_535_and_concurrent_rw() {
             .expect("3s 内必须收到全部应答与推送事件 (无死锁)");
         if msg.get("event").and_then(Value::as_str) == Some(rpc::E_ENGINE_EXITED) {
             got_event = true;
-        } else if msg.get("ok").and_then(Value::as_bool) == Some(true) {
+        } else if let Ok(unwrapped) = service_bridge::unwrap_rpc_response(&msg) {
+            let work_dir = service_bridge::parse_ping_result(&unwrapped)
+                .expect("真实命名管道 ping 应答解包后协议版本必须匹配");
+            assert_eq!(
+                work_dir.as_deref(),
+                Some(std::path::Path::new(r"C:\ProgramData\ZeroProxy"))
+            );
             got_replies += 1;
         }
     }

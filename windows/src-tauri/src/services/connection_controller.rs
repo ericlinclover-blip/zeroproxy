@@ -756,24 +756,39 @@ impl ConnectionController {
         let lang = self.lang(app);
         match install_res {
             Ok(()) => {
+                // 安装可能已轮换 <SID>.key 并重启了常驻服务, 必须先清空旧连接与旧密钥缓存再探测
+                self.bridge.reset_for_reprobe();
                 let mut online = false;
-                for _ in 0..6 {
+                let mut last_probe_err: Option<String> = None;
+                for _ in 0..10 {
                     let bridge = Arc::clone(&self.bridge);
-                    if tokio::task::spawn_blocking(move || bridge.probe())
+                    match tokio::task::spawn_blocking(move || bridge.probe_detailed())
                         .await
-                        .unwrap_or(false)
+                        .unwrap_or_else(|e| Err(format!("探测任务异常中断: {e}")))
                     {
-                        online = true;
-                        break;
+                        Ok(()) => {
+                            online = true;
+                            break;
+                        }
+                        Err(err) => {
+                            last_probe_err = Some(err);
+                        }
                     }
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
                 }
                 if online {
                     state.set_service_online(app, true);
                     state.set_service_error(app, None);
                     self.show_notice(app, strings::service_repaired(&lang));
                 } else {
-                    let msg = strings::service_repair_not_online(&lang);
+                    let diag = tokio::task::spawn_blocking(move || {
+                        crate::services::service_host::diagnose_service_unresponsive(
+                            last_probe_err.as_deref(),
+                        )
+                    })
+                    .await
+                    .unwrap_or_else(|_| strings::service_repair_not_online(&lang));
+                    let msg = strings::service_repair_not_online_detail(&lang, &diag);
                     state.set_service_error(app, Some(msg.clone()));
                     self.show_notice(app, msg);
                 }

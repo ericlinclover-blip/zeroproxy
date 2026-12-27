@@ -349,11 +349,73 @@ pub fn rpc_auth_key_path(work_dir: &Path, sid: &str) -> Result<PathBuf, String> 
     Ok(work_dir.join("rpc-auth").join(format!("{sid}.key")))
 }
 
-/// 从磁盘读取指定 SID 的 32 字节 RPC 随机密钥 (绝不打印密钥内容)。
+/// 从磁盘读取指定 SID 的 32 字节 RPC 随机密钥 (绝不打印密钥内容, 但保留可诊断的错误原因)。
 pub fn load_rpc_key_for_sid(work_dir: &Path, sid: &str) -> Result<[u8; rpc::RPC_KEY_LEN], String> {
     let path = rpc_auth_key_path(work_dir, sid)?;
-    let text = std::fs::read_to_string(&path).map_err(|_| "读取 RPC 鉴权密钥失败".to_string())?;
+    let text = std::fs::read_to_string(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            format!("未找到 RPC 鉴权密钥文件 ({})", path.display())
+        }
+        std::io::ErrorKind::PermissionDenied => format!(
+            "读取 RPC 鉴权密钥权限不足 ({}，os err {:?})",
+            path.display(),
+            e.raw_os_error()
+        ),
+        _ => format!("读取 RPC 鉴权密钥失败 ({}：{e})", path.display()),
+    })?;
     rpc::decode_key_hex(&text)
+}
+
+/// 组合 SCM 实时状态 + RPC 探测错误 + `service.log` 末条错误，生成可直接展示给用户的诊断说明。
+pub fn format_unresponsive_diagnostic(
+    probe_error: Option<&str>,
+    scm_summary: Option<&str>,
+    last_log_error: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(scm) = scm_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("服务状态：{scm}"));
+    }
+    if let Some(probe) = probe_error.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("通道诊断：{probe}"));
+    }
+    if let Some(log_err) = last_log_error.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("最近日志：{log_err}"));
+    }
+    if parts.is_empty() {
+        return "后台服务未在预期时间内完成握手。请点击「日志目录」查看 C:\\ProgramData\\ZeroProxy\\service.log 后重试。"
+            .to_string();
+    }
+    format!(
+        "后台服务未就绪（{}）。可点击「日志目录」查看 C:\\ProgramData\\ZeroProxy\\service.log。",
+        parts.join("；")
+    )
+}
+
+/// 一键修复安装完成后若管道仍未就绪，查询 SCM 状态并结合探测错误/日志落盘返回真实原因。
+pub fn diagnose_service_unresponsive(probe_error: Option<&str>) -> String {
+    let scm_summary = query_service_state_summary();
+    let log_path = service_work_dir().join("service.log");
+    let last_err = last_error_line_from_log(&log_path);
+    let diag = format_unresponsive_diagnostic(
+        probe_error,
+        scm_summary.as_deref(),
+        last_err.as_deref(),
+    );
+    let _ = append_log_line(&log_path, "ERROR", &format!("[repair-probe] {diag}"));
+    diag
+}
+
+/// 查询 Windows SCM 中 ZeroProxyService 当前状态摘要 (非 Windows 返回 None)。
+pub fn query_service_state_summary() -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::query_service_state_summary()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 // ─────────────────────────────────────────────── 公共入口 (跨平台签名)
@@ -915,8 +977,9 @@ mod windows {
     const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
     /// P0-01 SDDL: `%ProgramFiles%\ZeroProxy\service\` 仅 SYSTEM/Administrators 全控, Users 只读执行。
     const SERVICE_DIR_SDDL: &str = "D:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GRGX;;;BU)";
-    /// P0-02 SDDL: `%ProgramData%\ZeroProxy\rpc-auth\` 目录仅 SYSTEM/Administrators 可列举与写入。
-    const RPC_AUTH_DIR_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
+    /// P0-02 SDDL: `%ProgramData%\ZeroProxy\rpc-auth\` 目录仅 SYSTEM/Administrators 可列举与写入,
+    /// Authenticated Users 仅赋予 FX (目录遍历/属性读取，不含 LIST_DIRECTORY)，避免受限策略下无法直达自己的 `<SID>.key`。
+    const RPC_AUTH_DIR_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;FX;;;AU)";
 
     /// 服务运行所需的核心二进制与 DLL 清单 (P0-01): zeroproxy-service.exe 与 sing-box.exe 均必需。
     const SERVICE_BINARIES: &[(&str, bool)] = &[
@@ -2019,12 +2082,29 @@ mod windows {
             }
             log::info!("[install] 服务已在运行中 (ERROR_SERVICE_ALREADY_RUNNING)");
         } else {
-            log::info!("[install] StartServiceW 已成功拉起常驻服务");
+            log::info!("[install] StartServiceW 已提交启动请求，等待服务进入 RUNNING 状态");
         }
+
+        // 强校验服务真正进入 RUNNING 且未立即崩溃退出 (避免 StartServiceW 成功但进程秒退导致"暂未响应")
+        let running_pid = match wait_service_running(svc.raw(), 8_000) {
+            Ok(pid) => {
+                log::info!("[install] 常驻服务已确认进入 RUNNING 状态 (PID {pid})");
+                pid
+            }
+            Err(reason) => {
+                log::error!("[install] 常驻服务未能保持 RUNNING 状态: {reason}");
+                return Err(InstallOutcome::failure(
+                    install_err::START_SERVICE,
+                    None,
+                    reason,
+                ));
+            }
+        };
+
         let detail = if failure_actions_ok {
-            format!("binPath={bin_path} (受保护目录 / SYSTEM / 自动重启)")
+            format!("binPath={bin_path} (PID {running_pid} / 受保护目录 / SYSTEM / 自动重启)")
         } else {
-            format!("binPath={bin_path} (受保护目录 / SYSTEM)")
+            format!("binPath={bin_path} (PID {running_pid} / 受保护目录 / SYSTEM)")
         };
         log::info!("[install] 常驻服务安装与启动全部完成: {detail}");
         println!("ZeroProxy 常驻服务已安装并启动 ({detail})。");
@@ -2169,6 +2249,103 @@ mod windows {
         }
     }
 
+    fn service_state_label(state: u32) -> &'static str {
+        match state {
+            1 => "已停止",
+            2 => "启动中",
+            3 => "停止中",
+            4 => "运行中",
+            5 => "恢复中",
+            6 => "暂停中",
+            7 => "已暂停",
+            _ => "未知状态",
+        }
+    }
+
+    /// 等待服务进入 SERVICE_RUNNING，若服务秒退至 SERVICE_STOPPED 则立即返回退出码与日志诊断。
+    fn wait_service_running(svc: isize, timeout_ms: u64) -> Result<u32, String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        let mut status = ServiceStatusProcess::default();
+        let mut last_state = 0u32;
+        while std::time::Instant::now() < deadline {
+            let mut bytes_needed = 0u32;
+            let ok = unsafe {
+                QueryServiceStatusEx(
+                    svc,
+                    0,
+                    &mut status as *mut _ as *mut u8,
+                    std::mem::size_of::<ServiceStatusProcess>() as u32,
+                    &mut bytes_needed,
+                )
+            };
+            if ok == 0 {
+                return Err(format!("QueryServiceStatusEx 失败 (err {})", unsafe {
+                    GetLastError()
+                }));
+            }
+            last_state = status.dw_current_state;
+            if status.dw_current_state == SERVICE_RUNNING {
+                return Ok(status.dw_process_id);
+            }
+            if status.dw_current_state == SERVICE_STOPPED {
+                return Err(format!(
+                    "服务启动后立即退出 (win32_exit={} service_exit={})",
+                    status.dw_win32_exit_code, status.dw_service_specific_exit_code
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        Err(format!(
+            "等待服务进入运行中超时（当前状态：{}）",
+            service_state_label(last_state)
+        ))
+    }
+
+    pub fn query_service_state_summary() -> Option<String> {
+        let scm_raw =
+            unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
+        if scm_raw == 0 {
+            return Some(format!("无法访问 SCM (err {})", unsafe { GetLastError() }));
+        }
+        let scm = ScHandle(scm_raw);
+        let name_w = wide(SERVICE_NAME);
+        let svc_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), SERVICE_QUERY_STATUS) };
+        if svc_raw == 0 {
+            let err = unsafe { GetLastError() };
+            return Some(if err == ERROR_SERVICE_DOES_NOT_EXIST {
+                "服务未安装 (err 1060)".to_string()
+            } else {
+                format!("无法查询服务状态 (err {err})")
+            });
+        }
+        let svc = ScHandle(svc_raw);
+        let mut status = ServiceStatusProcess::default();
+        let mut bytes_needed = 0u32;
+        let ok = unsafe {
+            QueryServiceStatusEx(
+                svc.raw(),
+                0,
+                &mut status as *mut _ as *mut u8,
+                std::mem::size_of::<ServiceStatusProcess>() as u32,
+                &mut bytes_needed,
+            )
+        };
+        if ok == 0 {
+            return Some(format!("查询状态失败 (err {})", unsafe { GetLastError() }));
+        }
+        let label = service_state_label(status.dw_current_state);
+        if status.dw_current_state == SERVICE_RUNNING {
+            Some(format!("{label} (PID {})", status.dw_process_id))
+        } else if status.dw_current_state == SERVICE_STOPPED {
+            Some(format!(
+                "{label} (win32_exit={} service_exit={})",
+                status.dw_win32_exit_code, status.dw_service_specific_exit_code
+            ))
+        } else {
+            Some(label.to_string())
+        }
+    }
+
     pub fn print_status() -> Result<(), String> {
         let scm_raw =
             unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CONNECT) };
@@ -2229,18 +2406,31 @@ mod windows {
     static WAS_RUNNING_BEFORE_SUSPEND: AtomicBool = AtomicBool::new(false);
 
     fn report_status(state: u32, check_point: u32, wait_hint_ms: u32) {
+        report_status_with_exit(state, check_point, wait_hint_ms, 0, 0);
+    }
+
+    fn report_status_with_exit(
+        state: u32,
+        check_point: u32,
+        wait_hint_ms: u32,
+        win32_exit_code: u32,
+        service_specific_exit_code: u32,
+    ) {
         let h = STATUS_HANDLE.load(Ordering::SeqCst);
         if h == 0 {
             return;
         }
+        let controls = if state == SERVICE_START_PENDING || state == SERVICE_STOPPED {
+            0
+        } else {
+            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT
+        };
         let status = ServiceStatus {
             dw_service_type: SERVICE_WIN32_OWN_PROCESS,
             dw_current_state: state,
-            dw_controls_accepted: SERVICE_ACCEPT_STOP
-                | SERVICE_ACCEPT_SHUTDOWN
-                | SERVICE_ACCEPT_POWEREVENT,
-            dw_win32_exit_code: 0,
-            dw_service_specific_exit_code: 0,
+            dw_controls_accepted: controls,
+            dw_win32_exit_code: win32_exit_code,
+            dw_service_specific_exit_code: service_specific_exit_code,
             dw_check_point: check_point,
             dw_wait_hint: wait_hint_ms,
         };
@@ -2330,6 +2520,10 @@ mod windows {
     }
 
     pub fn run_service_main() -> Result<(), String> {
+        log::info!(
+            "[service] 启动 SCM 服务调度 (pid={}, service={SERVICE_NAME})",
+            std::process::id()
+        );
         let mut name_w = wide(SERVICE_NAME);
         let table = [
             ServiceTableEntryW {
@@ -2344,21 +2538,25 @@ mod windows {
         let ok = unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) };
         if ok == 0 {
             let err = unsafe { GetLastError() };
-            return if err == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT {
-                Err("服务入口应由 SCM 启动 (zeroproxy-service.exe 不带子命令参数)。".to_string())
+            let msg = if err == ERROR_FAILED_SERVICE_CONTROLLER_CONNECT {
+                "服务入口应由 SCM 启动 (zeroproxy-service.exe 不带子命令参数)。".to_string()
             } else {
-                Err(format!("SCM 调度失败 (err {err})"))
+                format!("SCM 调度失败 (err {err})")
             };
+            log::error!("[service] StartServiceCtrlDispatcherW 失败: {msg}");
+            return Err(msg);
         }
+        log::info!("[service] StartServiceCtrlDispatcherW 正常退出");
         Ok(())
     }
 
     unsafe extern "system" fn service_entry(_argc: u32, _argv: *mut *mut u16) {
-        let stop_name = wide("Global\\ZeroProxyServiceStop");
-        let stop_event = unsafe { CreateEventW(core::ptr::null(), 1, 0, stop_name.as_ptr()) };
+        log::info!("[service] service_entry 进入 (pid={})", std::process::id());
+        // 使用进程私有匿名事件, 杜绝与旧进程或其它会话的命名事件碰撞
+        let stop_event = unsafe { CreateEventW(core::ptr::null(), 1, 0, core::ptr::null()) };
         if stop_event == 0 || stop_event == INVALID_HANDLE {
             log::error!(
-                "CreateEventW 失败 (err {}) —— 停止信号退化为轮询",
+                "[service] CreateEventW 失败 (err {}) —— 停止信号退化为轮询",
                 unsafe { GetLastError() }
             );
         }
@@ -2372,11 +2570,19 @@ mod windows {
         );
         STATUS_HANDLE.store(h, Ordering::SeqCst);
         if h == 0 {
+            let err = unsafe { GetLastError() };
+            log::error!("[service] RegisterServiceCtrlHandlerExW 失败 (err {err})");
             std::process::exit(1);
         }
         report_status(SERVICE_START_PENDING, 1, 5_000);
 
         let work_dir = service_work_dir();
+        if let Err(e) = std::fs::create_dir_all(&work_dir) {
+            log::warn!(
+                "[service] 创建工作目录 {} 失败: {e}",
+                work_dir.display()
+            );
+        }
         let runner = Arc::new(EngineRunner::new(work_dir.clone()));
         *RUNNER_REG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&runner));
 
@@ -2408,15 +2614,37 @@ mod windows {
             }));
         }
 
+        // 先等首条命名管道实例创建就绪后再上报 SERVICE_RUNNING, 消除启动后立即探测竞态并捕获管道初始化失败
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
         let accept_state = Arc::clone(&state);
-        std::thread::spawn(move || accept_loop(accept_state));
+        std::thread::spawn(move || accept_loop(accept_state, ready_tx));
 
-        report_status(SERVICE_RUNNING, 0, 0);
+        match ready_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            Ok(Ok(())) => {
+                log::info!(
+                    "[service] 命名管道 {} 已就绪，上报 SERVICE_RUNNING",
+                    rpc::PIPE_NAME
+                );
+                report_status(SERVICE_RUNNING, 0, 0);
+            }
+            Ok(Err(err)) => {
+                log::error!("[service] 命名管道初始化失败，服务中止启动: {err}");
+                runner.stop();
+                report_status_with_exit(SERVICE_STOPPED, 0, 0, 1066, 1);
+                std::process::exit(1);
+            }
+            Err(_) => {
+                log::error!("[service] 等待命名管道就绪超时 (5s)，服务中止启动");
+                runner.stop();
+                report_status_with_exit(SERVICE_STOPPED, 0, 0, 1066, 2);
+                std::process::exit(1);
+            }
+        }
 
         if stop_event != 0 && stop_event != INVALID_HANDLE {
             let w = unsafe { WaitForSingleObject(stop_event, u32::MAX) };
             if w != 0 {
-                log::warn!("WaitForSingleObject 返回 {w} —— 继续清理退出");
+                log::warn!("[service] WaitForSingleObject 返回 {w} —— 继续清理退出");
             }
         } else {
             while !STOP_REQUESTED.load(Ordering::SeqCst) {
@@ -2424,6 +2652,7 @@ mod windows {
             }
         }
 
+        log::info!("[service] 收到停止信号，正在停止内核并退出服务");
         runner.stop();
         report_status(SERVICE_STOPPED, 0, 0);
         std::process::exit(0);
@@ -2480,7 +2709,7 @@ mod windows {
         }
     }
 
-    fn accept_loop(state: Arc<ServiceState>) {
+    fn accept_loop(state: Arc<ServiceState>, ready_tx: std::sync::mpsc::SyncSender<Result<(), String>>) {
         register_clients_registry(Arc::clone(&state.clients));
         let mut sd: *mut c_void = core::ptr::null_mut();
         let sddl_w = wide(PIPE_SDDL);
@@ -2493,10 +2722,10 @@ mod windows {
             )
         };
         if conv == 0 || sd.is_null() {
-            log::error!(
-                "管道 SDDL 转换失败 (err {}) —— 服务继续, 客户端将降级子进程模式",
-                unsafe { GetLastError() }
-            );
+            let err = unsafe { GetLastError() };
+            let msg = format!("管道 SDDL 转换失败 (err {err})");
+            log::error!("[service] {msg}");
+            let _ = ready_tx.send(Err(msg));
             return;
         }
         let sa = SecurityAttributes {
@@ -2505,6 +2734,7 @@ mod windows {
             b_inherit_handle: 0,
         };
         let pipe_name_w = wide(rpc::PIPE_NAME);
+        let mut signaled_ready = false;
 
         loop {
             let pipe = unsafe {
@@ -2513,7 +2743,7 @@ mod windows {
                     // P0-04: 启用 FILE_FLAG_OVERLAPPED, 支持并发读写无死锁
                     PIPE_ACCESS_DUPLEX | win_pipe::FILE_FLAG_OVERLAPPED,
                     PIPE_TYPE_BYTE | PIPE_WAIT,
-                    4,
+                    8,
                     256 * 1024,
                     256 * 1024,
                     0,
@@ -2521,20 +2751,28 @@ mod windows {
                 )
             };
             if pipe == INVALID_HANDLE || pipe == 0 {
+                let err = unsafe { GetLastError() };
+                if !signaled_ready {
+                    let msg = format!("CreateNamedPipeW({}) 首次建管失败 (err {err})", rpc::PIPE_NAME);
+                    log::error!("[service] {msg}");
+                    let _ = ready_tx.send(Err(msg));
+                    return;
+                }
                 let n = PIPE_FAIL_SEQ.fetch_add(1, Ordering::SeqCst);
                 if n % 10 == 0 {
-                    log::warn!(
-                        "CreateNamedPipeW 失败 (err {}) —— 500ms 后重试",
-                        unsafe { GetLastError() }
-                    );
+                    log::warn!("[service] CreateNamedPipeW 失败 (err {err}) —— 500ms 后重试");
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 continue;
             }
+            if !signaled_ready {
+                signaled_ready = true;
+                let _ = ready_tx.send(Ok(()));
+            }
             // P0-04 + P1-21: Overlapped ConnectNamedPipe (正确接受 ERROR_PIPE_CONNECTED == 535)
             if let Err(err) = win_pipe::overlapped_connect_named_pipe(pipe) {
                 if err != ERROR_BROKEN_PIPE {
-                    log::warn!("ConnectNamedPipe 失败 (err {err})");
+                    log::warn!("[service] ConnectNamedPipe 失败 (err {err})");
                 }
                 unsafe {
                     DisconnectNamedPipe(pipe);
@@ -2558,7 +2796,18 @@ mod windows {
         // 才会成功; 在首次读之前调用必返回 ERROR_CANNOT_IMPERSONATE (1368)。
         let first_read = match win_pipe::overlapped_read(pipe, &mut buf) {
             Ok(n) if n > 0 => n,
-            _ => {
+            Ok(_) => {
+                win_pipe::cancel_io_ex(pipe);
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
+                }
+                return;
+            }
+            Err(err) => {
+                if err != ERROR_BROKEN_PIPE {
+                    log::warn!("[service] conn#{conn_id} 首读失败 (err {err})");
+                }
                 win_pipe::cancel_io_ex(pipe);
                 unsafe {
                     DisconnectNamedPipe(pipe);
@@ -2572,7 +2821,7 @@ mod windows {
         let sid = match impersonate_pipe_client_sid(pipe) {
             Ok(s) => s,
             Err(e) => {
-                log::warn!("conn#{conn_id} 客户端模拟鉴权失败: {e}");
+                log::warn!("[service] conn#{conn_id} 客户端模拟鉴权失败: {e}");
                 win_pipe::cancel_io_ex(pipe);
                 unsafe {
                     DisconnectNamedPipe(pipe);
@@ -2582,16 +2831,20 @@ mod windows {
             }
         };
         // P0-02: 读取该 SID 专属的 32B 随机密钥构造 HMAC 令牌 (未授权用户直接拒连)
-        let Ok(secret) = load_rpc_key_for_sid(&state.work_dir, &sid) else {
-            log::warn!("conn#{conn_id} 未找到对应用户的 RPC 鉴权密钥 —— 拒连");
-            win_pipe::cancel_io_ex(pipe);
-            unsafe {
-                DisconnectNamedPipe(pipe);
-                CloseHandle(pipe);
+        let secret = match load_rpc_key_for_sid(&state.work_dir, &sid) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("[service] conn#{conn_id} 拒绝未授权用户 (sid={sid}): {e}");
+                win_pipe::cancel_io_ex(pipe);
+                unsafe {
+                    DisconnectNamedPipe(pipe);
+                    CloseHandle(pipe);
+                }
+                return;
             }
-            return;
         };
         let Ok(token) = rpc::token_from_secret(&secret) else {
+            log::warn!("[service] conn#{conn_id} HMAC 令牌初始化失败 (sid={sid})");
             win_pipe::cancel_io_ex(pipe);
             unsafe {
                 DisconnectNamedPipe(pipe);
@@ -2599,6 +2852,7 @@ mod windows {
             }
             return;
         };
+        log::info!("[service] conn#{conn_id} 客户端已连接并通过 SID 密钥加载 (sid={sid})");
 
         let my_slot = Arc::new(ClientSlot {
             conn_id,
@@ -3027,5 +3281,23 @@ mod tests {
             last_error_line_from_log(&log_path).as_deref(),
             Some("[install] CreateServiceW 失败 (err 87)")
         );
+    }
+
+    #[test]
+    fn unresponsive_diagnostic_surfaces_scm_probe_and_log_reasons() {
+        let diag = format_unresponsive_diagnostic(
+            Some("服务管道不可达 (err 2，服务尚未建立管道或未运行)"),
+            Some("已停止 (win32_exit=1066 service_exit=1)"),
+            Some("[service] CreateNamedPipeW 首次建管失败 (err 5)"),
+        );
+        assert!(diag.contains("已停止 (win32_exit=1066 service_exit=1)"), "{diag}");
+        assert!(diag.contains("err 2"), "{diag}");
+        assert!(diag.contains("CreateNamedPipeW"), "{diag}");
+        assert!(diag.contains("service.log"), "{diag}");
+
+        // 缺少密钥文件时 load_rpc_key_for_sid 必须保留真实文件缺失原因
+        let work = tempfile::tempdir().unwrap();
+        let err = load_rpc_key_for_sid(work.path(), "S-1-5-21-1000-2000-3000-1001").unwrap_err();
+        assert!(err.contains("未找到 RPC 鉴权密钥文件"), "{err}");
     }
 }
