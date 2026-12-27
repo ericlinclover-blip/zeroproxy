@@ -6132,3 +6132,7 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **Mac 修复 (20ab906)**: 模式切换残留核心占 2080 端口、utun 误触发自愈与报错文案人话化。
 - **版本**: 面板 5.6.3 → **5.6.4**；Mac 客户端 1.3.18 → **1.3.19**；Windows 客户端 1.0.9 → **1.0.10**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
 
+
+### 8.237 v5.6.5: 双端修复合版 (Mac 1.3.20 / Windows 1.0.11) (2026-12-28)
+- **Grad Build 双端修复 (27fa65c)**: Mac 8 文件 (ConnectionController / SingBoxEngine / SystemProxyManager / UI / 测试) + Windows 9 文件 (routing / strings / connection_controller / engine_runner / pairing_flow / singbox_engine / state / UI) 合版, 门禁 cargo 142 / swift 71 / pytest 1073 全绿。
+- **版本**: 面板 5.6.4 → **5.6.5**；Mac 客户端 1.3.19 → **1.3.20**；Windows 客户端 1.0.10 → **1.0.11**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
