@@ -209,7 +209,12 @@ def test_mac_archive_enforce_blocks_tampered_and_caches_valid_manifest(
 
     private, trusted = _ephemeral_key("k-mac")
     good_bytes = _fake_dmg()
-    manifest = _sign_manifest(private, {"ZeroProxy-macOS-amd64.dmg": good_bytes}, key_id="k-mac")
+    manifest = _sign_manifest(
+        private,
+        {"ZeroProxy-macOS-amd64.dmg": good_bytes},
+        key_id="k-mac",
+        version=update.current_version(),
+    )
 
     monkeypatch.setattr(release_signing, "TRUSTED_KEYS", trusted)
     monkeypatch.setattr(

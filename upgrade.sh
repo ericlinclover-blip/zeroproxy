@@ -861,7 +861,8 @@ else
     _sig_reason="发布签名清单（v${TO_VERSION}/manifest.json）缺失或无法下载"
   else
     if _sig_out="$(PYTHONPATH="$ZP_HOME" "$_sig_py" -m zeroproxy.release_signing verify-file \
-        --manifest /tmp/zp.manifest.json --asset-name SHA256SUMS --asset-file /tmp/zp.SHA256SUMS 2>&1)"; then
+        --manifest /tmp/zp.manifest.json --asset-name SHA256SUMS --asset-file /tmp/zp.SHA256SUMS \
+        --expected-version "$TO_VERSION" 2>&1)"; then
       _sig_ok=1
     else
       _sig_reason="$(printf '%s' "$_sig_out" | tr '\n\r\t' '   ' | zp_clip 160)"

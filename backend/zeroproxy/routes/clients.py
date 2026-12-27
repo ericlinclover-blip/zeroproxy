@@ -2,9 +2,11 @@
 import base64
 import contextlib
 import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
+import plistlib
 import shlex
 import time
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -236,9 +238,14 @@ _MAC_APP_FORMATS = {"dmg", "zip"}
 _MAC_APP_LOCK = threading.Lock()
 _MIN_ARCHIVE_BYTES = 1024
 _UDIF_TRAILER_SIZE = 512
+_ARCHIVE_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+_PREWARM_TRIGGER_LOCK = threading.Lock()
+_LAST_PREWARM_TRIGGER_TS = 0.0
+_PREWARM_RETRY_COOLDOWN_SEC = 60.0
 
 
 def _mac_app_candidate_urls(filename: str) -> list[str]:
+    """Mac 桌面端安装包候选下载地址: 严格绑定 v{__version__} Tag, 严禁回退 /releases/latest/。."""
     explicit = os.environ.get("ZP_MAC_APP_URL", "").strip()
     if explicit:
         return [explicit]
@@ -246,9 +253,7 @@ def _mac_app_candidate_urls(filename: str) -> list[str]:
     base_release = f"https://github.com/{repo}/releases"
     return [
         f"{base_release}/download/v{__version__}/{filename}",
-        f"{base_release}/latest/download/{filename}",
         f"https://github.i3.pub/{base_release}/download/v{__version__}/{filename}",
-        f"https://github.i3.pub/{base_release}/latest/download/{filename}",
     ]
 
 
@@ -263,6 +268,48 @@ def _valid_archive(path: Path, fmt: str) -> bool:
             return fh.read(2) == b"MZ"
         fh.seek(-_UDIF_TRAILER_SIZE, os.SEEK_END)
         return fh.read(4) == b"koly"
+
+
+def _mac_zip_bundle_version(path: Path) -> str:
+    """读取 Mac ZIP 内 ZeroProxy.app/Contents/Info.plist 的 CFBundleShortVersionString。."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            plist_member = ""
+            for name in zf.namelist():
+                if name == "ZeroProxy.app/Contents/Info.plist" or name.endswith(".app/Contents/Info.plist"):
+                    plist_member = name
+                    break
+            if not plist_member:
+                return ""
+            with zf.open(plist_member, "r") as fh:
+                plist = plistlib.loads(fh.read(256 * 1024))
+            if isinstance(plist, dict):
+                return str(plist.get("CFBundleShortVersionString") or "").strip()
+    except (OSError, zipfile.BadZipFile, plistlib.InvalidFileException, ValueError, KeyError):
+        return ""
+    return ""
+
+
+def _mac_zip_version_matches(path: Path, expected_version: str = __mac_app_version__) -> bool:
+    """校验 Mac 更新 ZIP 内 Info.plist 版本与期望版本一致 (防止旧版缓存投毒)。."""
+    want = str(expected_version).strip().lstrip("vV")
+    got = _mac_zip_bundle_version(path).strip().lstrip("vV")
+    return bool(want) and got == want
+
+
+def _valid_mac_archive(path: Path, fmt: str, *, auto_clean: bool = False) -> bool:
+    """校验 Mac 安装包魔数; 对 ZIP 额外校验内部 App 版本一致, 缓存污染时自动清理自愈。."""
+    if not _valid_archive(path, fmt):
+        return False
+    if fmt == "zip" and not _mac_zip_version_matches(path, __mac_app_version__):
+        got = _mac_zip_bundle_version(path) or "未知"
+        if auto_clean:
+            update._shadow_log(  # noqa: SLF001
+                f"清理版本不匹配的 Mac ZIP 缓存 {path.name}: 包内版本 v{got} != 期望 v{__mac_app_version__}",
+            )
+            path.unlink(missing_ok=True)
+        return False
+    return True
 
 
 #: 单候选 URL 超时 (秒): 串行 4*90 秒会撞穿 nginx proxy_read_timeout (~60 秒)。
@@ -341,21 +388,33 @@ def _save_cached_manifest(cache_dir: Path, manifest: dict | None) -> None:
 
 
 def _load_cached_manifest(subdir: str) -> dict | None:
-    """读取本版本已验签缓存的 Release manifest.json (不触发出网)。."""
+    """读取本版本已验签缓存的 Release manifest.json (不触发出网); 版本或签名不符自动清理。."""
+    from zeroproxy import release_signing  # noqa: PLC0415
+
     for folder in (subdir, "mac-app", "windows-app"):
         path = Path(config.home()) / "data" / folder / f"manifest-v{__version__}.json"
         if path.is_file():
             try:
                 parsed = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(parsed, dict):
+                if not isinstance(parsed, dict):
+                    path.unlink(missing_ok=True)
+                    continue
+                ok, code, reason = release_signing.verify_manifest_detailed(
+                    parsed, expected_version=__version__,
+                )
+                if ok:
                     return parsed
+                update._shadow_log(  # noqa: SLF001
+                    f"清理无效或版本不匹配的缓存清单 {path.name} ({code}: {reason})",
+                )
+                path.unlink(missing_ok=True)
             except (OSError, ValueError):
                 continue
     return None
 
 
 def _fetch_release_manifest_for_client(subdir: str, candidate_urls: list[str]) -> dict | None:
-    """返回已缓存或实时拉取并通过 Ed25519 验签的 manifest.json 供桌面端二次校验。."""
+    """返回已缓存或实时拉取并通过 Ed25519 验签+版本核对的 manifest.json 供桌面端二次校验。."""
     cached = _load_cached_manifest(subdir)
     if cached is not None:
         return cached
@@ -368,35 +427,72 @@ def _fetch_release_manifest_for_client(subdir: str, candidate_urls: list[str]) -
             continue
         seen.add(murl)
         manifest = update._fetch_manifest_json(murl, timeout=8)  # noqa: SLF001
-        if isinstance(manifest, dict) and release_signing.verify_manifest(manifest):
+        if isinstance(manifest, dict) and release_signing.verify_manifest(
+            manifest, expected_version=__version__,
+        ):
             _save_cached_manifest(Path(config.home()) / "data" / subdir, manifest)
             return manifest
     return None
 
 
-def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:
+def _archive_matches_manifest(manifest: dict | None, asset_name: str, archive: Path) -> bool:
+    """检查本地归档文件的大小与 SHA-256 是否与已验签 manifest 中对应资产一致。."""
+    if not isinstance(manifest, dict) or not archive.is_file():
+        return False
+    info = (manifest.get("assets") or {}).get(asset_name)
+    if not isinstance(info, dict):
+        return False
+    try:
+        actual_size = archive.stat().st_size
+    except OSError:
+        return False
+    return info.get("size") == actual_size and info.get("sha256") == _cached_archive_sha256(archive)
+
+
+def _cached_archive_usable(subdir: str, asset_name: str, cached: Path) -> bool:
+    """若已有当前版本的有效签名清单, 验证本地缓存与清单一致; 不一致则自动清理污染缓存。."""
+    manifest = _load_cached_manifest(subdir)
+    if manifest is not None and not _archive_matches_manifest(manifest, asset_name, cached):
+        update._shadow_log(  # noqa: SLF001
+            f"清理与 v{__version__} 签名清单摘要不匹配的污染缓存 {cached.name}",
+        )
+        cached.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:  # noqa: PLR0911
     """Locate or lazily fetch+cache ZeroProxy-macOS-<arch>.<dmg|zip> on the panel server."""
     safe_arch = arch if arch in _MAC_APP_ARCHS else "arm64"
     safe_fmt = fmt if fmt in _MAC_APP_FORMATS else "dmg"
     filename = f"ZeroProxy-macOS-{safe_arch}.{safe_fmt}"
 
     repo_dist = Path(__file__).resolve().parents[3] / "macos" / "dist" / filename
-    if _valid_archive(repo_dist, safe_fmt):
+    if _valid_mac_archive(repo_dist, safe_fmt, auto_clean=False):
         return repo_dist
 
     cache_dir = Path(config.home()) / "data" / "mac-app"
     cached = cache_dir / f"ZeroProxy-macOS-{safe_arch}-v{__version__}.{safe_fmt}"
-    if _valid_archive(cached, safe_fmt):
+    if _valid_mac_archive(cached, safe_fmt, auto_clean=True) and _cached_archive_usable("mac-app", filename, cached):
         return cached
 
     with _MAC_APP_LOCK:
-        if _valid_archive(cached, safe_fmt):
+        if _valid_mac_archive(cached, safe_fmt, auto_clean=True) and _cached_archive_usable("mac-app", filename, cached):
             return cached
         cache_dir.mkdir(parents=True, exist_ok=True)
         winner = _download_archive_race(_mac_app_candidate_urls(filename), cached, safe_fmt)
         if winner is not None:
-            # Wave B: 默认强制 Ed25519 验签 + 资产摘要核对; 失败拒收删文件
-            ok, _reason, manifest = update.verify_release_asset(winner, filename, cached)
+            if safe_fmt == "zip" and not _mac_zip_version_matches(cached, __mac_app_version__):
+                got = _mac_zip_bundle_version(cached) or "未知"
+                update._shadow_log(  # noqa: SLF001
+                    f"拒收版本不匹配的 Mac ZIP ({filename}): 包内 v{got} != 期望 v{__mac_app_version__} 来源={winner}",
+                )
+                cached.unlink(missing_ok=True)
+                return None
+            # Wave B: 默认强制 Ed25519 验签 + 版本匹配 + 资产摘要核对; 失败拒收删文件
+            ok, _reason, manifest = update.verify_release_asset(
+                winner, filename, cached, expected_version=__version__,
+            )
             if not ok:
                 cached.unlink(missing_ok=True)
                 return None
@@ -499,32 +595,92 @@ def _mac_install_script(base: str, code: str, deep_link: str, insecure: bool) ->
 
 
 def _cached_archive_sha256(path: Path | None) -> str:
-    """计算本地已缓存客户端安装包的 SHA-256 (不触发网络下载)。."""
+    """计算本地已缓存客户端安装包的 SHA-256 (按路径+mtime+size 缓存, 不触发网络下载)。."""
     if path is None or not path.is_file():
         return ""
+    try:
+        st = path.stat()
+    except OSError:
+        return ""
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    cached = _ARCHIVE_SHA_CACHE.get(key)
+    if cached:
+        return cached
     h = hashlib.sha256()
     with path.open("rb") as fh:
         while chunk := fh.read(262144):
             h.update(chunk)
-    return h.hexdigest()
+    digest = h.hexdigest()
+    if len(_ARCHIVE_SHA_CACHE) >= 32:  # noqa: PLR2004
+        _ARCHIVE_SHA_CACHE.clear()
+    _ARCHIVE_SHA_CACHE[key] = digest
+    return digest
 
 
 def _existing_mac_app_archive(arch: str, fmt: str = "zip") -> Path | None:
     safe_arch = arch if arch in _MAC_APP_ARCHS else "arm64"
     safe_fmt = fmt if fmt in _MAC_APP_FORMATS else "dmg"
     filename = f"ZeroProxy-macOS-{safe_arch}.{safe_fmt}"
-    repo_dist = Path(__file__).resolve().parents[3] / "macos" / "dist" / filename
-    if _valid_archive(repo_dist, safe_fmt):
-        return repo_dist
     cached = Path(config.home()) / "data" / "mac-app" / f"ZeroProxy-macOS-{safe_arch}-v{__version__}.{safe_fmt}"
-    if _valid_archive(cached, safe_fmt):
+    if _valid_mac_archive(cached, safe_fmt, auto_clean=True):
         return cached
+    repo_dist = Path(__file__).resolve().parents[3] / "macos" / "dist" / filename
+    if _valid_mac_archive(repo_dist, safe_fmt, auto_clean=False):
+        return repo_dist
     return None
+
+
+def _maybe_trigger_desktop_prewarm() -> None:
+    """若更新资产暂未就绪, 节流触发一次后台预热 (默认 60s 冷却, ZP_DESKTOP_PREWARM=0 跳过)。."""
+    global _LAST_PREWARM_TRIGGER_TS  # noqa: PLW0603
+    if not _desktop_prewarm_enabled():
+        return
+    now = time.monotonic()
+    with _PREWARM_TRIGGER_LOCK:
+        if now - _LAST_PREWARM_TRIGGER_TS < _PREWARM_RETRY_COOLDOWN_SEC:
+            return
+        _LAST_PREWARM_TRIGGER_TS = now
+    start_desktop_prewarm()
+
+
+def _desktop_update_ready(
+    kind: str,
+    *,
+    arch: str = "arm64",
+    state: dict | None = None,
+) -> tuple[bool, Path | None, dict | None, str]:
+    """判定桌面端新版本安装包与签名清单是否已完整就绪 (未就绪绝不向客户端弹窗提示更新)。."""
+    from zeroproxy import release_signing  # noqa: PLC0415
+
+    if kind == "mac":
+        safe_arch = arch if arch in _MAC_APP_ARCHS else "arm64"
+        subdir = "mac-app"
+        asset_name = f"ZeroProxy-macOS-{safe_arch}.zip"
+        archive = _existing_mac_app_archive(safe_arch, "zip")
+    else:
+        subdir = "windows-app"
+        asset_name = _WINDOWS_APP_NAME
+        archive = _existing_windows_app_archive()
+
+    if archive is None:
+        _maybe_trigger_desktop_prewarm()
+        return False, None, None, f"新版安装包 ({asset_name}) 尚未同步至面板"
+
+    mode = update.signing_mode(state)
+    manifest = _load_cached_manifest(subdir)
+    if mode == release_signing.MODE_ENFORCE:
+        if manifest is None:
+            _maybe_trigger_desktop_prewarm()
+            return False, archive, None, "新版发布签名清单 (manifest.json) 尚未就绪"
+        if not _archive_matches_manifest(manifest, asset_name, archive):
+            _maybe_trigger_desktop_prewarm()
+            return False, archive, None, "本地缓存安装包与当前版本签名清单不一致, 正在重新同步"
+    return True, archive, manifest, ""
 
 
 @router.get("/c/mac/app/latest")
 def mac_app_latest(device: str, request: Request, k: str = "", arch: str = "arm64") -> Any:  # noqa: ANN401
-    """已配对 Mac 设备查询最新客户端版本元数据（Bearer secret 鉴权）。."""
+    """已配对 Mac 设备查询最新客户端版本元数据 (资产与清单未就绪时不广播新版本号)。."""
     secret = _device_secret(request, k)
     state = load_state()
     if not state.get("configured"):
@@ -533,17 +689,20 @@ def mac_app_latest(device: str, request: Request, k: str = "", arch: str = "arm6
     if not devices.check_secret(dev, secret):
         return _err("设备凭据无效", 403)
     safe_arch = arch.strip().lower() if arch.strip().lower() in _MAC_APP_ARCHS else "arm64"
-    archive = _existing_mac_app_archive(safe_arch, "zip")
     asset_name = f"ZeroProxy-macOS-{safe_arch}.zip"
+    ready, archive, manifest, reason = _desktop_update_ready("mac", arch=safe_arch, state=state)
     return {
-        "version": __mac_app_version__,
+        "ready": ready,
+        "version": __mac_app_version__ if ready else "",
+        "target_version": __mac_app_version__,
         "panel_version": __version__,
         "download_path": "/c/mac/app/download",
         "manifest_path": "/c/mac/app/manifest",
         "asset_name": asset_name,
         "sha256": _cached_archive_sha256(archive),
-        "manifest": _load_cached_manifest("mac-app"),
+        "manifest": manifest if ready else None,
         "signing_mode": update.signing_mode(state),
+        "reason": reason,
     }
 
 
@@ -593,7 +752,7 @@ _WINDOWS_APP_LOCK = threading.Lock()
 
 
 def _windows_app_candidate_urls() -> list[str]:
-    """Windows 安装包候选下载地址: env 覆盖优先, 否则 GitHub Release + 镜像。."""
+    """Windows 安装包候选下载地址: 严格绑定 v{__version__} Tag, 严禁回退 /releases/latest/。."""
     explicit = os.environ.get("ZP_WINDOWS_APP_URL", "").strip()
     if explicit:
         return [explicit]
@@ -601,9 +760,7 @@ def _windows_app_candidate_urls() -> list[str]:
     base_release = f"https://github.com/{repo}/releases"
     return [
         f"{base_release}/download/v{__version__}/{_WINDOWS_APP_NAME}",
-        f"{base_release}/latest/download/{_WINDOWS_APP_NAME}",
         f"https://github.i3.pub/{base_release}/download/v{__version__}/{_WINDOWS_APP_NAME}",
-        f"https://github.i3.pub/{base_release}/latest/download/{_WINDOWS_APP_NAME}",
     ]
 
 
@@ -615,17 +772,19 @@ def _resolve_windows_app_archive() -> Path | None:
 
     cache_dir = Path(config.home()) / "data" / "windows-app"
     cached = cache_dir / f"ZeroProxy-windows-x64-v{__version__}.exe"
-    if _valid_archive(cached, "exe"):
+    if _valid_archive(cached, "exe") and _cached_archive_usable("windows-app", _WINDOWS_APP_NAME, cached):
         return cached
 
     with _WINDOWS_APP_LOCK:
-        if _valid_archive(cached, "exe"):
+        if _valid_archive(cached, "exe") and _cached_archive_usable("windows-app", _WINDOWS_APP_NAME, cached):
             return cached
         cache_dir.mkdir(parents=True, exist_ok=True)
         winner = _download_archive_race(_windows_app_candidate_urls(), cached, "exe")
         if winner is not None:
-            # Wave B: 默认强制 Ed25519 验签 + 资产摘要核对; 失败拒收删文件
-            ok, _reason, manifest = update.verify_release_asset(winner, _WINDOWS_APP_NAME, cached)
+            # Wave B: 默认强制 Ed25519 验签 + 版本匹配 + 资产摘要核对; 失败拒收删文件
+            ok, _reason, manifest = update.verify_release_asset(
+                winner, _WINDOWS_APP_NAME, cached, expected_version=__version__,
+            )
             if not ok:
                 cached.unlink(missing_ok=True)
                 return None
@@ -639,11 +798,12 @@ def _desktop_prewarm_enabled() -> bool:
 
 
 def _warm_desktop_archives() -> None:
-    """后台预热 Windows exe 与 Mac dmg 缓存; 已有缓存跳过, 失败静默重试一次。."""
+    """后台预热 Windows exe、Mac dmg 与 Mac 自更新 zip 缓存; 已有缓存跳过, 失败静默重试一次。."""
     if not _desktop_prewarm_enabled():
         return
     specs: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
         (_resolve_windows_app_archive, ()),
+        (_resolve_mac_app_archive, ("arm64", "zip")),
         (_resolve_mac_app_archive, ("arm64", "dmg")),
         (_resolve_mac_app_archive, ("amd64", "dmg")),
     ]
@@ -689,18 +849,18 @@ def windows_app_download(request: Request) -> Any:  # noqa: ANN401
 
 
 def _existing_windows_app_archive() -> Path | None:
-    repo_dist = Path(__file__).resolve().parents[3] / "windows" / "dist" / _WINDOWS_APP_NAME
-    if _valid_archive(repo_dist, "exe"):
-        return repo_dist
     cached = Path(config.home()) / "data" / "windows-app" / f"ZeroProxy-windows-x64-v{__version__}.exe"
     if _valid_archive(cached, "exe"):
         return cached
+    repo_dist = Path(__file__).resolve().parents[3] / "windows" / "dist" / _WINDOWS_APP_NAME
+    if _valid_archive(repo_dist, "exe"):
+        return repo_dist
     return None
 
 
 @router.get("/c/windows/app/latest")
 def windows_app_latest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
-    """已配对 Windows 设备查询最新客户端版本元数据（Bearer secret 鉴权）。."""
+    """已配对 Windows 设备查询最新客户端版本元数据 (资产与清单未就绪时不广播新版本号)。."""
     secret = _device_secret(request, k)
     state = load_state()
     if not state.get("configured"):
@@ -708,16 +868,19 @@ def windows_app_latest(device: str, request: Request, k: str = "") -> Any:  # no
     dev = devices.find(state, device) or {}
     if not devices.check_secret(dev, secret):
         return _err("设备凭据无效", 403)
-    archive = _existing_windows_app_archive()
+    ready, archive, manifest, reason = _desktop_update_ready("windows", state=state)
     return {
-        "version": __windows_app_version__,
+        "ready": ready,
+        "version": __windows_app_version__ if ready else "",
+        "target_version": __windows_app_version__,
         "panel_version": __version__,
         "download_path": "/c/windows/app/download",
         "manifest_path": "/c/windows/app/manifest",
         "asset_name": _WINDOWS_APP_NAME,
         "sha256": _cached_archive_sha256(archive),
-        "manifest": _load_cached_manifest("windows-app"),
+        "manifest": manifest if ready else None,
         "signing_mode": update.signing_mode(state),
+        "reason": reason,
     }
 
 
@@ -1696,6 +1859,41 @@ def _ingest_client_ai_and_hint(
     return None
 
 
+def _attach_desktop_update_hint(
+    reply: dict[str, Any],
+    state: dict[str, Any],
+    device: dict[str, Any],
+) -> None:
+    """按设备 os 分发桌面更新提示; 仅在安装包与签名清单均就绪时写入回复。."""
+    if device.get("kind") != "desktop":
+        return
+    dev_os = str(device.get("os") or "").strip().lower()
+    if dev_os.startswith("windows"):
+        ready, archive, _manifest, _reason = _desktop_update_ready("windows", state=state)
+        if ready:
+            reply["windows_app"] = {
+                "ready": True,
+                "version": __windows_app_version__,
+                "download_path": "/c/windows/app/download",
+                "manifest_path": "/c/windows/app/manifest",
+                "asset_name": _WINDOWS_APP_NAME,
+                "sha256": _cached_archive_sha256(archive),
+            }
+        return
+    dev_arch = str(device.get("arch") or "").strip().lower()
+    safe_arch = dev_arch if dev_arch in _MAC_APP_ARCHS else "arm64"
+    ready, archive, _manifest, _reason = _desktop_update_ready("mac", arch=safe_arch, state=state)
+    if ready:
+        reply["mac_app"] = {
+            "ready": True,
+            "version": __mac_app_version__,
+            "download_path": "/c/mac/app/download",
+            "manifest_path": "/c/mac/app/manifest",
+            "asset_name": f"ZeroProxy-macOS-{safe_arch}.zip",
+            "sha256": _cached_archive_sha256(archive),
+        }
+
+
 @router.post("/c/report")
 def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0912
     """设备心跳: 上报实际状态, 取回期望开关与配置版本。."""
@@ -1773,21 +1971,7 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
         }
         if ai_hint is not None:
             reply["ai_hint"] = ai_hint
-        if device.get("kind") == "desktop":
-            # 按设备 os 分发更新提示: Windows 设备拿 windows_app, 其余 (macOS /
-            # 未上报 os 的旧客户端) 保持 mac_app。客户端两侧的回复结构里这两个
-            # 键都是可选的, 缺键无害。
-            dev_os = str(device.get("os") or "").strip().lower()
-            if dev_os.startswith("windows"):
-                reply["windows_app"] = {
-                    "version": __windows_app_version__,
-                    "download_path": "/c/windows/app/download",
-                }
-            else:
-                reply["mac_app"] = {
-                    "version": __mac_app_version__,
-                    "download_path": "/c/mac/app/download",
-                }
+        _attach_desktop_update_hint(reply, state, device)
         # 分流数据指纹: 路由器心跳拿它与本机副本比对, 面板换了新数据时设备自动重取
         # (geo 自愈)。缺一份 geo 时为空 —— 设备走 geo=0 降级, 没有比较的意义。
         geo_rev = router_client.geo_rev_string()

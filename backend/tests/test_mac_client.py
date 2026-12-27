@@ -238,6 +238,11 @@ def test_mac_in_app_update_heartbeat_and_device_download(client: Any, configured
         json={"code": pair["code"], "kind": "desktop", "hostname": "Mac", "arch": "arm64", "os": "macOS 15", "version": "1.2.0"},
     ).json()
 
+    fake_zip = tmp_path / "ZeroProxy-macOS-arm64.zip"
+    fake_zip.write_bytes(b"PK\x03\x04" + b"0" * 2048)
+    monkeypatch.setattr(clients_route, "_desktop_update_ready", lambda *_a, **_k: (True, fake_zip, None, ""))
+    monkeypatch.setattr(clients_route, "_resolve_mac_app_archive", lambda _arch, _fmt="zip": fake_zip)
+
     headers = {"Authorization": f"Bearer {reg['secret']}"}
     hb = client.post("/c/report", headers=headers, json={"device": reg["id"], "actual": False, "version": "1.2.0"})
     assert hb.status_code == 200, hb.text  # noqa: PLR2004, S101
@@ -249,10 +254,6 @@ def test_mac_in_app_update_heartbeat_and_device_download(client: Any, configured
     assert latest.json()["version"] == __mac_app_version__  # noqa: S101
 
     assert client.get(f"/c/mac/app/latest?device={reg['id']}", headers={"Authorization": "Bearer wrong"}).status_code == 403  # noqa: PLR2004, S101
-
-    fake_zip = tmp_path / "ZeroProxy-macOS-arm64.zip"
-    fake_zip.write_bytes(b"PK\x03\x04" + b"0" * 2048)
-    monkeypatch.setattr(clients_route, "_resolve_mac_app_archive", lambda _arch, _fmt="zip": fake_zip)
 
     dl = client.get(f"/c/mac/app/download?device={reg['id']}&arch=arm64", headers=headers)
     assert dl.status_code == 200  # noqa: PLR2004, S101

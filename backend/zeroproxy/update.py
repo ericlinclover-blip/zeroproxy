@@ -139,18 +139,19 @@ def _fetch_manifest_json(url: str, timeout: int = 8) -> dict | None:
         return None
 
 
-def verify_release_asset(
+def verify_release_asset(  # noqa: PLR0913
     asset_url: str,
     asset_name: str,
     asset_path: str | os.PathLike[str],
     *,
     mode: str | None = None,
     timeout: int = 8,
+    expected_version: str | None = None,
 ) -> tuple[bool, str, dict | None]:
-    """对 Release 下载产物执行 Ed25519 清单验签 + 资产 SHA-256 核对 (默认强制 fail-closed)。.
+    """对 Release 下载产物执行 Ed25519 清单验签 + 版本核对 + 资产 SHA-256 核对 (默认强制 fail-closed)。.
 
     返回 (允许放行, 人话说明, 通过验签的 manifest 或 None)。
-    - enforce (默认): 清单缺失 / 未知公钥 / 签名无效 / 资产摘要不匹配一律拒绝 (False)。
+    - enforce (默认): 清单缺失 / 未知公钥 / 签名无效 / 清单版本不匹配 / 资产摘要不匹配一律拒绝 (False)。
     - shadow (应急逃生): 仅记日志不拦截 (True), 保留应急恢复通道。
     """
     from . import release_signing  # noqa: PLC0415
@@ -162,7 +163,10 @@ def verify_release_asset(
     url = manifest_url_for(asset_url)
     manifest = _fetch_manifest_json(url, timeout=timeout) if url else None
     ok, code, reason = release_signing.verify_asset_detailed(
-        manifest, asset_name, os.fspath(asset_path),
+        manifest,
+        asset_name,
+        os.fspath(asset_path),
+        expected_version=expected_version,
     )
     tag_info = (
         f"key_id={manifest.get('key_id')!r} version={manifest.get('version')!r}"

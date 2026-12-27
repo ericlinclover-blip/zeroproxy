@@ -96,13 +96,14 @@ def _check_assets_shape(assets: object) -> tuple[bool, str, str]:
     return True, "ok", ""
 
 
-def verify_manifest_detailed(  # noqa: PLR0911
+def verify_manifest_detailed(  # noqa: C901, PLR0911
     manifest: object,
     *,
     now: int | None = None,
     trusted: dict[str, dict] | None = None,
+    expected_version: str | None = None,
 ) -> tuple[bool, str, str]:
-    """验签 + 钥匙有效期/吊销检查, 返回 (是否通过, 原因码, 人话说明)。任何异常一律 fail-closed。."""
+    """验签 + 钥匙有效期/吊销/版本匹配检查, 返回 (是否通过, 原因码, 人话说明)。任何异常一律 fail-closed。."""
     if not isinstance(manifest, dict):
         return False, "manifest_missing", "发布签名清单 (manifest.json) 缺失或格式无效"
     try:
@@ -134,6 +135,15 @@ def verify_manifest_detailed(  # noqa: PLR0911
         )
         signature = base64.b64decode(str(manifest.get("signature") or ""), validate=True)
         public.verify(signature, canonical_bytes(manifest))
+        want_ver = str(expected_version or "").strip().lstrip("vV")
+        if want_ver:
+            got_ver = str(manifest.get("version") or "").strip().lstrip("vV")
+            if got_ver != want_ver:
+                return (
+                    False,
+                    "version_mismatch",
+                    f"签名清单版本 (v{got_ver or '未知'}) 与期望版本 (v{want_ver}) 不一致",
+                )
     except (InvalidSignature, ValueError, TypeError, KeyError, binascii.Error):
         return False, "bad_signature", "Ed25519 签名校验失败, 清单可能已被篡改"
     return True, "ok", "Ed25519 签名校验通过"
@@ -144,9 +154,12 @@ def verify_manifest(
     *,
     now: int | None = None,
     trusted: dict[str, dict] | None = None,
+    expected_version: str | None = None,
 ) -> bool:
-    """验签 + 钥匙有效期/吊销检查. 任何异常/缺失一律 False (fail-closed)."""
-    ok, _code, _msg = verify_manifest_detailed(manifest, now=now, trusted=trusted)
+    """验签 + 钥匙有效期/吊销/版本匹配检查. 任何异常/缺失一律 False (fail-closed)."""
+    ok, _code, _msg = verify_manifest_detailed(
+        manifest, now=now, trusted=trusted, expected_version=expected_version,
+    )
     return ok
 
 
@@ -173,16 +186,19 @@ def asset_digest_ok(manifest: dict, name: str, data: bytes) -> bool:
     )
 
 
-def verify_asset_detailed(
+def verify_asset_detailed(  # noqa: PLR0913
     manifest: object,
     name: str,
     data_or_path: bytes | str | Path,
     *,
     now: int | None = None,
     trusted: dict[str, dict] | None = None,
+    expected_version: str | None = None,
 ) -> tuple[bool, str, str]:
-    """fail-closed 组合验签: 清单 Ed25519 验签 + 单个资产 size/sha256 核对, 返回人话说明。."""
-    ok, code, msg = verify_manifest_detailed(manifest, now=now, trusted=trusted)
+    """fail-closed 组合验签: 清单 Ed25519 验签 + 版本匹配 + 单个资产 size/sha256 核对, 返回人话说明。."""
+    ok, code, msg = verify_manifest_detailed(
+        manifest, now=now, trusted=trusted, expected_version=expected_version,
+    )
     if not ok:
         return False, code, msg
     assert isinstance(manifest, dict)  # noqa: S101
@@ -224,6 +240,7 @@ def _cli(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--asset-name", required=True)
     p_ver.add_argument("--asset-file", required=True)
     p_ver.add_argument("--trusted-json", default="")
+    p_ver.add_argument("--expected-version", default="")
 
     args = parser.parse_args(argv)
     if args.cmd == "mode":
@@ -251,6 +268,7 @@ def _cli(argv: list[str] | None = None) -> int:
         args.asset_name,
         args.asset_file,
         trusted=trusted,
+        expected_version=args.expected_version or None,
     )
     if ok:
         print(msg)  # noqa: T201

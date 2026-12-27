@@ -32,10 +32,18 @@ def _pair_windows(client: Any, os_value: str = "Windows 11") -> dict[str, Any]: 
     return reg
 
 
-def test_windows_heartbeat_gets_windows_app_not_mac_app(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
+def _mark_desktop_ready(monkeypatch: Any) -> None:  # noqa: ANN401
+    """测试 OS 分派逻辑时模拟安装包与签名清单已就绪 (未就绪门禁由 test_mac_self_update_fix.py 专测)。."""
+    from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
+
+    monkeypatch.setattr(clients_route, "_desktop_update_ready", lambda *_a, **_k: (True, None, None, ""))
+
+
+def test_windows_heartbeat_gets_windows_app_not_mac_app(client: Any, configured: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
     """Windows os 的 desktop 心跳拿 windows_app 更新提示, 且不再附带 mac_app。."""
     from zeroproxy import __windows_app_version__  # noqa: PLC0415
 
+    _mark_desktop_ready(monkeypatch)
     reg = _pair_windows(client)
     headers = {"Authorization": f"Bearer {reg['secret']}"}
     hb = client.post(
@@ -50,10 +58,11 @@ def test_windows_heartbeat_gets_windows_app_not_mac_app(client: Any, configured:
     assert "mac_app" not in body  # noqa: S101
 
 
-def test_mac_os_heartbeat_still_gets_mac_app(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
+def test_mac_os_heartbeat_still_gets_mac_app(client: Any, configured: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
     """分派不误伤: macOS 设备心跳仍拿 mac_app, 不拿 windows_app。."""
     from zeroproxy import __mac_app_version__  # noqa: PLC0415
 
+    _mark_desktop_ready(monkeypatch)
     reg = _pair_windows(client, os_value="macOS 15")
     headers = {"Authorization": f"Bearer {reg['secret']}"}
     hb = client.post("/c/report", headers=headers, json={"device": reg["id"], "actual": False, "version": "1.3.10"})
@@ -68,6 +77,7 @@ def test_windows_app_latest_and_download_enforce_device_bearer(client: Any, conf
     from zeroproxy import __windows_app_version__  # noqa: PLC0415
     from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
 
+    _mark_desktop_ready(monkeypatch)
     reg = _pair_windows(client)
     headers = {"Authorization": f"Bearer {reg['secret']}"}
 
@@ -130,10 +140,11 @@ def test_valid_archive_accepts_pe_magic(tmp_path: Any) -> None:  # noqa: ANN401
     assert not clients_route._valid_archive(tmp_path / "missing.exe", "exe")  # noqa: S101, SLF001
 
 
-def test_long_os_is_truncated_and_still_dispatches_windows(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
+def test_long_os_is_truncated_and_still_dispatches_windows(client: Any, configured: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
     """审查缺口: os 超 64 字符被截断, 且前缀判据截断后仍成立 (分派不误判回 mac_app)。."""
     from zeroproxy import __windows_app_version__  # noqa: PLC0415
 
+    _mark_desktop_ready(monkeypatch)
     long_os = "Windows 11 (build 26100.4652 " + "x" * 80  # > 64 字符
     reg = _pair_windows(client, os_value=long_os)
     headers = {"Authorization": f"Bearer {reg['secret']}"}
@@ -172,10 +183,11 @@ def test_windows_app_latest_shape_and_unconfigured_409(client: Any, configured: 
     assert res.status_code == 409  # noqa: PLR2004, S101
 
 
-def test_first_heartbeat_os_triggers_windows_dispatch(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
+def test_first_heartbeat_os_triggers_windows_dispatch(client: Any, configured: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
     """配对不带 os、仅首心跳带 os → touch 先于 reply 持久化 → 首心跳即分派 (含小写变体)。."""
     from zeroproxy import __windows_app_version__  # noqa: PLC0415
 
+    _mark_desktop_ready(monkeypatch)
     reg = _pair_windows(client, os_value="")  # 配对时不报 os
     headers = {"Authorization": f"Bearer {reg['secret']}"}
     hb = client.post(
@@ -196,13 +208,14 @@ def test_first_heartbeat_os_triggers_windows_dispatch(client: Any, configured: A
     assert hb2.json()["windows_app"]["version"] == __windows_app_version__  # noqa: S101
 
 
-def test_download_chain_fails_honestly_with_404(client: Any, configured: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
+def test_download_chain_fails_honestly_with_404(client: Any, configured: Any, tmp_path: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
     """真实 _resolve 链路 (候选 URL 全部拉取失败) → 诚实 404, 不许 500。."""
     from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
 
     reg = _pair_windows(client)
     headers = {"Authorization": f"Bearer {reg['secret']}"}
-    # repo_dist 不存在 (测试环境无 windows/dist) + 缓存空 + 候选全失败
+    # 隔离本地开发机可能存在的 windows/dist + 缓存空 + 候选全失败
+    monkeypatch.setattr(clients_route, "__file__", str(tmp_path / "a" / "b" / "c" / "clients.py"))
     monkeypatch.setattr(clients_route, "_download_archive_to", lambda *_a, **_k: False)
     res = client.get(f"/c/windows/app/download?device={reg['id']}", headers=headers)
     assert res.status_code == 404  # noqa: PLR2004, S101
