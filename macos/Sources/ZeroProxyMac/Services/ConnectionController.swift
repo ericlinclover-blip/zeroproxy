@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.3.14"
+    static let appVersion = "1.3.15"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?

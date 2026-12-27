@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.5.3**（Ed25519 发布签名影子启用 Wave A：维护者公钥 `zp-release-2026-01` 装入 `TRUSTED_KEYS`，面板从 Release 拉取 mac dmg/zip、Windows exe、zpcore 制品后取同目录 `manifest.json` 影子验签并落 `data/release-signing.log`（通过/失败都只记录，不拦截现有升级/下载流程，无清单行为不变）；`scripts/release.py` 上传资产时并入 `macos/dist` dmg/zip 与根 `SHA256SUMS`，资产齐全后用维护者私钥签名生成 `manifest.json` 一并上传（私钥缺失跳过签名并告警，不阻断发版；Windows exe 本地缺失只告警）。详见 CHANGELOG §8.230；路由器客户端脚本 **1.4.71**，Mac 客户端 **1.3.14**，Windows 客户端 **1.0.5**。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.6.0**（AI 核心 Phase A 真实公网感知与零断流热切 + Windows 客户端 TUN 常驻服务与 12 项界面全面改进：服务端 `ss -Htin` 实时聚合 TCP RTT/抖动/重传/吞吐并融合三端 `/c/report` 节点延迟与失败率，心跳下发 `ai_hint` 经 Clash API 零断流热切新连接；连接场升级真实公网感知与人话战报，AUC 下沉至诊断折叠层；Windows 1.0.6 修复 TUN 常驻服务提权注册与客户端内「一键修复」、补齐 `/traffic` WS + `/connections` 差分实时流量采样、高延迟「换更快节点」及 12 项界面交互打磨。详见 CHANGELOG §8.232；路由器客户端脚本 **1.4.71**，Mac 客户端 **1.3.15**，Windows 客户端 **1.0.6**。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 
