@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.6.0**（AI 核心 Phase A 真实公网感知与零断流热切 + Windows 客户端 TUN 常驻服务与 12 项界面全面改进：服务端 `ss -Htin` 实时聚合 TCP RTT/抖动/重传/吞吐并融合三端 `/c/report` 节点延迟与失败率，心跳下发 `ai_hint` 经 Clash API 零断流热切新连接；连接场升级真实公网感知与人话战报，AUC 下沉至诊断折叠层；Windows 1.0.6 修复 TUN 常驻服务提权注册与客户端内「一键修复」、补齐 `/traffic` WS + `/connections` 差分实时流量采样、高延迟「换更快节点」及 12 项界面交互打磨。详见 CHANGELOG §8.232；路由器客户端脚本 **1.4.71**，Mac 客户端 **1.3.15**，Windows 客户端 **1.0.6**。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.6.1**（Ed25519 发布签名全面转强制验签 Wave B：面板自升级 `upgrade.sh`、服务端桌面安装包拉取及 Mac `1.3.16` / Windows `1.0.7` 自更新链路默认 `enforce` fail-closed 校对离线签名清单 `manifest.json` 与资产 SHA-256，清单缺失/未知公钥/签名无效/资产篡改直接拒绝安装并给出人话错误与回滚指引；保留 `state.json` / `POST /api/update/signing-mode` 与桌面本地 `signing-mode.json` 紧急 `shadow` 逃生开关，模式变更写入审计日志。详见 CHANGELOG §8.233；路由器客户端脚本 **1.4.71**，Mac 客户端 **1.3.16**，Windows 客户端 **1.0.7**。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

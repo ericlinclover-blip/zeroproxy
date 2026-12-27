@@ -6095,3 +6095,13 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - 根治 `0 B/s` 流量与红灯延迟僵死：`/traffic` WS 补齐双鉴权并新增 1.5s `/connections` 累计字节差分回退采样；延迟 ≥260ms 节流自动复测并提供一键「换更快节点」。
   - 落地 12 项 P0/P1/P2 界面改进：顶栏去裸域名/去重复绿点/去重复隐藏按钮/修复主题日月双图标重叠；节点主标签人话化、协议退居次级；去重复「全局」命名与营销口号；火花线补真实峰值刻度、取消 60 刻度装饰罗盘环；开机自启改真 Switch、版本号与「检查更新」解耦、次级操作收纳进折叠「更多与排障」。
 - **版本**: 面板 5.5.3 → **5.6.0**；Mac 客户端 1.3.14 → **1.3.15**；Windows 客户端 1.0.5 → **1.0.6**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
+
+### 8.233 v5.6.1: Ed25519 发布签名全面转强制验签（Wave B）(Mac v1.3.16 / Windows v1.0.7) (2026-12-27)
+- **面板自升级与资产分发强制验签 (`release_signing.py`, `update.py`, `upgrade.sh`, `routes/clients.py`, `routes/system_routes.py`, `update.js`)**:
+  - 经过 v5.5.2 / v5.5.3 / v5.6.0 连续三版影子模式验证无误，发布签名验证正式由影子模式转默认强制（`enforce` fail-closed）：`upgrade.sh` 在写入现网（`MUTATED=1`）前调用本机受信任 `release_signing.py` 对 `manifest.json` 与 `SHA256SUMS` 强制执行 Ed25519 验签；服务端拉取 Mac/Windows 安装包同样强制验签与摘要核对，清单缺失、公钥不在 `TRUSTED_KEYS`、签名失败或资产篡改均拒绝安装，面板输出人话错误与 `ZP_REF=v<当前版本> bash upgrade.sh` 回滚指引。
+  - 保留紧急逃生开关：本地 `state.json`（`release_signing.mode`）及 `POST /api/update/signing-mode` 可显式临时降级为 `shadow`，每次变更写入审计日志（`release_signing_mode` 高风险标）；面板程序更新卡片新增 `Ed25519 强制验签` / `签名降级：影子模式` 状态徽标，补全双语译文。
+  - 新增设备鉴权清单端点 `GET /c/mac/app/manifest` 与 `GET /c/windows/app/manifest`，并在 `/latest` 附带 `manifest_path` / `asset_name` / 缓存清单。
+- **Mac (`v1.3.16`) 与 Windows (`v1.0.7`) 桌面端自更新强制验签**:
+  - macOS 新增 `ReleaseSigning.swift`（`CryptoKit` `Curve25519.Signing` 内置 `zp-release-2026-01` 公钥），Windows 引入纯 Rust `ed25519-dalek` v2 并新增 `core/release_signing.rs`；双端在下载前与下载后双重校验 Ed25519 签名清单与安装包 SHA-256/大小，失败立即清理临时文件并人话报错，保留本地 `signing-mode.json` 应急 `shadow` 逃生开关。
+- **测试**: 新增 `test_release_signing_enforce.py`、`ReleaseSigningTests.swift`、`core::release_signing::tests` 与 `upgrade_sim.sh` `[2e]`，覆盖合法签名（含实发 `v5.6.0` 清单 Python/Swift/Rust 三语言字节级交叉验签）、篡改资产、清单缺失、未知公钥及逃生降级全部 5 类场景。
+- **版本**: 面板 5.6.0 → **5.6.1**；Mac 客户端 1.3.15 → **1.3.16**；Windows 客户端 1.0.6 → **1.0.7**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
