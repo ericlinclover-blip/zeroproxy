@@ -6,10 +6,13 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 from urllib.request import Request as URLRequest
 from urllib.request import urlopen
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from .. import __mac_app_version__, __version__, __windows_app_version__, update  # noqa: TID252
 from .common import *  # noqa: F403
@@ -292,7 +295,7 @@ def _download_archive_race(urls: list[str], dest: Path, fmt: str,
         try:
             ok = _download_archive_to(urls[0], dest, fmt, timeout=timeout)
         except TypeError:  # 旧签名替身
-            ok = _download_archive_to(urls[0], dest, fmt)  # type: ignore[call-arg]
+            ok = _download_archive_to(urls[0], dest, fmt)
         return urls[0] if ok else None
     deadline = time.monotonic() + total_timeout
 
@@ -300,7 +303,7 @@ def _download_archive_race(urls: list[str], dest: Path, fmt: str,
         try:
             return _download_archive_to(url, dest, fmt, timeout=timeout, tmp_suffix=str(index))
         except TypeError:  # 旧签名替身 (测试 monkeypatch 的 3 参 lambda)
-            return _download_archive_to(url, dest, fmt)  # type: ignore[call-arg]
+            return _download_archive_to(url, dest, fmt)
 
     pool = ThreadPoolExecutor(max_workers=len(urls), thread_name_prefix="zp-archive-race")
     try:
@@ -555,7 +558,7 @@ def _warm_desktop_archives() -> None:
     """后台预热 Windows exe 与 Mac dmg 缓存; 已有缓存跳过, 失败静默重试一次。."""
     if not _desktop_prewarm_enabled():
         return
-    specs = [
+    specs: list[tuple[Callable[..., Any], tuple[Any, ...]]] = [
         (_resolve_windows_app_archive, ()),
         (_resolve_mac_app_archive, ("arm64", "dmg")),
         (_resolve_mac_app_archive, ("amd64", "dmg")),
