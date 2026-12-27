@@ -31,6 +31,8 @@ final class ConnectionController: ObservableObject {
 
     private var heartbeatTimer: Timer?
     private var proxyPollTimer: Timer?
+    private var lastStructuralRev: String = ""
+    private var lastAppliedHintEpoch: Int = 0
     private var noticeTask: Task<Void, Never>?
     private var isRecovering = false
     /// P1-23: 异步串行操作锁 (对齐 Windows op_lock), 防止 connect/disconnect/hotReload/unpair/revoked 竞态。
@@ -674,22 +676,60 @@ final class ConnectionController: ObservableObject {
 
     private func sendHeartbeatTick() async {
         guard var cred = credential else { return }
+        let isRunning = phase == .connected && engine.isRunning
+        var nodeMetricsPayload: [[String: Any]] = []
+        if isRunning {
+            let snap = await engine.queryNodeMetrics()
+            telemetry.activeNode = snap.activeNode
+            if let ms = snap.activeLatencyMs {
+                telemetry.latencyMs = ms
+            }
+            nodeMetricsPayload = snap.metrics.map { $0.toJSON() }
+        }
         do {
             let reply = try await panelClient.sendHeartbeat(
                 credential: cred,
-                actual: phase == .connected && engine.isRunning,
+                actual: isRunning,
                 appliedRev: cred.configRev,
                 activeNode: telemetry.activeNode,
                 takeoverMode: takeoverMode,
-                appVersion: Self.appVersion
+                appVersion: Self.appVersion,
+                nodeMetrics: nodeMetricsPayload,
+                netType: networkWatcher.currentNetType
             )
-            if let remoteRev = reply.rev, !remoteRev.isEmpty, remoteRev != cred.configRev {
+            // Phase A 零断流热切: 仅当 structural_rev 真正变化 (端口/节点/分流/订阅代际)
+            // 才拉配置并重启内核; 仅 preferred_node / ai_hint 变化时走 Clash API PUT 零断流切换。
+            let remoteRev = reply.rev ?? ""
+            let remoteStructural = reply.structural_rev ?? ""
+            var needReload = false
+            if !remoteStructural.isEmpty {
+                if lastStructuralRev.isEmpty {
+                    lastStructuralRev = remoteStructural
+                    if !remoteRev.isEmpty && remoteRev != cred.configRev && reply.ai_hint?.enabled != true {
+                        needReload = true
+                    }
+                } else if remoteStructural != lastStructuralRev {
+                    lastStructuralRev = remoteStructural
+                    needReload = true
+                }
+            } else if !remoteRev.isEmpty && remoteRev != cred.configRev {
+                needReload = true
+            }
+            if !remoteRev.isEmpty && remoteRev != cred.configRev {
                 cred.configRev = remoteRev
                 credential = cred
                 try? KeychainStore.shared.save(cred)
-                if phase == .connected {
-                    await hotReloadConfig(reason: ZPStrings(lang: lang).configHotSynced())
-                }
+            }
+            if needReload && phase == .connected {
+                await hotReloadConfig(reason: ZPStrings(lang: lang).configHotSynced())
+            } else if phase == .connected,
+                      let hint = reply.ai_hint,
+                      hint.enabled == true,
+                      let epoch = hint.epoch,
+                      epoch > lastAppliedHintEpoch,
+                      let targets = hint.targets,
+                      !targets.isEmpty {
+                await applyAiHint(hint, epoch: epoch, targets: targets)
             }
             if let macApp = reply.mac_app,
                !updateState.isBusy,
@@ -711,6 +751,24 @@ final class ConnectionController: ObservableObject {
             }
         } catch {
             // Silent on transient network errors; next heartbeat retries automatically.
+        }
+    }
+
+    private func applyAiHint(_ hint: AiHintReply, epoch: Int, targets: [String: String]) async {
+        let fallback = hint.fallback_order ?? []
+        var switchedTo: String?
+        for (group, target) in targets {
+            if let chosen = await engine.selectProxy(group: group, target: target, fallbackOrder: fallback) {
+                switchedTo = chosen
+            }
+        }
+        if let chosen = switchedTo {
+            lastAppliedHintEpoch = epoch
+            await refreshProxyTelemetry()
+            let msg = lang == .en
+                ? "AI hot-switched new connections to \(chosen) (existing streams kept)"
+                : "AI 已零断流切换新连接至 \(chosen)（存量长连接不中断）"
+            showNotice(msg)
         }
     }
 

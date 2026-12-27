@@ -908,6 +908,76 @@ accept_diagnostic() {
     fi
 }
 
+# Phase A: 从本地 mihomo Clash API 提取每节点聚合延迟/失败率 (补齐 Hysteria 2 / QUIC;
+# 绝不采集域名或连接明细)。mihomo 未运行或超时则输出空串, 绝不影响心跳主流程。
+router_node_metrics_json() {
+    core_up || return 0
+    _rnm_raw=""
+    if command -v curl >/dev/null 2>&1; then
+        _rnm_raw="$(curl -fsS -m 2 'http://127.0.0.1:9090/proxies' 2>/dev/null || true)"
+    elif command -v wget >/dev/null 2>&1; then
+        _rnm_raw="$(wget -q -O - -T 2 'http://127.0.0.1:9090/proxies' 2>/dev/null || true)"
+    fi
+    [ -n "$_rnm_raw" ] || return 0
+    # 仅解析主力节点名与 history 延迟聚合; 严格白名单匹配, 不泄露任意字段
+    printf '%s' "$_rnm_raw" | awk '
+        BEGIN { count = 0; out = "" }
+        {
+            s = $0
+            while (match(s, /"name":"[^"]+"[^}]*"history":\[[^]]*\]/)) {
+                seg = substr(s, RSTART, RLENGTH)
+                s = substr(s, RSTART + RLENGTH)
+                if (match(seg, /"name":"[^"]+"/)) {
+                    nm = substr(seg, RSTART + 8, RLENGTH - 9)
+                } else { continue }
+                if (nm == "DIRECT" || nm == "REJECT" || nm == "GLOBAL" || nm ~ /^(🚀|♻️|🤖|🎬|🌐)/) continue
+                if (seen[nm]++) continue
+                ok = 0; fail = 0; last_d = 0
+                h = seg
+                while (match(h, /"delay":[0-9]+/)) {
+                    d = substr(h, RSTART + 8, RLENGTH - 8) + 0
+                    h = substr(h, RSTART + RLENGTH)
+                    if (d > 0) { ok++; last_d = d } else { fail++ }
+                }
+                if (ok + fail == 0) continue
+                item = "{\"node\":\"" nm "\",\"ok_count\":" ok ",\"fail_count\":" fail
+                if (last_d > 0) item = item ",\"delay_ms\":" last_d
+                item = item "}"
+                out = (out == "" ? item : out "," item)
+                count++
+                if (count >= 12) break
+            }
+        }
+        END { if (out != "") printf "[%s]", out }
+    ' 2>/dev/null || true
+}
+
+# Phase A: 处理心跳下发的 ai_hint —— 通过本地 Clash API PUT /proxies/{group} 零断流热切新连接
+# (不拉配置、不重启 mihomo 内核、不掐断存量长连接; 支持 epoch 去重防抖)。
+apply_ai_hint() {
+    _ah_base="$1"
+    _ah_resp="$2"
+    core_up || return 0
+    command -v jsonfilter >/dev/null 2>&1 || return 0
+    _ah_en="$(printf '%s' "$_ah_resp" | jsonfilter -e '@.ai_hint.enabled' 2>/dev/null | head -n1)"
+    [ "$_ah_en" = "true" ] || return 0
+    _ah_ep="$(printf '%s' "$_ah_resp" | jsonfilter -e '@.ai_hint.epoch' 2>/dev/null | head -n1)"
+    case "$_ah_ep" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$_ah_ep" -gt 0 ] 2>/dev/null || return 0
+    _ah_key="$(key_of "$_ah_base")"
+    _ah_ep_file="$ZP_DIR/revisions/$_ah_key.hint_epoch"
+    _ah_prev="$(cat "$_ah_ep_file" 2>/dev/null | tr -d '\r\n')"
+    case "$_ah_prev" in ''|*[!0-9]*) _ah_prev=0 ;; esac
+    [ "$_ah_ep" -gt "$_ah_prev" ] 2>/dev/null || return 0
+    _ah_target="$(printf '%s' "$_ah_resp" | jsonfilter -e '@.ai_hint.targets["🚀 节点选择"]' 2>/dev/null | head -n1)"
+    [ -n "$_ah_target" ] || return 0
+    if zeroproxy select-node "🚀 节点选择" "$_ah_target" >/dev/null 2>&1; then
+        mkdir -p "$ZP_DIR/revisions" 2>/dev/null || true
+        (umask 077; printf '%s\n' "$_ah_ep" > "$_ah_ep_file.tmp" && mv "$_ah_ep_file.tmp" "$_ah_ep_file")
+        log "AI 零断流热切新连接至「${_ah_target}」(epoch=${_ah_ep}, 存量长连接不中断)"
+    fi
+}
+
 # One private tmpfs spool per agent. Native transport owns all network deadlines;
 # reconciliation below only consumes validated replies, never partial stdout.
 exchange_panels() {
@@ -1057,6 +1127,7 @@ while true; do
     # ---------------------------------------------------------------- 心跳上报 (多服务器)
     # 修复4: 多服务器心跳容错 —— 至少一台成功才算面板可达
     RESP_OK=0
+    STRUCT_CHANGED=0
     EXCHANGE_DIR="$(umask 077; mktemp -d /tmp/.zp-exchange.XXXXXX)" || exit 1
     trap 'rm -rf "$EXCHANGE_DIR"; exit 0' INT TERM
     trap 'rm -rf "$EXCHANGE_DIR"' EXIT
@@ -1083,6 +1154,8 @@ while true; do
             BODY="$BODY"',"healthy":false'
         fi
         BODY="$BODY$(diagnostic_payload "$_b")$(installation_payload "$_b")"
+        _rt_metrics="$(router_node_metrics_json)"
+        [ -n "$_rt_metrics" ] && BODY="$BODY"',"net_type":"ethernet","node_metrics":'"$_rt_metrics"
         BODY="$BODY"',"report":'"$(report_fields_json)"'}'
         (umask 077; printf '%s' "$BODY" > "$EXCHANGE_DIR/$(basename "$_f").request")
     done
@@ -1109,7 +1182,25 @@ while true; do
         remember_control "$_b" "$_d" || true
         [ "$_d" = "false" ] && DESIRED_ALL="false"
         _own_desired="$(json_get "$RESP" rev)"
-        revision_write "$_b" desired "$_own_desired" || true
+        _own_srev="$(json_get "$RESP" structural_rev)"
+        _prev_srev="$(revision_read "$_b" srev)"
+        if [ -n "$_own_srev" ] && [ -n "$_prev_srev" ] && [ "$_own_srev" = "$_prev_srev" ]; then
+            # Phase A 零断流热切: structural_rev 未变说明仅首选节点/ai_hint 变更,
+            # 不拉配置也不重启 mihomo, 直接走 Clash API PUT /proxies/{group} 切新连接。
+            if [ -n "$_own_desired" ]; then
+                revision_write "$_b" desired "$_own_desired" || true
+                revision_write "$_b" staged "$_own_desired" || true
+                revision_write "$_b" applied "$_own_desired" || true
+            fi
+            apply_ai_hint "$_b" "$RESP" || true
+        else
+            STRUCT_CHANGED=1
+            revision_write "$_b" desired "$_own_desired" || true
+            if [ -n "$_own_srev" ]; then
+                revision_write "$_b" srev "$_own_srev" || true
+            fi
+            apply_ai_hint "$_b" "$RESP" || true
+        fi
         # 面板看到的本机公网地址 (那条心跳走直连)。性能模式的出口探针用它判断"是不是其实
         # 从本机直连出去的" —— 界面据此如实标注, 不把本机地址写成节点出口 (8.86)。
         _wip="$(json_get "$RESP" ip)"
@@ -1193,7 +1284,7 @@ while true; do
     # ---------------------------------------------------------------- 配置拉取
     _now="$(date +%s)"
     _config_changed=0
-    if { [ -n "$REV" ] && [ "$REV" != "$LAST_REV" ]; } || [ $((_now - LAST_PULL)) -ge 21600 ]; then
+    if { [ "$STRUCT_CHANGED" = "1" ] && [ -n "$REV" ] && [ "$REV" != "$LAST_REV" ]; } || [ $((_now - LAST_PULL)) -ge 21600 ]; then
         if apply_config; then
             LAST_REV="$REV"
             LAST_PULL="$_now"
@@ -1205,6 +1296,9 @@ while true; do
                 (umask 077; printf '%s\n' "$APPLIED_REV" > "$ZP_DIR/applied.rev")
             fi
         fi
+    elif [ "$STRUCT_CHANGED" = "0" ] && [ -n "$REV" ] && [ "$REV" != "$LAST_REV" ]; then
+        # 全部面板 structural_rev 均未变 (仅 ai_hint 零断流热切): 同步 LAST_REV 避免后续误拉配置
+        LAST_REV="$REV"
     fi
 
     # ---------------------------------------------------------------- 心跳状态机自适应

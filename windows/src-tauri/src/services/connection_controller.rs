@@ -145,6 +145,9 @@ pub struct ConnectionController {
     op_lock: tokio::sync::Mutex<()>,
     /// P1-29: 服务端 /c/windows/app/latest 返回的期望 SHA-256。
     available_update_sha256: Mutex<Option<String>>,
+    /// Phase A 零断流热切: 跟踪结构化配置版本与已应用的 ai_hint epoch。
+    last_structural_rev: Mutex<String>,
+    last_applied_hint_epoch: Mutex<i64>,
 }
 
 impl ConnectionController {
@@ -168,6 +171,8 @@ impl ConnectionController {
             shutdown: Arc::clone(&shutdown),
             op_lock: tokio::sync::Mutex::new(()),
             available_update_sha256: Mutex::new(None),
+            last_structural_rev: Mutex::new(String::new()),
+            last_applied_hint_epoch: Mutex::new(0),
         };
 
         // 流量回调: sing-box traffic WS 帧 {up,down} → 遥测 + 推前端。
@@ -973,6 +978,25 @@ impl ConnectionController {
             .active_node
             .clone();
         let actual = state.current_phase() == ConnectionPhase::Connected && self.engine.is_running();
+        let node_metrics = if actual {
+            let (node, latency, metrics) = self.engine.query_node_metrics().await;
+            {
+                let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+                t.active_node = node;
+                if let Some(ms) = latency {
+                    t.latency_ms = Some(ms);
+                }
+            }
+            metrics
+        } else {
+            Vec::new()
+        };
+        let active_node = self
+            .telemetry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_node
+            .clone();
         let client = PanelClient::new(cred.insecure_tls);
 
         let reply = match client
@@ -986,6 +1010,8 @@ impl ConnectionController {
                 sysinfo::cpu_arch(),
                 &sysinfo::os_summary(),
                 crate::APP_VERSION,
+                &node_metrics,
+                "unknown",
             )
             .await
         {
@@ -1000,17 +1026,78 @@ impl ConnectionController {
             Err(_) => return,
         };
 
-        // rev 热同步: 远端 rev 更新 → 更新本地凭据 + (connected 时) 热重载。
-        if let Some(remote_rev) = reply.rev.as_deref() {
-            if !remote_rev.is_empty() && remote_rev != cred.config_rev {
-                cred.config_rev = remote_rev.to_string();
-                state.set_credential(Some(cred.clone()));
-                if let Err(e) = credential_store::save(&cred) {
-                    log::warn!("rev 更新落盘失败: {e}");
-                }
-                if state.current_phase() == ConnectionPhase::Connected {
-                    let lang = self.lang(app);
-                    self.hot_reload_config(app, strings::config_hot_synced(&lang)).await;
+        // Phase A 零断流热切: 仅 structural_rev 变更才拉配置并重启内核;
+        // 仅 preferred_node / ai_hint 变更时直接走 Clash API PUT /proxies/{group} 切新连接。
+        let remote_rev = reply.rev.as_deref().unwrap_or("");
+        let remote_srev = reply.structural_rev.as_deref().unwrap_or("");
+        let hint_enabled = reply
+            .ai_hint
+            .as_ref()
+            .and_then(|h| h.enabled)
+            .unwrap_or(false);
+        let need_reload = if !remote_srev.is_empty() {
+            let mut guard = self
+                .last_structural_rev
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.is_empty() {
+                *guard = remote_srev.to_string();
+                !remote_rev.is_empty() && remote_rev != cred.config_rev && !hint_enabled
+            } else if *guard != remote_srev {
+                *guard = remote_srev.to_string();
+                true
+            } else {
+                false
+            }
+        } else {
+            !remote_rev.is_empty() && remote_rev != cred.config_rev
+        };
+        if !remote_rev.is_empty() && remote_rev != cred.config_rev {
+            cred.config_rev = remote_rev.to_string();
+            state.set_credential(Some(cred.clone()));
+            if let Err(e) = credential_store::save(&cred) {
+                log::warn!("rev 更新落盘失败: {e}");
+            }
+        }
+        if need_reload && state.current_phase() == ConnectionPhase::Connected {
+            let lang = self.lang(app);
+            self.hot_reload_config(app, strings::config_hot_synced(&lang))
+                .await;
+        } else if state.current_phase() == ConnectionPhase::Connected {
+            if let Some(hint) = reply.ai_hint.as_ref() {
+                let epoch = hint.epoch.unwrap_or(0);
+                let prev_epoch = *self
+                    .last_applied_hint_epoch
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if hint.enabled == Some(true) && epoch > prev_epoch {
+                    if let Some(targets) = hint.targets.as_ref().filter(|m| !m.is_empty()) {
+                        let fallback = hint.fallback_order.as_deref().unwrap_or(&[]);
+                        let mut switched_to: Option<String> = None;
+                        for (group, target) in targets {
+                            if let Some(chosen) =
+                                self.engine.select_proxy(group, target, fallback).await
+                            {
+                                switched_to = Some(chosen);
+                            }
+                        }
+                        if let Some(chosen) = switched_to {
+                            *self
+                                .last_applied_hint_epoch
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner()) = epoch;
+                            self.refresh_proxy_telemetry(app).await;
+                            let lang = self.lang(app);
+                            let msg = if lang == "en" {
+                                format!(
+                                    "AI hot-switched new connections to {chosen} (existing streams kept)"
+                                )
+                            } else {
+                                format!("AI 已零断流切换新连接至 {chosen}（存量长连接不中断）")
+                            };
+                            self.show_notice(app, msg);
+                        }
+                    }
                 }
             }
         }

@@ -99,4 +99,35 @@ final class Wave2BMacP1Tests: XCTestCase {
         XCTAssertTrue(swap.contains("if kill -0 \"$OLD_PID\" 2>/dev/null; then"))
         XCTAssertTrue(swap.contains("exit 1"))
     }
+
+    // Phase A: Clash API 每节点聚合延迟/失败率提取 + HeartbeatReply structural_rev / ai_hint 解码
+    func testPhaseANodeMetricsExtractionAndAiHintDecode() throws {
+        let proxies: [String: [String: Any]] = [
+            "🚀 节点选择": ["type": "Selector", "now": "♻️ 自动选择", "all": ["♻️ 自动选择", "VLESS Reality", "Hysteria 2", "direct"]],
+            "♻️ 自动选择": ["type": "URLTest", "now": "VLESS Reality", "all": ["VLESS Reality", "Hysteria 2"]],
+            "VLESS Reality": ["type": "VLESS", "history": [["delay": 180], ["delay": 0], ["delay": 210]]],
+            "Hysteria 2": ["type": "Hysteria2", "history": [["delay": 62], ["delay": 58]]],
+            "direct": ["type": "Direct", "history": []],
+        ]
+        let snap = SingBoxEngine.extractNodeMetrics(from: proxies)
+        XCTAssertEqual(snap.activeNode, "VLESS Reality")
+        XCTAssertEqual(snap.activeLatencyMs, 210)
+        XCTAssertEqual(snap.metrics.count, 2)
+        let hy = try XCTUnwrap(snap.metrics.first { $0.node == "Hysteria 2" })
+        XCTAssertEqual(hy.delayMs, 58)
+        XCTAssertEqual(hy.okCount, 2)
+        XCTAssertEqual(hy.failCount, 0)
+        XCTAssertEqual(hy.failRate ?? -1, 0.0, accuracy: 0.0001)
+        XCTAssertFalse(hy.active)
+
+        let rawReply = """
+        {"desired":true,"rev":"1111222233334444","structural_rev":"aaaabbbbccccdddd","ai_hint":{"epoch":3,"enabled":true,"mode":"manual","node_id":"hysteria2","targets":{"🚀 节点选择":"Hysteria 2"},"fallback_order":["Hysteria 2","VLESS Reality"],"reason":"TCP retrans","zero_drop":true}}
+        """
+        let decoded = try JSONDecoder().decode(HeartbeatReply.self, from: Data(rawReply.utf8))
+        XCTAssertEqual(decoded.structural_rev, "aaaabbbbccccdddd")
+        XCTAssertEqual(decoded.ai_hint?.epoch, 3)
+        XCTAssertEqual(decoded.ai_hint?.enabled, true)
+        XCTAssertEqual(decoded.ai_hint?.targets?["🚀 节点选择"], "Hysteria 2")
+        XCTAssertEqual(decoded.ai_hint?.zero_drop, true)
+    }
 }

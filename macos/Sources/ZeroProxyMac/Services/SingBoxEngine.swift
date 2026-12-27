@@ -238,11 +238,38 @@ final class SingBoxEngine {
         return stopped
     }
 
+    struct ClientNodeMetric: Equatable {
+        let node: String
+        let delayMs: Int?
+        let failRate: Double?
+        let okCount: Int
+        let failCount: Int
+        let active: Bool
+
+        func toJSON() -> [String: Any] {
+            var dict: [String: Any] = [
+                "node": node,
+                "ok_count": okCount,
+                "fail_count": failCount,
+                "active": active,
+            ]
+            if let delayMs { dict["delay_ms"] = delayMs }
+            if let failRate { dict["fail_rate"] = failRate }
+            return dict
+        }
+    }
+
     func queryActiveProxy() async -> (node: String, latencyMs: Int?) {
+        let snap = await queryNodeMetrics()
+        return (snap.activeNode, snap.activeLatencyMs)
+    }
+
+    /// 采集本地 Clash API 每节点聚合延迟与失败率 (补齐 Hysteria 2 / QUIC; 绝不采集域名或连接明细)。
+    func queryNodeMetrics() async -> (activeNode: String, activeLatencyMs: Int?, metrics: [ClientNodeMetric]) {
         let secret = withStateLock { apiSecret }
         guard !secret.isEmpty,
               let url = URL(string: "http://127.0.0.1:\(clashAPIPort)/proxies") else {
-            return ("自动优选", nil)
+            return ("自动优选", nil, [])
         }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
@@ -253,23 +280,125 @@ final class SingBoxEngine {
             guard (resp as? HTTPURLResponse)?.statusCode == 200,
                   let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let proxies = root["proxies"] as? [String: [String: Any]] else {
-                return ("自动优选", nil)
+                return ("自动优选", nil, [])
             }
-            var current = (proxies["🚀 节点选择"]?["now"] as? String)
-                ?? (proxies["♻️ 自动选择"]?["now"] as? String)
-                ?? "自动优选"
-            if let nested = proxies[current]?["now"] as? String, !nested.isEmpty {
-                current = nested
-            }
-            var latency: Int?
-            if let history = proxies[current]?["history"] as? [[String: Any]],
-               let last = history.last,
-               let delay = last["delay"] as? Int, delay > 0 {
-                latency = delay
-            }
-            return (current, latency)
+            return Self.extractNodeMetrics(from: proxies)
         } catch {
-            return ("自动优选", nil)
+            return ("自动优选", nil, [])
+        }
+    }
+
+    /// 纯函数解析 Clash API `/proxies` JSON -> 当前活跃节点 + 每节点聚合指标 (可单测)。
+    static func extractNodeMetrics(
+        from proxies: [String: [String: Any]]
+    ) -> (activeNode: String, activeLatencyMs: Int?, metrics: [ClientNodeMetric]) {
+        var current = (proxies["🚀 节点选择"]?["now"] as? String)
+            ?? (proxies["♻️ 自动选择"]?["now"] as? String)
+            ?? "自动优选"
+        if let nested = proxies[current]?["now"] as? String, !nested.isEmpty {
+            current = nested
+        }
+        var activeLatency: Int?
+        if let history = proxies[current]?["history"] as? [[String: Any]],
+           let last = history.last,
+           let delay = last["delay"] as? Int, delay > 0 {
+            activeLatency = delay
+        }
+
+        let candidates = (proxies["♻️ 自动选择"]?["all"] as? [String])
+            ?? (proxies["🚀 节点选择"]?["all"] as? [String])
+            ?? []
+        let skipTypes: Set<String> = ["Selector", "URLTest", "Fallback", "LoadBalance", "Direct", "Reject", "Block"]
+        var metrics: [ClientNodeMetric] = []
+        var seen = Set<String>()
+        for tag in candidates where !seen.contains(tag) {
+            seen.insert(tag)
+            if tag == "direct" || tag == "DIRECT" || tag == "♻️ 自动选择" || tag == "🚀 节点选择" {
+                continue
+            }
+            guard let item = proxies[tag] else { continue }
+            if let typeName = item["type"] as? String, skipTypes.contains(typeName) {
+                continue
+            }
+            let history = item["history"] as? [[String: Any]] ?? []
+            var okCount = 0
+            var failCount = 0
+            var latestDelay: Int?
+            for h in history {
+                if let d = h["delay"] as? Int {
+                    if d > 0 {
+                        okCount += 1
+                        latestDelay = d
+                    } else {
+                        failCount += 1
+                    }
+                }
+            }
+            let total = okCount + failCount
+            guard total > 0 || latestDelay != nil else { continue }
+            let failRate = total > 0 ? (Double(failCount) / Double(total)) : nil
+            metrics.append(ClientNodeMetric(
+                node: tag,
+                delayMs: latestDelay,
+                failRate: failRate,
+                okCount: okCount,
+                failCount: failCount,
+                active: tag == current
+            ))
+            if metrics.count >= 16 { break }
+        }
+        return (current, activeLatency, metrics)
+    }
+
+    /// 通过本地 Clash API `PUT /proxies/{group}` 零断流热切新连接出口 (不重启内核、不掐断存量长连接)。
+    func selectProxy(group: String, target: String, fallbackOrder: [String] = []) async -> String? {
+        let secret = withStateLock { apiSecret }
+        guard !secret.isEmpty,
+              let listURL = URL(string: "http://127.0.0.1:\(clashAPIPort)/proxies") else {
+            return nil
+        }
+        let session = Self.loopbackSession
+        var chosen: String?
+        do {
+            var listReq = URLRequest(url: listURL)
+            listReq.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+            listReq.timeoutInterval = 3
+            let (data, resp) = try await session.data(for: listReq)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let proxies = root["proxies"] as? [String: [String: Any]],
+                  let grp = proxies[group] else {
+                return nil
+            }
+            let all = grp["all"] as? [String] ?? []
+            let currentNow = grp["now"] as? String ?? ""
+            if all.contains(target) {
+                chosen = target
+            } else {
+                chosen = fallbackOrder.first(where: { all.contains($0) })
+            }
+            guard let finalChoice = chosen else { return nil }
+            // 防抖: 当前已在该目标上时无需重复 PUT
+            if currentNow == finalChoice {
+                return finalChoice
+            }
+            guard let encoded = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+                  let putURL = URL(string: "http://127.0.0.1:\(clashAPIPort)/proxies/\(encoded)") else {
+                return nil
+            }
+            var putReq = URLRequest(url: putURL)
+            putReq.httpMethod = "PUT"
+            putReq.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+            putReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            putReq.timeoutInterval = 3
+            putReq.httpBody = try JSONSerialization.data(withJSONObject: ["name": finalChoice])
+            let (_, putResp) = try await session.data(for: putReq)
+            if let http = putResp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                return finalChoice
+            }
+            return nil
+        } catch {
+            return nil
         }
     }
 

@@ -52,6 +52,42 @@ pub struct AppReleaseInfo {
     pub sha256: Option<String>,
 }
 
+/// Phase A: 端侧心跳上报的单节点聚合指标 (仅节点级延迟与失败率, 绝不含域名或源连接明细)。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClientNodeMetric {
+    pub node: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fail_rate: Option<f64>,
+    pub ok_count: u32,
+    pub fail_count: u32,
+    pub active: bool,
+}
+
+/// Phase A: 心跳下发的零断流热切指令 (对齐 Mac AiHintReply)。
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct AiHintReply {
+    #[serde(default)]
+    pub epoch: Option<i64>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub targets: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    pub fallback_order: Option<Vec<String>>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub updated_ts: Option<i64>,
+    #[serde(default)]
+    pub zero_drop: Option<bool>,
+}
+
 /// 心跳回复 —— 对齐 PanelClient.swift HeartbeatReply, 并按派单增加 windows_app
 /// (后端按设备 os 区分下发 mac_app / windows_app)。
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -61,6 +97,8 @@ pub struct HeartbeatReply {
     #[serde(default)]
     pub rev: Option<String>,
     #[serde(default)]
+    pub structural_rev: Option<String>,
+    #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub template: Option<String>,
@@ -68,6 +106,8 @@ pub struct HeartbeatReply {
     pub mac_app: Option<AppReleaseInfo>,
     #[serde(default)]
     pub windows_app: Option<AppReleaseInfo>,
+    #[serde(default)]
+    pub ai_hint: Option<AiHintReply>,
 }
 
 #[derive(Debug)]
@@ -219,7 +259,7 @@ impl PanelClient {
         Ok(bytes.to_vec())
     }
 
-    /// POST /c/report —— 对应 Mac `sendHeartbeat`。
+    /// POST /c/report —— 对应 Mac `sendHeartbeat` (含 Phase A 端侧节点级聚合指标)。
     #[allow(clippy::too_many_arguments)]
     pub async fn send_heartbeat(
         &self,
@@ -232,9 +272,11 @@ impl PanelClient {
         arch: &str,
         os: &str,
         app_version: &str,
+        node_metrics: &[ClientNodeMetric],
+        net_type: &str,
     ) -> Result<HeartbeatReply, PanelError> {
         let url = format!("{}/c/report", credential.panel_url);
-        let body = json!({
+        let mut body = json!({
             "device": credential.device_id,
             "actual": actual,
             "rev": applied_rev,
@@ -250,6 +292,14 @@ impl PanelClient {
                 "covered": takeover.report_covered(),
             },
         });
+        if let Some(obj) = body.as_object_mut() {
+            if !net_type.is_empty() {
+                obj.insert("net_type".to_string(), json!(net_type));
+            }
+            if !node_metrics.is_empty() {
+                obj.insert("node_metrics".to_string(), json!(node_metrics));
+            }
+        }
         let resp = self
             .shared_client()?
             .post(&url)
@@ -473,6 +523,26 @@ mod tests {
         let old: HeartbeatReply =
             serde_json::from_str(r#"{"desired":true,"rev":"abc","mac_app":{"version":"1.3.10","download_path":"/c/mac/app/download"}}"#)
                 .unwrap();
+        assert!(old.structural_rev.is_none());
+        assert!(old.ai_hint.is_none());
+
+        // Phase A: 含 structural_rev + ai_hint 的心跳响应
+        let phase_a: HeartbeatReply = serde_json::from_str(
+            r#"{"desired":true,"rev":"1111222233334444","structural_rev":"aaaabbbbccccdddd","ai_hint":{"epoch":4,"enabled":true,"mode":"manual","node_id":"hysteria2","targets":{"🚀 节点选择":"Hysteria 2"},"fallback_order":["Hysteria 2","VLESS Reality"],"zero_drop":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(phase_a.structural_rev.as_deref(), Some("aaaabbbbccccdddd"));
+        let hint = phase_a.ai_hint.expect("ai_hint present");
+        assert_eq!(hint.epoch, Some(4));
+        assert_eq!(hint.enabled, Some(true));
+        assert_eq!(
+            hint.targets
+                .as_ref()
+                .and_then(|t| t.get("🚀 节点选择"))
+                .map(String::as_str),
+            Some("Hysteria 2")
+        );
+        assert_eq!(hint.zero_drop, Some(true));
         assert_eq!(old.mac_app.unwrap().version, "1.3.10");
         assert!(old.windows_app.is_none());
         // 新面板 (windows_app)

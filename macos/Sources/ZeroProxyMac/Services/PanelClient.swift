@@ -6,12 +6,26 @@ struct MacAppReleaseInfo: Decodable, Equatable {
     let sha256: String?
 }
 
+struct AiHintReply: Decodable, Equatable {
+    let epoch: Int?
+    let enabled: Bool?
+    let mode: String?
+    let node_id: String?
+    let targets: [String: String]?
+    let fallback_order: [String]?
+    let reason: String?
+    let updated_ts: Int?
+    let zero_drop: Bool?
+}
+
 struct HeartbeatReply: Decodable {
     let desired: Bool?
     let rev: String?
+    let structural_rev: String?
     let name: String?
     let template: String?
     let mac_app: MacAppReleaseInfo?
+    let ai_hint: AiHintReply?
 }
 
 final class PanelClient {
@@ -132,7 +146,9 @@ final class PanelClient {
         appliedRev: String,
         activeNode: String,
         takeoverMode: TakeoverMode,
-        appVersion: String
+        appVersion: String,
+        nodeMetrics: [[String: Any]] = [],
+        netType: String = ""
     ) async throws -> HeartbeatReply {
         guard let url = URL(string: "\(credential.panelURL)/c/report") else {
             throw ClientError.badURL
@@ -142,7 +158,7 @@ final class PanelClient {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(credential.secret)", forHTTPHeaderField: "Authorization")
 
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "device": credential.deviceId,
             "actual": actual,
             "rev": appliedRev,
@@ -158,6 +174,12 @@ final class PanelClient {
                 "covered": takeoverMode == .enhancedTun ? "full" : "apps",
             ],
         ]
+        if !netType.isEmpty {
+            payload["net_type"] = netType
+        }
+        if !nodeMetrics.isEmpty {
+            payload["node_metrics"] = nodeMetrics
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
         let session = makeSession(insecure: credential.insecureTLS, timeout: 12)

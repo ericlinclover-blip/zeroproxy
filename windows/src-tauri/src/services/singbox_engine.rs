@@ -552,9 +552,17 @@ impl SingBoxEngine {
 
     /// 查当前节点与延迟 (对齐 Mac queryActiveProxy)。失败 → ("自动优选", None)。
     pub async fn query_active_proxy(&self) -> (String, Option<i64>) {
+        let (node, lat, _) = self.query_node_metrics().await;
+        (node, lat)
+    }
+
+    /// 采集本地 Clash API 每节点聚合延迟与失败率 (补齐 Hysteria 2 / QUIC; 绝不采集域名或连接明细)。
+    pub async fn query_node_metrics(
+        &self,
+    ) -> (String, Option<i64>, Vec<crate::services::panel_client::ClientNodeMetric>) {
         let secret = self.lock().api_secret.clone();
         if secret.is_empty() {
-            return ("自动优选".to_string(), None);
+            return ("自动优选".to_string(), None, Vec::new());
         }
         let url = format!("http://127.0.0.1:{CLASH_API_PORT}/proxies");
         let Ok(resp) = self
@@ -565,13 +573,20 @@ impl SingBoxEngine {
             .send()
             .await
         else {
-            return ("自动优选".to_string(), None);
+            return ("自动优选".to_string(), None, Vec::new());
         };
         let Ok(value) = resp.json::<Value>().await else {
-            return ("自动优选".to_string(), None);
+            return ("自动优选".to_string(), None, Vec::new());
         };
+        Self::extract_node_metrics(&value)
+    }
+
+    /// 纯函数解析 Clash API `/proxies` JSON -> (活跃节点, 活跃延迟, 每节点聚合指标)。
+    pub fn extract_node_metrics(
+        value: &Value,
+    ) -> (String, Option<i64>, Vec<crate::services::panel_client::ClientNodeMetric>) {
         let Some(proxies) = value.get("proxies").and_then(Value::as_object) else {
-            return ("自动优选".to_string(), None);
+            return ("自动优选".to_string(), None, Vec::new());
         };
         let now_of = |tag: &str| {
             proxies
@@ -583,14 +598,11 @@ impl SingBoxEngine {
         let mut current = now_of("🚀 节点选择")
             .or_else(|| now_of("♻️ 自动选择"))
             .unwrap_or_else(|| "自动优选".to_string());
-        // 嵌套 selector 下钻 (审查 MIN-5: 只下钻一跳 —— 与 Mac 同款
-        // SingBoxEngine.swift:186-188, 保持对齐; 面板配置当前只有一层嵌套)。
         if let Some(nested) = now_of(&current) {
             if !nested.is_empty() {
                 current = nested;
             }
         }
-        // 延迟 = history 末条 delay > 0
         let latency = proxies
             .get(&current)
             .and_then(|p| p.get("history"))
@@ -599,7 +611,130 @@ impl SingBoxEngine {
             .and_then(|last| last.get("delay"))
             .and_then(Value::as_i64)
             .filter(|d| *d > 0);
-        (current, latency)
+
+        let candidates: Vec<&str> = proxies
+            .get("♻️ 自动选择")
+            .or_else(|| proxies.get("🚀 节点选择"))
+            .and_then(|g| g.get("all"))
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+
+        let mut metrics = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for tag in candidates {
+            if !seen.insert(tag) {
+                continue;
+            }
+            if matches!(tag, "direct" | "DIRECT" | "♻️ 自动选择" | "🚀 节点选择") {
+                continue;
+            }
+            let Some(item) = proxies.get(tag) else {
+                continue;
+            };
+            if let Some(tp) = item.get("type").and_then(Value::as_str) {
+                if matches!(
+                    tp,
+                    "Selector" | "URLTest" | "Fallback" | "LoadBalance" | "Direct" | "Reject" | "Block"
+                ) {
+                    continue;
+                }
+            }
+            let mut ok_count: u32 = 0;
+            let mut fail_count: u32 = 0;
+            let mut latest_delay: Option<i64> = None;
+            if let Some(hist) = item.get("history").and_then(Value::as_array) {
+                for entry in hist {
+                    if let Some(d) = entry.get("delay").and_then(Value::as_i64) {
+                        if d > 0 {
+                            ok_count = ok_count.saturating_add(1);
+                            latest_delay = Some(d);
+                        } else {
+                            fail_count = fail_count.saturating_add(1);
+                        }
+                    }
+                }
+            }
+            let total = ok_count.saturating_add(fail_count);
+            if total == 0 && latest_delay.is_none() {
+                continue;
+            }
+            let fail_rate = if total > 0 {
+                Some((fail_count as f64) / (total as f64))
+            } else {
+                None
+            };
+            metrics.push(crate::services::panel_client::ClientNodeMetric {
+                node: tag.to_string(),
+                delay_ms: latest_delay,
+                fail_rate,
+                ok_count,
+                fail_count,
+                active: tag == current,
+            });
+            if metrics.len() >= 16 {
+                break;
+            }
+        }
+        (current, latency, metrics)
+    }
+
+    /// 通过本地 Clash API `PUT /proxies/{group}` 零断流热切新连接出口 (不重启内核、不掐断存量长连接)。
+    pub async fn select_proxy(
+        &self,
+        group: &str,
+        target: &str,
+        fallback_order: &[String],
+    ) -> Option<String> {
+        let secret = self.lock().api_secret.clone();
+        if secret.is_empty() {
+            return None;
+        }
+        let list_url = format!("http://127.0.0.1:{CLASH_API_PORT}/proxies");
+        let resp = self
+            .local_http
+            .get(&list_url)
+            .timeout(Duration::from_secs(3))
+            .bearer_auth(&secret)
+            .send()
+            .await
+            .ok()?;
+        let value = resp.json::<Value>().await.ok()?;
+        let grp = value.get("proxies")?.get(group)?;
+        let all: Vec<&str> = grp
+            .get("all")?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let current_now = grp.get("now").and_then(Value::as_str).unwrap_or("");
+        let chosen = if all.contains(&target) {
+            target.to_string()
+        } else {
+            fallback_order
+                .iter()
+                .find(|cand| all.contains(&cand.as_str()))?
+                .clone()
+        };
+        if current_now == chosen {
+            return Some(chosen);
+        }
+        let encoded = percent_encode_path(group);
+        let put_url = format!("http://127.0.0.1:{CLASH_API_PORT}/proxies/{encoded}");
+        let put_resp = self
+            .local_http
+            .put(&put_url)
+            .timeout(Duration::from_secs(3))
+            .bearer_auth(&secret)
+            .json(&serde_json::json!({ "name": chosen }))
+            .send()
+            .await
+            .ok()?;
+        if put_resp.status().is_success() {
+            Some(chosen)
+        } else {
+            None
+        }
     }
 
     /// 手动触发最快节点探测 (对齐 Mac triggerDelayProbe; 结果由下一次轮询读出)。
@@ -840,5 +975,32 @@ mod tests {
         assert!(!engine.is_running());
         // stop 幂等
         assert!(engine.stop());
+    }
+
+    #[test]
+    fn phase_a_extract_node_metrics_covers_hysteria2_and_fail_rate() {
+        let payload = serde_json::json!({
+            "proxies": {
+                "🚀 节点选择": { "type": "Selector", "now": "♻️ 自动选择", "all": ["♻️ 自动选择", "VLESS Reality", "Hysteria 2", "direct"] },
+                "♻️ 自动选择": { "type": "URLTest", "now": "VLESS Reality", "all": ["VLESS Reality", "Hysteria 2"] },
+                "VLESS Reality": { "type": "VLESS", "history": [{ "delay": 180 }, { "delay": 0 }, { "delay": 210 }] },
+                "Hysteria 2": { "type": "Hysteria2", "history": [{ "delay": 62 }, { "delay": 58 }] },
+                "direct": { "type": "Direct", "history": [] }
+            }
+        });
+        let (active, lat, metrics) = SingBoxEngine::extract_node_metrics(&payload);
+        assert_eq!(active, "VLESS Reality");
+        assert_eq!(lat, Some(210));
+        assert_eq!(metrics.len(), 2);
+        let hy = metrics.iter().find(|m| m.node == "Hysteria 2").unwrap();
+        assert_eq!(hy.delay_ms, Some(58));
+        assert_eq!(hy.ok_count, 2);
+        assert_eq!(hy.fail_count, 0);
+        assert!(!hy.active);
+        let rl = metrics.iter().find(|m| m.node == "VLESS Reality").unwrap();
+        assert_eq!(rl.delay_ms, Some(210));
+        assert_eq!(rl.ok_count, 2);
+        assert_eq!(rl.fail_count, 1);
+        assert!(rl.active);
     }
 }
