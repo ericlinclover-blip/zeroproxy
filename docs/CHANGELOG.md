@@ -6142,3 +6142,8 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **Windows 修复**: `sanitize_service_config` 顶层白名单补 `http_clients` (sing-box 1.14, 面板 `?format=singbox-next` 生成), 并对 `http_clients` 深度扫描危险本地路径字段; `route.default_http_client` 随 `route` 放行。Mac 端核对无顶层白名单、原样透传, 加 `patchConfig` 透传回归钉。
 - **回归**: Rust `sanitize_config_rejects...` 含 1.14 真实形态 + evil 路径; Python `test_singbox_next_top_level_keys_accepted_by_windows_whitelist` 解析 Rust 白名单常量对服务端真实配置做子集断言; Swift `testPatchConfigPreservesSingBox14HTTPClients`。
 - **版本**: 面板 5.6.5 → **5.6.6**；Mac 客户端 1.3.20 → **1.3.21**；Windows 客户端 1.0.11 → **1.0.12**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
+
+### 8.239 v5.7.0: Grok AI 核心 V2 (Mac 1.3.21 / Windows 1.0.12) (2026-12-28)
+- **AI 核心**: 新增 `ai_observe` 观测状态分类 (healthy/degraded/failed/unknown/disabled)、V2 影子预测与标签回填、模型门禁与诊断卡; `ai_core` 补 Brier / 可靠性分桶; 线上主判断 `rule-v2`、影子模型 `proto-0.1` (合成数据验证), 自动切换关闭, 未校准概率不冒充真实概率。
+- **训练/评估**: `scripts/ai/` (train_healthnet / evaluate_healthnet / export_dataset / model_card.json) 与 `docs/AI-ALGORITHM.md`; 前端诊断卡 `diag.js`、AI 字段校准展示 `field-ai.js`。
+- **版本**: 面板 5.6.6 → **5.7.0**; Mac 客户端 **1.3.21**、Windows 客户端 **1.0.12** 不变; 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变; `SHA256SUMS` 重生成。
