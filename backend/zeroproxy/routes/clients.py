@@ -292,6 +292,8 @@ def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         for url in _mac_app_candidate_urls(filename):
             if _download_archive_to(url, cached, safe_fmt):
+                # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截下载
+                update.shadow_check_release_manifest(url)
                 return cached
     return None
 
@@ -491,6 +493,8 @@ def _resolve_windows_app_archive() -> Path | None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         for url in _windows_app_candidate_urls():
             if _download_archive_to(url, cached, "exe"):
+                # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截下载
+                update.shadow_check_release_manifest(url)
                 return cached
     return None
 

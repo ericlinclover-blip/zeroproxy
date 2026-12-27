@@ -6070,3 +6070,10 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 ### 8.229 v5.5.1: Mac TUN 真机修复 (Mac v1.3.14) (2026-12-27)
 - 真机复测发现全局透明接管（TUN）核心启动失败：osascript 提权 shell 无控制终端，nohup 报 can't detach from console。改 perl setsid 建新会话启动；自更新 swap 脚本同类 nohup 隐患一并移除。
 - **版本**: 面板 5.5.0 → **5.5.1**；Mac 客户端 1.3.13 → **1.3.14**；Windows **1.0.5**、路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。
+
+### 8.230 v5.5.2: Ed25519 发布签名影子启用 (Wave A) (2026-12-27)
+- **钥匙与信任锚**: 在本机生成 `zp-release-2026-01` Ed25519 维护者钥匙 (私钥 0600 落 `~/.zeroproxy-signing/zp-release-2026-01.pem` 并做 0600/0700 备份到 `~/Documents/ZeroProxy-signing-backup/`, 均不入仓库); `backend/zeroproxy/release_signing.py` 的 `TRUSTED_KEYS` 填入公钥 (valid_until=None, revoked=False)。
+- **影子模式接线**: `update.py` 新增 `shadow_verify_manifest()` / `shadow_check_release_manifest()` —— 面板从 Release 下载 mac dmg/zip、Windows exe、zpcore 制品后取同目录 `manifest.json` 验签, 通过/失败都只记 `data/release-signing.log` + stderr; 验签失败不拦截现有下载/升级流程, 无 manifest 或取不到时行为不变。面板自升级 (upgrade.sh 拉代码) 本身不经 Release 资产, 无 manifest 下载路径, 故未改其流程。
+- **release.py**: `step_assets` 上传资产并入 `macos/dist` 的 dmg/zip 与仓库根 `SHA256SUMS` (Windows exe 本地缺失只告警不从旧 Release 硬凑); 资产齐全后用维护者私钥 (默认 `~/.zeroproxy-signing/zp-release-2026-01.pem`) 调 `scripts/sign_release.py sign` 生成并上传 `manifest.json`; 私钥不存在时跳过签名并明确告警, 不阻断发版。
+- **测试**: 新增 `test_release_signing_shadow.py` (信任锚、签名清单通过、篡改失败但影子不拦截、无 manifest 行为不变、真实 mac 下载链路不被篡改清单阻断); `test_release_assets.py` 扩展覆盖 mac/windows/SHA256SUMS 收集、真签名 manifest 可验签、缺私钥跳过+告警、缺 Windows exe 只告警; `test_wave3.py` 的 fail-closed 用例改为 monkeypatch 空 `TRUSTED_KEYS`。
+- **版本**: 面板 5.5.1 → **5.5.2**; SHA256SUMS 重生成; Mac 1.3.14 / Windows 1.0.5 / 路由器脚本 1.4.71 / zpcore 1.4.4 均不变。5.5.1 线见 §8.229。

@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -83,6 +84,82 @@ def parse_version(text: str) -> tuple[int, ...]:
 def is_newer(candidate: str, base: str) -> bool:
     """is_newer。."""
     return parse_version(candidate) > parse_version(base)
+
+
+#: 发布清单影子验签日志 (Wave A): 通过/失败都只记录, 影子期不拦截升级流程。
+SIGNING_SHADOW_LOG = "release-signing.log"
+#: 同一 manifest 地址的影子验签结果缓存 (跨进程生命期只取一次, 值 None=清单不存在/取不到)。
+_SHADOW_MANIFEST_SEEN: dict[str, bool | None] = {}
+
+
+def _shadow_log(message: str) -> None:
+    """记一条发布清单影子验签日志: 落 data/release-signing.log + stderr; 任何异常吞掉。."""
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} [release-signing] {message}"
+    try:
+        data_dir = paths()["data_dir"]
+        os.makedirs(data_dir, exist_ok=True)  # noqa: PTH103
+        with open(os.path.join(data_dir, SIGNING_SHADOW_LOG), "a", encoding="utf-8") as fh:  # noqa: PTH118, PTH123
+            fh.write(line + "\n")
+    except OSError:
+        pass
+    with contextlib.suppress(Exception):  # 打日志不能反过来把请求打挂
+        print(line, file=sys.stderr)  # noqa: T201
+
+
+def shadow_verify_manifest(manifest: dict | None, *, source: str = "") -> bool | None:
+    """影子期验签 (Wave A): 验签通过/失败都只记日志, 永不抛错、绝不拦截任何升级流程。.
+
+    返回 True/False; manifest 缺失或不是 dict 时返回 None 且不写日志 (无清单 = 行为不变)。
+    """
+    if not isinstance(manifest, dict):
+        return None
+    from . import release_signing  # noqa: PLC0415
+    try:
+        ok = release_signing.verify_manifest(manifest)
+    except Exception:  # noqa: BLE001 - 影子钩子不许抛错
+        ok = False
+    detail = (
+        f"key_id={manifest.get('key_id')!r} version={manifest.get('version')!r} "
+        f"tag={manifest.get('tag')!r}"
+    )
+    where = f" 来源={source}" if source else ""
+    if ok:
+        _shadow_log(f"manifest 验签通过 ({detail}{where}) [影子模式, 只记录]")
+    else:
+        _shadow_log(f"manifest 验签失败 ({detail}{where}) —— 影子模式不拦截, 升级流程照常继续")
+    return ok
+
+
+def manifest_url_for(asset_url: str) -> str:
+    """由 Release 资产地址推出同目录的 manifest.json 地址 (无目录段返回空串)。."""
+    base = asset_url.split("?", 1)[0].rsplit("/", 1)[0]
+    return f"{base}/manifest.json" if "/" in base else ""
+
+
+def shadow_check_release_manifest(asset_url: str, timeout: int = 8) -> bool | None:
+    """Release 资产下载后的影子验签钩子: 取同目录 manifest.json 验签记日志 (只记录不拦截)。.
+
+    下载/解析失败或清单不存在一律返回 None (行为不变); 同一清单地址只取一次。
+    绝不抛出、绝不阻断调用方 —— 影子期升级/下载流程照旧继续。
+    """
+    url = manifest_url_for(asset_url)
+    if not url:
+        return None
+    if url in _SHADOW_MANIFEST_SEEN:
+        return _SHADOW_MANIFEST_SEEN[url]
+    manifest: object = None
+    try:
+        request = urllib.request.Request(  # noqa: S310
+            url, headers={"User-Agent": f"ZeroProxy/{__version__}"},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+            raw = response.read(256 * 1024)
+        manifest = json.loads(raw.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - 影子钩子永不抛错 (含假响应 StopIteration)
+        manifest = None
+    result = shadow_verify_manifest(manifest if isinstance(manifest, dict) else None, source=url)
+    _SHADOW_MANIFEST_SEEN[url] = result
+    return result
 
 
 def remote_version(timeout: int = 8) -> tuple[bool, str, str]:

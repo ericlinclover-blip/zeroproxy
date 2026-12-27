@@ -18,6 +18,7 @@ import argparse
 import difflib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,12 @@ REPO = "ericlinclover-blip/zeroproxy"
 AGENT_DIST = ROOT / "backend" / "zeroproxy" / "client" / "agent" / "dist"
 ROUTER_CLIENT = ROOT / "backend" / "zeroproxy" / "router_client.py"
 VERSION_JSON = ROOT / "version.json"
+MAC_DIST = ROOT / "macos" / "dist"
+WINDOWS_DIST = ROOT / "windows" / "dist"
+WINDOWS_APP_NAME = "ZeroProxy-windows-x64.exe"
+#: 维护者 Ed25519 私钥 (本机 0600, 永不进仓库) 与 key_id (与 release_signing.TRUSTED_KEYS 对齐)。
+SIGNING_KEY = Path.home() / ".zeroproxy-signing" / "zp-release-2026-01.pem"
+SIGNING_KEY_ID = "zp-release-2026-01"
 
 
 def run(args: list[str], *, cwd: Path = ROOT, timeout: int = 120) -> subprocess.CompletedProcess[str]:
@@ -140,34 +147,126 @@ def find_agent_assets(agent_version: str, dist: Path | None = None) -> list[Path
     return sorted(base.glob(f"zpcore-*-{agent_version}.gz"))
 
 
+def find_mac_assets(dist: Path | None = None) -> list[Path]:
+    """macos/dist 下的 Mac 客户端安装包 (dmg/zip; 目录不存在返回空列表)。."""
+    base = dist if dist is not None else MAC_DIST
+    if not base.is_dir():
+        return []
+    return sorted(
+        p for p in base.iterdir()
+        if p.is_file() and p.name.startswith("ZeroProxy-macOS-") and p.suffix in {".dmg", ".zip"}
+    )
+
+
+def find_windows_assets(dist: Path | None = None) -> list[Path]:
+    """windows/dist 下的 Windows NSIS 安装包 (缺省返回空列表; 不从旧 Release 硬凑)。."""
+    base = dist if dist is not None else WINDOWS_DIST
+    exe = base / WINDOWS_APP_NAME
+    return [exe] if exe.is_file() else []
+
+
+def collect_release_assets(
+    agent_version: str,
+    *,
+    agent_dist: Path | None = None,
+    mac_dist: Path | None = None,
+    windows_dist: Path | None = None,
+    sha256sums: Path | None = None,
+) -> tuple[list[Path], list[str]]:
+    """收集一次 Release 要上传的全部资产 + 缺失告警 (缺哪类都只告警不抛错)。.
+
+    资产 = zpcore 当前 agent 版本各档 .gz + macos/dist 的 dmg/zip +
+    windows/dist 的 exe + 仓库根 SHA256SUMS (有真实制品时才带清单)。
+    """
+    warnings: list[str] = []
+    agent = find_agent_assets(agent_version, agent_dist)
+    if not agent:
+        warnings.append(
+            f"dist/ 下没有 zpcore-*-{agent_version}.gz —— "
+            "先跑 scripts/build-agent.sh 再重跑本步; 不阻塞发布。",
+        )
+    mac = find_mac_assets(mac_dist)
+    if not mac:
+        warnings.append("macos/dist 下没有 ZeroProxy-macOS-*.dmg/.zip —— 跳过 Mac 安装包; 不阻塞发布。")
+    win = find_windows_assets(windows_dist)
+    if not win:
+        warnings.append(
+            f"windows/dist 下没有 {WINDOWS_APP_NAME} —— "
+            "跳过 Windows 安装包 (不从旧 Release 硬凑); 不阻塞发布。",
+        )
+    assets = [*agent, *mac, *win]
+    if not assets:
+        return [], warnings
+    sums = sha256sums if sha256sums is not None else MANIFEST
+    if sums.is_file():
+        assets.append(sums)
+    else:
+        warnings.append(f"仓库根缺少 {sums.name} —— 跳过清单上传; 不阻塞发布。")
+    return assets, warnings
+
+
+def sign_release_manifest(
+    assets: list[Path], version: str, *,
+    key_path: Path | None = None, key_id: str | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = run,
+) -> tuple[Path | None, Path | None, str]:
+    """用维护者私钥对本次上传资产签名生成 manifest.json (影子期随 Release 发布)。.
+
+    返回 (manifest 路径, 临时暂存目录, 说明)。私钥不存在时返回 (None, None, 告警):
+    跳过签名但不阻断发版。资产以符号链接入暂存目录, 不复制大安装包。
+    """
+    key = key_path if key_path is not None else SIGNING_KEY
+    resolved_key_id = key_id if key_id is not None else SIGNING_KEY_ID
+    if not key.is_file():
+        return None, None, (
+            f"找不到签名私钥 {key} —— 跳过 manifest.json 签名 "
+            "(不阻断发版; 生成钥匙见 docs/release-signing.md)"
+        )
+    stage = Path(tempfile.mkdtemp(prefix="zp-release-sign-"))
+    for asset in assets:
+        link = stage / asset.name
+        if not link.exists():
+            link.symlink_to(asset.resolve())
+    out = stage / "manifest.json"
+    res = runner([
+        probe_python(), str(ROOT / "scripts" / "sign_release.py"), "sign",
+        "--key", str(key), "--key-id", resolved_key_id,
+        "--version", version, "--tag", f"v{version}",
+        "--assets-dir", str(stage), "--out", str(out),
+    ], timeout=120)
+    if res.returncode != 0 or not out.is_file():
+        shutil.rmtree(stage, ignore_errors=True)
+        detail = " ".join(((res.stderr or "") + (res.stdout or "")).split())[:200]
+        return None, None, f"manifest.json 签名失败: {detail}"
+    return out, stage, ""
+
+
 def step_assets(
     version: str, runner: Callable[..., subprocess.CompletedProcess[str]] = run,
 ) -> bool:
-    """③ 上传 zpcore 制品到 Release v<ver> 资产 (幂等: 缺则建 + upload --clobber).
+    """③ 上传发布资产到 Release v<ver> + 签名并上传 manifest.json。.
 
-    制品出 git 之后 (2026-12-25 拍板的方案 A), 这是面板惰性拉取
-    (router_client._zpcore_fetch) 的唯一上游 —— 候选地址表里的版本 tag 下载
-    地址全指向这里。实测注意: **draft release 的资产对匿名下载 URL 是 404**
-    —— 所以新建 release 时不加 --draft, 否则面板拉不到; v<ver> 已存在
-    (含 draft) 则直接传上去, draft 上的资产暂存到发布为止。
-    无制品 (build-agent.sh 还没跑) → 告警不阻塞: 发布本身仍然成立,
-    面板只会降级走原来的界面路径。
+    资产来源: zpcore 六档 .gz (面板惰性拉取的唯一上游) + macos/dist 的 dmg/zip +
+    windows/dist 的 exe + 仓库根 SHA256SUMS; 缺哪类只告警不阻塞 (Windows exe
+    不从旧 Release 硬凑)。上传完成后用维护者私钥签出 manifest.json 一并上传 ——
+    私钥不存在时跳过签名并明确告警, 不阻断发版 (影子期)。
+    幂等: 缺 release 则建 (不加 --draft —— draft 资产对匿名下载 URL 是 404) +
+    upload --clobber。
     """
     agent_version = read_agent_version()
-    assets = find_agent_assets(agent_version)
+    assets, warnings = collect_release_assets(agent_version)
     tag = f"v{version}"
-    print(f"[3/5] 上传 zpcore 制品 (agent {agent_version}) → {tag}")  # noqa: T201
+    print(f"[3/5] 上传发布资产 (agent {agent_version}) → {tag}")  # noqa: T201
+    for warning in warnings:
+        print(f"  ⚠ {warning}")  # noqa: T201
     if not assets:
-        print(  # noqa: T201
-            f"  ⚠ dist/ 下没有 zpcore-*-{agent_version}.gz —— "
-            "先跑 scripts/build-agent.sh 再重跑本步; 不阻塞发布。",
-        )
+        print("  没有任何可上传的资产 —— 跳过上传; 不阻塞发布。")  # noqa: T201
         return True
     view = runner(["gh", "release", "view", tag])
     if view.returncode != 0:
         created = runner([
             "gh", "release", "create", tag,
-            "--notes", f"{tag}: ZeroProxy 发布 (zpcore 制品由 release.py 自动上传)",
+            "--notes", f"{tag}: ZeroProxy 发布 (制品与 Ed25519 签名清单由 release.py 自动上传)",
         ])
         if created.returncode != 0:
             print(f"  建 release 失败: {created.stderr.strip()[:200]}", file=sys.stderr)  # noqa: T201
@@ -177,8 +276,24 @@ def step_assets(
     if up.returncode != 0:
         print(f"  上传失败: {up.stderr.strip()[:300]}", file=sys.stderr)  # noqa: T201
         return False
-    print(f"  已上传 {len(assets)} 份制品")  # noqa: T201
-    return True
+    print(f"  已上传 {len(assets)} 份资产")  # noqa: T201
+    manifest, stage, note = sign_release_manifest(assets, version, runner=runner)
+    try:
+        if manifest is None:
+            print(f"  ⚠ {note}")  # noqa: T201
+            return True
+        signed_up = runner(["gh", "release", "upload", tag, str(manifest), "--clobber"], timeout=300)
+        if signed_up.returncode != 0:
+            print(  # noqa: T201
+                f"  ⚠ manifest.json 上传失败 (不阻断发版): {signed_up.stderr.strip()[:200]}",
+                file=sys.stderr,
+            )
+            return True
+        print("  已上传 manifest.json (Ed25519 已签名, 影子期只验不拦)")  # noqa: T201
+        return True
+    finally:
+        if stage is not None:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def step_ci(head_sha: str, timeout: int) -> bool:

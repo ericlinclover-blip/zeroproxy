@@ -61,10 +61,10 @@ def test_release_signing_roundtrip_and_tamper() -> None:
     assert not release_signing.require_signed_asset(manifest, "a.bin", b"evil", trusted=trusted)  # noqa: S101
 
 
-def test_release_signing_fail_closed_without_trusted_keys() -> None:
-    """无信任钥匙 fail-closed."""
+def test_release_signing_fail_closed_without_trusted_keys(monkeypatch) -> None:  # noqa: ANN001
+    """无信任钥匙 fail-closed (空表时才拒; 内置 zp-release-2026-01 后靠 monkeypatch 清空复验)."""
     manifest, _trusted, data = _signed_manifest()
-    assert release_signing.TRUSTED_KEYS == {}  # noqa: S101
+    monkeypatch.setattr(release_signing, "TRUSTED_KEYS", {})
     assert not release_signing.verify_manifest(manifest)  # noqa: S101
     assert not release_signing.require_signed_asset(manifest, "a.bin", data)  # noqa: S101
 

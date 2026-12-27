@@ -2615,12 +2615,20 @@ def _zpcore_fetch(arch: str) -> bool:  # noqa: PLR0911
             return False
         tmp = f"{cache}.{os.getpid()}.tmp"
         try:
+            picked = ""
             for url in zpcore_candidate_urls(arch):
                 if _zpcore_download(url, tmp):
+                    picked = url
                     break
             else:
                 supply_log(f"zpcore {name}: 候选地址全部不通, 这台面板走原来的界面路径")
                 return False
+            try:  # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截落缓存
+                from . import update as _update  # noqa: PLC0415
+
+                _update.shadow_check_release_manifest(picked)
+            except Exception:  # noqa: BLE001, S110 - 影子钩子永不阻断下载
+                pass
             want = agent_sha256(arch).strip().lower()
             actual = core_sha256(tmp)
             if want and actual != want:

@@ -31,7 +31,15 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 # key_id -> {"public_key_b64": str, "valid_from": int, "valid_until": int|None,
 #            "revoked": bool}
 # 轮换: 新钥匙加新条目并与旧钥匙重叠一个发布周期, 旧钥匙过期/吊销后置 revoked.
-TRUSTED_KEYS: dict[str, dict] = {}
+TRUSTED_KEYS: dict[str, dict] = {
+    # Wave A 影子启用 (v5.5.2): 维护者公钥 (2026-01 轮换代际, 可公开; 私钥离线本机 0600).
+    "zp-release-2026-01": {
+        "public_key_b64": "vytpnT+1jLrqzsam5TV8emLQ7HoN/Fcm2jmgrcRqM/A=",
+        "valid_from": 1798356845,
+        "valid_until": None,
+        "revoked": False,
+    },
+}
 
 _SHA256 = re.compile(r"[a-f0-9]{64}")
 
