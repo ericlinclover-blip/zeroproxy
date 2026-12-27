@@ -143,6 +143,38 @@ def shadow_metrics(pairs):
             "recall_at_0.85": tp / len(pos) if pos else None,
             "false_alarm_at_0.85": fp / len(neg) if neg else None}
 
+
+def brier_score(pairs):
+    """pairs: [(prob, label)] -> Brier score; 空样本返回 None。."""
+    pairs = [(float(p), int(y)) for p, y in pairs if p is not None and y is not None]
+    if not pairs:
+        return None
+    return sum((p - y) ** 2 for p, y in pairs) / len(pairs)
+
+
+def reliability_bins(pairs, bins=10):
+    """可靠性分桶: 报 p 的事件是否大约以频率 p 发生。."""
+    pairs = [(float(p), int(y)) for p, y in pairs if p is not None and y is not None]
+    if not pairs:
+        return []
+    out = []
+    for i in range(bins):
+        lo = i / bins
+        hi = (i + 1) / bins
+        bucket = [(p, y) for p, y in pairs if (p >= lo and (p < hi or (i == bins - 1 and p <= hi)))]
+        if not bucket:
+            out.append({"lo": lo, "hi": hi, "n": 0, "mean_prob": None, "mean_label": None})
+            continue
+        out.append({
+            "lo": lo,
+            "hi": hi,
+            "n": len(bucket),
+            "mean_prob": sum(p for p, _ in bucket) / len(bucket),
+            "mean_label": sum(y for _, y in bucket) / len(bucket),
+        })
+    return out
+
+
 if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
     net = HealthNet(os.path.join(here, "healthnet-weights.json"))

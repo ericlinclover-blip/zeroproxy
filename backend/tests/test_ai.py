@@ -42,10 +42,16 @@ def test_ai_db_schema_wal_and_paths(home: Any) -> None:  # noqa: ANN401
                 "SELECT name FROM sqlite_master WHERE type='table'",
             )
         }
-        assert {"ai_telemetry", "ai_client_telemetry", "ai_prediction"} <= tables  # noqa: S101
+        assert {  # noqa: S101
+            "ai_telemetry", "ai_client_telemetry", "ai_prediction",
+            "ai_incident", "ai_prediction_v2", "ai_preference",
+        } <= tables
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"  # noqa: S101
         assert len(conn.execute("PRAGMA table_info(ai_telemetry)").fetchall()) == 19  # noqa: S101, PLR2004
         assert len(conn.execute("PRAGMA table_info(ai_prediction)").fetchall()) == 5  # noqa: S101, PLR2004
+        assert len(conn.execute("PRAGMA table_info(ai_incident)").fetchall()) == 10  # noqa: S101, PLR2004
+        assert len(conn.execute("PRAGMA table_info(ai_prediction_v2)").fetchall()) == 12  # noqa: S101, PLR2004
+        assert len(conn.execute("PRAGMA table_info(ai_preference)").fetchall()) == 7  # noqa: S101, PLR2004
     finally:
         conn.close()
     # 幂等: 第二次连接不报错, 表还在
@@ -251,7 +257,7 @@ def test_shadow_report_contract_suggestion_honesty(home: Any) -> None:  # noqa: 
 
 
 def test_shadow_report_qualified_suggestion_gate(home: Any) -> None:  # noqa: ANN401, ARG001
-    """F7: 攒足样本且 AUC 严格赢过规则基线 → qualified=True, prob>0.85 恢复建议; ≤0.85 无建议。."""
+    """旧 AUC 门仍可 qualified, 但 proto-0.1 未校准前不得把影子分包装成切换建议。."""
     now = int(time.time())
     ts = now - now % 60
     conn = ai._connect()  # noqa: SLF001
@@ -287,12 +293,12 @@ def test_shadow_report_qualified_suggestion_gate(home: Any) -> None:  # noqa: AN
 
     rep_q = ai.shadow_report(node="vless-reality")
     assert rep_q["qualified"] is True  # noqa: S101
-    assert rep_q["suggestion"] == {  # noqa: S101
-        "node_id": "trojan",
-        "name": config.NODE_BY_ID["trojan"]["name"],
-    }
+    assert rep_q["suggestion"] is None  # noqa: S101
+    assert rep_q["probability_calibrated"] is False  # noqa: S101
+    assert rep_q["model_gate_passed"] is False  # noqa: S101
+    assert "合成数据" in str(rep_q.get("model_label") or "")  # noqa: S101
 
-    # prob ≤ 0.85 → 即使 qualified=True 也不出切换建议
+    # 即使影子分下降, 未校准模型仍然不出切换建议
     conn = ai._connect()  # noqa: SLF001
     conn.execute(
         "UPDATE ai_prediction SET prob = 0.50 WHERE ts = ? AND node_id = 'vless-reality'",

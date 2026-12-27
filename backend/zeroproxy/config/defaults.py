@@ -322,7 +322,7 @@ DEFAULTS: dict = {
         "auto_enabled": False,
         "auto_actions": ["switch_node", "refresh_subscription"],
         "auto_min_confidence": 0.88,
-        "auto_cooldown_s": 900,
+        "auto_cooldown_s": 1800,
         "preferred_node": "",
         "subscription_rev": 0,
         "hint_epoch": 0,

@@ -177,12 +177,133 @@ function renderAiWanSummary(body) {
   wanEl.textContent = `服务端 TCP 内核感知 ${tcpCnt} 节点 · 端侧 E2E 上报 ${cliCnt} 节点（${hyTxt}） · 近 7 天零断流热切 ${swCnt} 次 / 回滚 ${rbCnt} 次`;
 }
 
+const OBS_LABELS = {
+  healthy: "观测正常",
+  degraded: "质量下降",
+  failed: "持续故障",
+  unknown: "暂不能判断",
+  disabled: "已停用",
+};
+
+function fmtEvidenceValue(item) {
+  const v = item?.value;
+  if (typeof v === "number") {
+    if (item.unit === "ms") return `${Math.round(v)} ms`;
+    if (v >= 0 && v <= 1 && (item.metric === "端侧失败率" || item.metric === "服务端 TCP 重传率")) {
+      return `${Math.round(v * 1000) / 10}%`;
+    }
+    return String(v);
+  }
+  return v == null ? "—" : String(v);
+}
+
+async function renderAiDiagnosisCards() {
+  const box = $("#diag-ai-cards");
+  if (!box) return;
+  const dash = S.dash || {};
+  if (!(dash.ai && dash.ai.enabled)) {
+    box.textContent = "AI 小核心未开启。开启后开始根据真实观测生成诊断卡。";
+    return;
+  }
+  try {
+    const res = await api("/api/ai/diagnosis");
+    if (!box.isConnected) return;
+    const cards = res.cards || [];
+    if (!cards.length) {
+      box.textContent = "暂无诊断卡。数据不足时会显示「暂不能判断」，不会猜测根因。";
+      return;
+    }
+    box.innerHTML = cards.map((card) => {
+      const state = OBS_LABELS[card.obs_state] || "暂不能判断";
+      const scope = card.scope || {};
+      const nets = (scope.net_types || []).join("/") || "网络类型未知";
+      const evidence = (card.evidence || []).map((ev) =>
+        `<li>${esc(ev.metric)} ${esc(fmtEvidenceValue(ev))} · ${esc(ev.window || "")} · ${esc(ev.source || "")}</li>`
+      ).join("") || "<li>暂无足够证据</li>";
+      const rec = card.recommendation || {};
+      const recText = rec.text || "继续观察。";
+      const outcome = card.outcome;
+      let outcomeHtml = `<div class="muted fs-xs">尚无切换结果。执行后将记录延迟、失败率与重传变化，改善不足时可回滚。</div>`;
+      if (outcome) {
+        const before = typeof outcome.before_rtt_ms === "number" ? `${Math.round(outcome.before_rtt_ms)} ms` : "—";
+        const after = typeof outcome.after_rtt_ms === "number" ? `${Math.round(outcome.after_rtt_ms)} ms` : "—";
+        outcomeHtml = `<div class="fs-xs">切换结果：延迟 ${esc(before)} → ${esc(after)}` +
+          (outcome.can_rollback ? " · 可在下方决策记录回滚" : "") + `</div>`;
+      }
+      const actionBtn = rec.action === "switch_node" && rec.target_node_id
+        ? `<button type="button" class="btn small ai-diag-switch" data-target="${escAttr(rec.target_node_id)}" data-source="${escAttr(card.node_id)}" data-incident="${escAttr(card.incident_id || "")}" data-state="${escAttr(card.obs_state || "")}" data-name="${escAttr(rec.target_name || rec.target_node_id)}">确认切换新连接</button>` +
+          `<button type="button" class="btn ghost small ai-diag-reject" data-target="${escAttr(rec.target_node_id)}" data-source="${escAttr(card.node_id)}" data-incident="${escAttr(card.incident_id || "")}" data-state="${escAttr(card.obs_state || "")}">暂不采纳建议</button>`
+        : "";
+      return `<article class="ai-diag-card" data-node="${escAttr(card.node_id)}">` +
+        `<div class="ai-diag-head"><strong>${esc(card.node_name || card.node_id)}</strong>` +
+        `<span class="pill">${esc(state)}</span>` +
+        `<span class="muted fs-xs">${esc(card.headline || "")}</span></div>` +
+        `<p class="ai-diag-text">${esc(card.diagnosis || "暂不能判断。")}</p>` +
+        `<div class="muted fs-xs">影响范围：${esc(scope.node_name || card.node_id)} · ${esc(scope.protocol || "协议未知")} · ${esc(nets)}</div>` +
+        `<ul class="ai-diag-evidence">${evidence}</ul>` +
+        `<p class="ai-diag-text">${esc(recText)}</p>` +
+        outcomeHtml + actionBtn +
+        `</article>`;
+    }).join("");
+    box.querySelectorAll(".ai-diag-switch").forEach((btn) => {
+      btn.onclick = () => openConfirm({
+        title: "确认按诊断建议切换新连接",
+        okLabel: "确认并热切",
+        html: `将新连接切至「${esc(btn.dataset.name || "")}」。只影响新连接，不重启内核，存量长连接不中断；可在决策记录回滚。`,
+        onOk: async () => {
+          try {
+            const execRes = await api("/api/ai/actions/execute", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "switch_node",
+                target_node_id: btn.dataset.target,
+                source_node_id: btn.dataset.source,
+                confirm: true,
+                reason: "诊断卡用户确认",
+              }),
+            });
+            toast(execRes.detail || "已切换");
+            aiShadowCache = null;
+            await renderAiShadow(true);
+          } catch (e) {
+            toast("切换失败: " + e.message, { kind: "error" });
+          }
+        },
+      });
+    });
+    box.querySelectorAll(".ai-diag-reject").forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await api("/api/ai/preference", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "reject",
+              source_node_id: btn.dataset.source,
+              target_node_id: btn.dataset.target,
+              incident_id: btn.dataset.incident,
+              obs_state: btn.dataset.state,
+            }),
+          });
+          toast("已记录：暂不采纳该建议");
+        } catch (e) {
+          toast("记录失败: " + e.message, { kind: "error" });
+        }
+      };
+    });
+  } catch {
+    box.textContent = "诊断卡暂时读不到。稍后刷新重试。";
+  }
+}
+
 export async function renderAiShadow(force = false) {
   const el = $("#diag-ai-shadow");
   if (!el) return;
   const dash = S.dash || {};
   const aiOn = !!(dash.ai && dash.ai.enabled);
   // RouteNet 影子建议与决策账本独立于 HealthNet 采样进度，始终可读
+  renderAiDiagnosisCards();
   renderAiRouteNet();
   renderAiDecisions();
   if (!aiOn) {
@@ -192,7 +313,7 @@ export async function renderAiShadow(force = false) {
     renderAiAutoBox({
       qualified: false,
       preferred_node: dash.ai?.preferred_node || "",
-      auto_policy: { auto_enabled: false, auto_min_confidence: 0.88, auto_cooldown_s: 900 },
+      auto_policy: { auto_enabled: false, auto_min_confidence: 0.88, auto_cooldown_s: 1800 },
     });
     return;
   }
@@ -205,7 +326,7 @@ export async function renderAiShadow(force = false) {
     renderAiAutoBox({
       qualified: false,
       preferred_node: dash.ai?.preferred_node || "",
-      auto_policy: { auto_enabled: false, auto_min_confidence: 0.88, auto_cooldown_s: 900 },
+      auto_policy: { auto_enabled: false, auto_min_confidence: 0.88, auto_cooldown_s: 1800 },
     });
     return;
   }
@@ -213,8 +334,8 @@ export async function renderAiShadow(force = false) {
   const fmtNum = (v) => (typeof v === "number" ? v.toFixed(3) : "—");
   const fmtPct = (v) => (typeof v === "number" ? `${Math.round(v * 100)}%` : "—");
   if ((body.samples || 0) > 0) {
-    const ver = body.model_version ? `HealthNet ${body.model_version}` : "HealthNet";
-    const gate = body.qualified ? "已达启用门槛" : "影子校准中 · 未达启用门槛";
+    const ver = body.model_label || (body.model_version ? `HealthNet ${body.model_version}` : "HealthNet");
+    const gate = body.model_gate_passed ? "模型门已通过" : "合成数据验证模型 / 影子评估中";
     const basePart = typeof body.baseline_auc === "number" ? ` · 基线 ${fmtNum(body.baseline_auc)}` : "";
     el.textContent = `${gate} · AUC ${fmtNum(body.auc)}${basePart} · 误报 ${fmtPct(body.false_alarm)} · 召回 ${fmtPct(body.recall)} · 样本 ${body.samples} · ${ver}`;
   } else {
@@ -243,16 +364,16 @@ function renderAiAutoBox(body) {
   if (!box) return;
   const pol = body.auto_policy || {};
   const autoOn = !!pol.auto_enabled;
-  const qualified = !!body.qualified;
+  const gatePassed = !!body.model_gate_passed;
   const pref = body.preferred_node || "";
-  const stateTxt = autoOn ? "已开启" : (qualified ? "已关闭（可开启）" : "默认关闭（AUC 未赢规则基线）");
+  const stateTxt = autoOn ? "已开启" : (gatePassed ? "已关闭（可开启）" : "默认关闭（模型门未通过）");
   const prefSpan = pref ? ` <span class="muted">· 当前首选 ${esc(pref)}</span>` : "";
   const confPct = Math.round((pol.auto_min_confidence || 0.88) * 100);
-  const coolMin = Math.round((pol.auto_cooldown_s || 900) / 60);
+  const coolMin = Math.round(Math.max(1800, pol.auto_cooldown_s || 1800) / 60);
   box.innerHTML = `<div class="row-between">` +
-    `<span class="fs-xs"><b>白名单自动动作</b> · ${esc(stateTxt)} · 置信门槛 ${confPct}% · 冷却 ${coolMin} 分钟` + prefSpan + `</span>` +
+    `<span class="fs-xs"><b>白名单自动动作</b> · ${esc(stateTxt)} · 规则门槛 ${confPct}% · 冷却 ${coolMin} 分钟` + prefSpan + `</span>` +
     `<div class="row">` +
-    `<button type="button" class="btn ghost small" id="btn-ai-toggle-auto"${!autoOn && !qualified ? " disabled" : ""}>${autoOn ? "关闭自动动作" : "开启自动动作"}</button>` +
+    `<button type="button" class="btn ghost small" id="btn-ai-toggle-auto"${!autoOn && !gatePassed ? " disabled" : ""}>${autoOn ? "关闭自动动作" : "开启自动动作"}</button>` +
     `<button type="button" class="btn ghost small" id="btn-ai-refresh-sub">刷新订阅</button>` +
     `</div></div>`;
   const toggleBtn = $("#btn-ai-toggle-auto");
@@ -312,7 +433,7 @@ async function renderAiRouteNet() {
       `<div class="ai-routenet-row">` +
       `<span class="ai-rn-group">${esc(h.group_label || h.group)}</span>` +
       `<strong class="ai-rn-node">${esc(h.node_name || "—")}</strong>` +
-      `<span class="muted fs-xs ai-rn-reason">${esc(h.reason || "")}</span>` +
+      `<span class="muted fs-xs ai-rn-reason">${esc((h.rule_score != null ? `规则排序分 ${h.rule_score} · ` : "") + (h.reason || ""))}</span>` +
       `</div>`
     ).join("");
   } catch {
@@ -373,7 +494,7 @@ async function renderAiDecisions() {
               aiShadowCache = null;
               toast("已回滚该条 AI 决策");
               await reloadDash(true);
-              renderAiDecisions();
+              await renderAiShadow(true);
             } catch (e) {
               toast("回滚失败: " + e.message, { kind: "error" });
             }

@@ -1630,6 +1630,16 @@ dialog.modal-mask:not([open]) { display: none; }
 .ai-decision-row:last-child { border-bottom: 0; }
 .ai-dec-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
 .ai-dec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ai-diag-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ai-diag-card:last-child { border-bottom: 0; }
+.ai-diag-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ai-diag-text { margin: 0; line-height: 1.5; }
+.ai-diag-evidence { margin: 0; padding-left: 18px; color: var(--sub); }
+.ai-diag-card .btn { align-self: flex-start; }
 @media (max-width: 600px) {
   .ai-routenet-row { grid-template-columns: 1fr; gap: 2px; }
   .ai-decision-row { flex-direction: column; align-items: stretch; }

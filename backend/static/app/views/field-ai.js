@@ -200,8 +200,6 @@ function syncNeuronDomHealth() {
   const hubTag = $("#field-ai-hub-tag");
   if (hubTag) {
     if (!aiEnabled) hubTag.textContent = "直通枢纽";
-    else if (qualified && prob != null && prob >= 0.85) hubTag.textContent = "AI 预警枢纽";
-    else if (qualified) hubTag.textContent = "AI 核心枢纽";
     else hubTag.textContent = "AI 影子枢纽";
   }
 }
@@ -491,9 +489,7 @@ function renderTrendSparkline() {
     `<polyline points="${line}" fill="none" stroke="${stroke}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"></polyline>` +
     `<circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.4" fill="${stroke}"></circle>`;
   if (note) {
-    note.textContent = qualified
-      ? `近 ${series.length} 分钟真实推理序列 · 虚线为 85% 预警线`
-      : `已记录 ${series.length} 分钟影子序列（仅校准，不作决策）`;
+    note.textContent = `已记录 ${series.length} 分钟影子序列（合成模型，仅校准，不作决策）`;
     note.classList.remove("hidden");
   }
 }
@@ -609,15 +605,16 @@ function renderAiPanel() {
       `<div class="field-ai-wan-cell"><span class="field-ai-wan-k">${esc(jitterLabel)}</span><span class="field-ai-wan-v">${esc(jitterVal)}</span></div>` +
       `<div class="field-ai-wan-cell"><span class="field-ai-wan-k">观测来源</span><span class="field-ai-wan-v">${esc(srcText)}</span></div>`;
   }
-  if (barWrap) barWrap.classList.toggle("hidden", !qualified || prob == null);
-  if (barEl && qualified && prob != null) {
+  const calibrated = s.probability_calibrated === true;
+  if (barWrap) barWrap.classList.toggle("hidden", !calibrated || prob == null);
+  if (barEl && calibrated && prob != null) {
     barEl.style.width = `${Math.round(prob * 100)}%`;
     barEl.style.background = css;
     barEl.style.color = css;
   }
 
   const wanSug = s.wan_suggestion || null;
-  const modelSug = qualified && prob != null && prob > 0.85 && s.suggestion ? s.suggestion : null;
+  const modelSug = calibrated && s.suggestion ? s.suggestion : null;
   const activeSug = wanSug || modelSug;
   const br = s.battle_report || {};
   const lastEv = br.last_event || null;
@@ -647,8 +644,8 @@ function renderAiPanel() {
     } else {
       adviceEl.className = "field-ai-advice";
       adviceEl.textContent = ssCovered
-        ? "等待真实流量或端侧心跳上报以建立公网观测"
-        : "Hysteria 2 为 QUIC/UDP 协议，由端侧心跳上报补齐实测延迟";
+        ? "当前没有可用观测，等待真实流量或端侧心跳上报"
+        : "当前没有可用观测。Hysteria 2 需要端侧实测，不能用 TCP 重传替代";
     }
   }
   if (execBtn) {

@@ -1,0 +1,40 @@
+{
+  "model_name": "HealthNet",
+  "online_primary": "rule-v2",
+  "shadow_model_version": "proto-0.1",
+  "shadow_model_label": "合成数据验证模型 / 影子评估中",
+  "feature_schema_version": "healthnet-v2.0",
+  "label_rule_version": "v2-candidate-2026-12-28",
+  "labels": {
+    "outage_15m": "未来 15 分钟出现持续故障",
+    "degradation_5m": "未来 5 分钟出现可感知质量劣化"
+  },
+  "training_time_range": null,
+  "train_env_count": 0,
+  "val_env_count": 0,
+  "protocol_coverage": ["tcp", "quic-udp-requires-client-e2e"],
+  "calibration": "none",
+  "metrics": {
+    "event_pr_auc": null,
+    "event_recall": null,
+    "false_alarm_events": null,
+    "brier": null,
+    "lead_time_s": null,
+    "unknown_coverage": null,
+    "auc_shadow_only": true
+  },
+  "model_sha256": "c1c29a54fea5733b97408efd37cf1dd70bf708058c316dccf1e42ff40938a8ea",
+  "probability_calibrated": false,
+  "model_gate_passed": false,
+  "auto_switch_allowed": false,
+  "routenet_learning_enabled": false,
+  "preference_signals": "adopt_or_reject_only",
+  "limitations": [
+    "proto-0.1 权重由合成数据训练, 只验证了推理管线",
+    "Phase A 客户端 E2E 与服务端 TCP 字段已进入 V2 特征与诊断, 但 MLP 尚未在真实事件上稳定胜出",
+    "模型门要求至少 10 个独立部署实例与 100 个独立故障/劣化事件, 且验证集覆盖连续 14 天",
+    "自动切换保持关闭, 用户确认热切仍可用",
+    "缺失客户端观测记为 unknown, 不解释成 0ms 或 100% 成功",
+    "RouteNet 只记录用户采纳/拒绝, 事件级离线验证前不改变规则排序"
+  ]
+}

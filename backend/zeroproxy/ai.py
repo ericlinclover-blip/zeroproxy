@@ -51,7 +51,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import ai_core, config, services
+from . import ai_core, ai_observe, config, services
 from .config import NODE_BY_ID, NODE_IDS
 
 #: 遥测/预测保留天数 (规格: 90 天, 超期自动清理)
@@ -135,6 +135,45 @@ CREATE TABLE IF NOT EXISTS ai_decision (
     outcome_detail  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ai_decision_ts ON ai_decision (ts DESC);
+CREATE TABLE IF NOT EXISTS ai_incident (
+    incident_id         TEXT    NOT NULL,
+    node_id             TEXT    NOT NULL,
+    protocol            TEXT,
+    started_ts          INTEGER NOT NULL,
+    ended_ts            INTEGER,
+    severity            TEXT    NOT NULL,
+    evidence_source     TEXT,
+    label_rule_version  TEXT    NOT NULL,
+    recovered_ts        INTEGER,
+    obs_state           TEXT,
+    PRIMARY KEY (incident_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_ai_incident_node_ts ON ai_incident (node_id, started_ts DESC);
+CREATE TABLE IF NOT EXISTS ai_preference (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts              INTEGER NOT NULL,
+    action          TEXT    NOT NULL,
+    source_node_id  TEXT,
+    target_node_id  TEXT,
+    incident_id     TEXT,
+    obs_state       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ai_preference_ts ON ai_preference (ts DESC);
+CREATE TABLE IF NOT EXISTS ai_prediction_v2 (
+    ts                      INTEGER NOT NULL,
+    node_id                 TEXT    NOT NULL,
+    model_version           TEXT    NOT NULL,
+    feature_schema_version  TEXT    NOT NULL,
+    outage_prob             REAL,
+    degradation_prob        REAL,
+    coverage                REAL,
+    eval_deadline_ts        INTEGER,
+    incident_id             TEXT,
+    outage_label            INTEGER,
+    degradation_label       INTEGER,
+    obs_state               TEXT,
+    PRIMARY KEY (ts, node_id)
+) WITHOUT ROWID;
 """
 
 
@@ -351,6 +390,32 @@ def _cleanup(conn: sqlite3.Connection, *, now: int) -> int:
             (ROW_CAP,),
         )
         removed += dec_count - ROW_CAP
+    cur_inc = conn.execute(
+        "DELETE FROM ai_incident WHERE started_ts < ? AND (ended_ts IS NULL OR ended_ts < ?)",
+        (cutoff, cutoff),
+    )
+    removed += max(cur_inc.rowcount, 0)
+    cur_v2 = conn.execute("DELETE FROM ai_prediction_v2 WHERE ts < ?", (cutoff,))
+    removed += max(cur_v2.rowcount, 0)
+    v2_count = conn.execute("SELECT COUNT(*) FROM ai_prediction_v2").fetchone()[0]
+    if v2_count > ROW_CAP:
+        conn.execute(
+            "DELETE FROM ai_prediction_v2 WHERE (ts, node_id) IN ("
+            " SELECT ts, node_id FROM ai_prediction_v2"
+            " ORDER BY ts DESC, node_id DESC LIMIT -1 OFFSET ?)",
+            (ROW_CAP,),
+        )
+        removed += v2_count - ROW_CAP
+    cur_pref = conn.execute("DELETE FROM ai_preference WHERE ts < ?", (cutoff,))
+    removed += max(cur_pref.rowcount, 0)
+    pref_count = conn.execute("SELECT COUNT(*) FROM ai_preference").fetchone()[0]
+    if pref_count > ROW_CAP:
+        conn.execute(
+            "DELETE FROM ai_preference WHERE id IN ("
+            " SELECT id FROM ai_preference ORDER BY id DESC LIMIT -1 OFFSET ?)",
+            (ROW_CAP,),
+        )
+        removed += pref_count - ROW_CAP
     return removed
 
 
@@ -980,8 +1045,14 @@ def minute_cycle(
             preds += p_cnt
 
         labels = _backfill_labels(conn, now=ts)
+        v2 = ai_observe.cycle_update(conn, state, now=ts)
         conn.commit()
-        res = {"ts": ts, "rows": rows, "preds": preds, "labels": labels}
+        res = {
+            "ts": ts, "rows": rows, "preds": preds, "labels": labels,
+            "incidents": v2.get("incidents", 0),
+            "preds_v2": v2.get("preds_v2", 0),
+            "labels_v2": v2.get("labels_v2", 0),
+        }
     finally:
         conn.close()
     # 白名单自动动作检查 (AUC 未赢规则基线前默认关闭; 异常静默吞掉不影响主循环)
@@ -1301,7 +1372,12 @@ def _shadow_battle_report(conn: sqlite3.Connection, since: int) -> dict[str, Any
                     hot_switches += 1
         elif kind == "rollback":
             rollbacks += 1
-        if last_event is None and action == "switch_node" and status in ("executed", "auto_executed"):
+        if (
+            last_event is None
+            and kind != "rollback"
+            and action == "switch_node"
+            and status in ("executed", "auto_executed", "rolled_back")
+        ):
             before_rtt = snap.get("before_rtt_ms")
             after_rtt = snap.get("after_rtt_ms")
             delta_rtt = (
@@ -1327,6 +1403,7 @@ def _shadow_battle_report(conn: sqlite3.Connection, since: int) -> dict[str, Any
                 "outcome_label": out_lbl,
                 "outcome_detail": out_det or "",
                 "zero_drop": bool(snap.get("zero_drop", False)),
+                "can_rollback": status in ("executed", "auto_executed"),
             }
     return {
         "total_switches": total_switches,
@@ -1519,7 +1596,7 @@ def _shadow_apply_metrics(
     latest_prob: dict[str, float],
     state: dict[str, Any],
 ) -> None:
-    """回填影子指标、F7 展示资格与可选切换建议 (Phase 0 只建议不执行)。."""
+    """回填影子指标与旧 AUC 资格; 未校准概率不再生成切换建议。."""
     if rows:
         metrics = ai_core.shadow_metrics([(p, y) for p, y in rows])
         out["samples"] = metrics.get("samples", 0)
@@ -1537,19 +1614,13 @@ def _shadow_apply_metrics(
         and isinstance(auc, float)
         and auc > threshold,
     )
-    prob = out["prob"]
-    if out["qualified"] and isinstance(prob, float) and prob > SUGGEST_PROB and out["prob_node"]:
-        nodes_cfg = state.get("nodes") or {}
-        alts = [
-            (p, nid) for nid, p in latest_prob.items()
-            if nid != out["prob_node"] and bool(nodes_cfg.get(nid, True))
-        ]
-        if alts:
-            best = min(alts)
-            out["suggestion"] = {"node_id": best[1], "name": NODE_BY_ID[best[1]]["name"]}
+    # proto-0.1 概率未校准: 即使旧 AUC 门 qualified, 也不把影子分包装成切换建议。
+    # 用户可见建议改由诊断卡 / wan_suggestion 的真实指标生成。
+    out["suggestion"] = None
+    del latest_prob, state
 
 
-def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
+def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:  # noqa: PLR0915
     """近 N 天影子预测质量汇总 (GET /api/ai/shadow 数据源, 连接场契约 + F7 门控)。.
 
     返回形态:
@@ -1557,7 +1628,7 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
     - auc / baseline_auc / qualified / false_alarm / recall / samples / positives / predicted:
       近 `days` 天预测质量与规则基线对比; 仅当样本≥MIN_QUALIFIED_SAMPLES 且
       AUC 严格高于规则基线 (>0.5) 时 qualified=True。
-    - suggestion: 仅在 qualified=True 且 prob>0.85 时给最优备选 (F7 降噪硬门禁)。
+    - suggestion: proto-0.1 未校准前恒为 None; 真实指标建议见 wan_suggestion 与诊断卡。
     - node_health / contributions / traffic_rate_bps / connections: 连接场可视化升级真实数据。
     - enabled / state / telemetry_rows: 开关与诚实空态标记。
     """
@@ -1614,14 +1685,28 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
             "auto_enabled": False,
             "auto_actions": ["switch_node", "refresh_subscription"],
             "auto_min_confidence": 0.88,
-            "auto_cooldown_s": 900,
+            "auto_cooldown_s": 1800,
             "whitelist": ["switch_node", "restart_kernel", "refresh_subscription"],
         },
         "state": "攒数据中",
+        "model_label": "合成数据验证模型 / 影子评估中",
+        "probability_calibrated": False,
+        "model_gate_passed": False,
+        "shadow_only": True,
+        "rule_model_version": "rule-v2",
+        "label_rule_version": ai_observe.LABEL_RULE_VERSION,
+        "feature_schema_version": ai_observe.FEATURE_SCHEMA_VERSION,
     }
     model = load_model()
-    out["model_version"] = model.version if model.ok else "rule-baseline"
+    raw_version = model.version if model.ok else "rule-baseline"
+    out["model_version"] = raw_version
     out["fallback_active"] = not model.ok
+    if raw_version == "proto-0.1":
+        out["model_label"] = "合成数据验证模型 / 影子评估中"
+    elif raw_version == "rule-baseline":
+        out["model_label"] = "规则基线 / 影子评估中"
+    else:
+        out["model_label"] = f"{raw_version} / 影子评估中"
     state: dict[str, Any] = {}
     with contextlib.suppress(Exception):
         with config.locked():
@@ -1637,7 +1722,7 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
             "auto_enabled": bool(ai_cfg.get("auto_enabled", False)),
             "auto_actions": list(ai_cfg.get("auto_actions") or ["switch_node", "refresh_subscription"]),
             "auto_min_confidence": float(ai_cfg.get("auto_min_confidence") or 0.88),
-            "auto_cooldown_s": int(ai_cfg.get("auto_cooldown_s") or 900),
+            "auto_cooldown_s": max(1800, int(ai_cfg.get("auto_cooldown_s") or 1800)),
             "whitelist": ["switch_node", "restart_kernel", "refresh_subscription"],
         }
     target = node if node in NODE_IDS else None
@@ -1667,17 +1752,71 @@ def shadow_report(days: int = 7, node: str | None = None) -> dict[str, Any]:
             out["latest_infer_ts"] = _shadow_latest_infer_ts(conn, target, now)
             out["connections"] = _shadow_conn_counts(conn, now)
             out["node_health"] = _shadow_node_health(conn, now, latest_prob)
+            nodes_cfg = state.get("nodes") or {}
+            for nid, nh in list(out["node_health"].items()):
+                enabled = bool(nodes_cfg.get(nid, True)) if nid in NODE_BY_ID else True
+                obs = ai_observe.classify_observation(
+                    conn, node_id=nid, now=now, enabled=enabled,
+                )
+                nh["obs_state"] = obs.get("obs_state")
+                nh["missing_reason"] = obs.get("missing_reason")
+                nh["coverage"] = obs.get("coverage")
             out["traffic_rate_bps"] = _shadow_traffic_rate(conn, now)
             out["recent_decisions"] = conn.execute(
                 "SELECT COUNT(*) FROM ai_decision WHERE ts >= ?", (since,),
             ).fetchone()[0]
             out["battle_report"] = _shadow_battle_report(conn, since)
+            open_incidents: dict[str, str] = {}
+            for nid in NODE_IDS:
+                row_inc = conn.execute(
+                    "SELECT incident_id FROM ai_incident WHERE node_id = ? AND ended_ts IS NULL"
+                    " ORDER BY started_ts DESC LIMIT 1",
+                    (nid,),
+                ).fetchone()
+                if row_inc:
+                    open_incidents[nid] = str(row_inc[0])
+            out["open_incidents"] = open_incidents
+            out["rule_model_version"] = "rule-v2"
             wan_summary, wan_sug = _shadow_wan_summary(out["node_health"], target, state)
             out["wan_telemetry"] = wan_summary
             out["wan_suggestion"] = wan_sug
+            gate = ai_observe.evaluate_model_gate(conn)
+            out["model_gate"] = gate
+            out["model_gate_passed"] = bool(gate.get("passed"))
+            out["shadow_only"] = not bool(gate.get("passed"))
         finally:
             conn.close()
     except Exception:  # noqa: BLE001 — 库缺失/损坏 → 全零诚实态
         return out
     _shadow_apply_metrics(out, rows, latest_prob, state)
     return out
+
+
+def diagnosis_report(node: str | None = None) -> dict[str, Any]:
+    """诊断卡 API 数据源: 与 shadow / 决策账本共用事件与模型版本。."""
+    now = int(time.time())
+    state: dict[str, Any] = {}
+    with contextlib.suppress(Exception), config.locked():
+        state = config.load_state()
+    battle_last = None
+    try:
+        conn = _connect()
+        try:
+            battle = _shadow_battle_report(conn, now - 7 * 86400)
+            battle_last = battle.get("last_event")
+            return ai_observe.diagnosis_report(
+                conn, state, node=node, now=now, battle_last=battle_last,
+            )
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return {
+            "ok": True,
+            "generated_ts": now,
+            "cards": [],
+            "model_gate_passed": False,
+            "auto_switch_allowed": False,
+            "probability_calibrated": False,
+            "shadow_model_label": "合成数据验证模型 / 影子评估中",
+            "state": "诊断数据暂时不可用",
+        }

@@ -19,7 +19,7 @@ import json
 import time
 from typing import Any
 
-from . import ai, config, services, share_links
+from . import ai, ai_observe, config, services, share_links
 from .config import NODE_BY_ID, NODE_IDS
 
 #: 唯一允许执行的白名单动作 (严禁扩展到防火墙/端口/凭据/删设备)
@@ -33,9 +33,20 @@ WHITELIST_SET: frozenset[str] = frozenset(WHITELIST_ACTIONS)
 #: 置信度与冷却硬下限
 MIN_CONFIDENCE_FLOOR = 0.70
 MAX_CONFIDENCE_CEIL = 0.99
-MIN_COOLDOWN_S = 300
+MIN_COOLDOWN_S = 1800
 MAX_DECISIONS_LIMIT = 100
 ROUTENET_VERSION = "routenet-skeleton-0.1"
+#: P4 自动 canary 冷却下限 (秒); 首轮仍默认关闭自动切换
+AUTO_CANARY_COOLDOWN_S = 1800
+AUTO_ACTION_FRESH_S = 90
+AUTO_MIN_ATTEMPTS_5M = 10
+AUTO_P95_IMPROVE_RATIO = 0.15
+AUTO_P95_IMPROVE_MS = 30.0
+AUTO_STABLE_CYCLES = 2
+ROLLBACK_OBSERVE_MIN_S = 120
+ROLLBACK_OBSERVE_MAX_S = 900
+ROLLBACK_FAIL_RATE_DELTA = 0.10
+ROLLBACK_P95_WORSEN_RATIO = 0.25
 
 
 def record_decision(  # noqa: PLR0913
@@ -276,8 +287,12 @@ def _execute_switch_node(
         "reason": reason[:160] if reason else "",
         "before_rtt_ms": src_metrics.get("real_rtt_ms"),
         "before_retrans": src_metrics.get("tcp_retrans_rate"),
+        "before_fail_rate": src_metrics.get("client_fail_rate"),
+        "before_p95_ms": src_metrics.get("client_delay_ms"),
         "after_rtt_ms": dst_metrics.get("real_rtt_ms"),
         "after_retrans": dst_metrics.get("tcp_retrans_rate"),
+        "model_version": "rule-v2",
+        "feature_schema_version": ai_observe.FEATURE_SCHEMA_VERSION,
     }
     target_name = NODE_BY_ID[target_node_id]["name"]
     audit_action = "ai_auto_action" if is_auto else "ai_switch_node"
@@ -440,6 +455,13 @@ def execute_action(  # noqa: PLR0913
         outcome_label=outcome_label,
         outcome_detail=outcome_detail,
     )
+    if action == "switch_node" and not is_auto and status == "executed":
+        with contextlib.suppress(Exception):
+            record_preference(
+                action="adopt",
+                source_node_id=source_node_id,
+                target_node_id=target_node_id,
+            )
     return {
         "ok": status != "failed",
         "decision_id": decision_id,
@@ -541,9 +563,9 @@ def _validate_auto_policy(
     auto_min_confidence: float | None,
     auto_cooldown_s: int | None,
 ) -> tuple[list[str] | None, float | None, int | None]:
-    """校验白名单自动动作策略输入 (AUC 未赢过规则基线前严禁开启)。."""
-    if auto_enabled is True and not ai.shadow_report().get("qualified"):
-        msg = "AUC 尚未超越规则基线, 白名单自动动作保持关闭 (请先继续影子评估)"
+    """校验白名单自动动作策略输入 (模型门未通过前严禁开启)。."""
+    if auto_enabled is True and not ai.shadow_report().get("model_gate_passed"):
+        msg = "模型门尚未通过, 白名单自动动作保持关闭 (请先继续影子评估与事件积累)"
         raise ValueError(msg)
     cleaned_actions: list[str] | None = None
     if auto_actions is not None:
@@ -593,14 +615,14 @@ def update_auto_policy(
             (
                 f"auto={'on' if ai_cfg.get('auto_enabled') else 'off'}"
                 f" · 门槛={ai_cfg.get('auto_min_confidence', 0.88)}"
-                f" · 冷却={ai_cfg.get('auto_cooldown_s', 900)}s"
+                f" · 冷却={ai_cfg.get('auto_cooldown_s', AUTO_CANARY_COOLDOWN_S)}s"
             ),
             actor=actor,
             detail_code="ai_policy",
             detail_params={
                 "state": "on" if ai_cfg.get("auto_enabled") else "off",
                 "conf": str(ai_cfg.get("auto_min_confidence", 0.88)),
-                "cooldown": str(ai_cfg.get("auto_cooldown_s", 900)),
+                "cooldown": str(ai_cfg.get("auto_cooldown_s", AUTO_CANARY_COOLDOWN_S)),
             },
         )
 
@@ -611,7 +633,7 @@ def update_auto_policy(
         "auto_enabled": bool(ai_cfg.get("auto_enabled", False)),
         "auto_actions": list(ai_cfg.get("auto_actions") or []),
         "auto_min_confidence": float(ai_cfg.get("auto_min_confidence") or 0.88),
-        "auto_cooldown_s": int(ai_cfg.get("auto_cooldown_s") or 900),
+        "auto_cooldown_s": max(AUTO_CANARY_COOLDOWN_S, int(ai_cfg.get("auto_cooldown_s") or AUTO_CANARY_COOLDOWN_S)),
         "whitelist": list(WHITELIST_ACTIONS),
     }
 
@@ -629,18 +651,129 @@ def _in_auto_cooldown(now: int, cooldown_s: int) -> bool:
     return bool(last_ts and now - last_ts < cooldown_s)
 
 
-def maybe_auto_act(state: dict[str, Any], *, now: int | None = None) -> dict[str, Any] | None:
-    """分钟循环自动动作评估器: 资格门禁 + 白名单 + 置信门槛 + 冷却四重守卫。."""
+def _node_obs(node_id: str, *, now: int, enabled: bool = True) -> dict[str, Any]:
+    conn = ai._connect()  # noqa: SLF001
+    try:
+        return ai_observe.classify_observation(
+            conn, node_id=node_id, now=now, enabled=enabled,
+        )
+    finally:
+        conn.close()
+
+
+def auto_canary_ready(source_id: str, target_id: str, *, now: int) -> dict[str, Any]:  # noqa: PLR0911
+    """P4 自动 canary 硬条件: 新鲜度、样本量、双轮稳定与迟滞。模型门未过时不会走到这里。."""
+    src = _node_obs(source_id, now=now)
+    dst = _node_obs(target_id, now=now)
+    src_age = None if not src.get("updated_ts") else now - int(src["updated_ts"])
+    dst_age = None if not dst.get("updated_ts") else now - int(dst["updated_ts"])
+    if not src.get("client_fresh") or src_age is None or src_age > AUTO_ACTION_FRESH_S:
+        return {"ok": False, "reason": "源节点端侧数据不新鲜"}
+    if not dst.get("client_fresh") or dst_age is None or dst_age > AUTO_ACTION_FRESH_S:
+        return {"ok": False, "reason": "候选节点端侧数据不新鲜"}
+    if int(src.get("client_attempts_5m") or 0) < AUTO_MIN_ATTEMPTS_5M:
+        return {"ok": False, "reason": "源节点近 5 分钟有效连接尝试不足"}
+    if int(dst.get("client_attempts_5m") or 0) < AUTO_MIN_ATTEMPTS_5M:
+        return {"ok": False, "reason": "候选节点近 5 分钟有效连接尝试不足"}
+    src_p95 = src.get("client_p95_5m")
+    dst_p95 = dst.get("client_p95_5m")
+    if not isinstance(src_p95, (int, float)) or not isinstance(dst_p95, (int, float)):
+        return {"ok": False, "reason": "缺少可比较的端侧 P95"}
+    improve_ms = float(src_p95) - float(dst_p95)
+    improve_ratio = improve_ms / max(float(src_p95), 1.0)
+    if improve_ratio < AUTO_P95_IMPROVE_RATIO or improve_ms < AUTO_P95_IMPROVE_MS:
+        return {"ok": False, "reason": "预测收益未超过迟滞线"}
+    conn = ai._connect()  # noqa: SLF001
+    try:
+        rows = conn.execute(
+            "SELECT ts, obs_state FROM ai_prediction_v2 WHERE node_id = ?"
+            " ORDER BY ts DESC LIMIT 2",
+            (source_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    if len(rows) < AUTO_STABLE_CYCLES or any(r[1] not in ("degraded", "failed") for r in rows):
+        return {"ok": False, "reason": "连续两个评估周期尚未同时达到切换条件"}
+    return {"ok": True, "reason": "canary_ready"}
+
+
+def maybe_auto_rollback(state: dict[str, Any], *, now: int) -> dict[str, Any] | None:  # noqa: ARG001
+    """切换后两个观察窗: 目标节点明显恶化且原节点仍健康时回滚; 证据不足则停手。."""
+    conn = ai._connect()  # noqa: SLF001
+    try:
+        row = conn.execute(
+            "SELECT id, ts, node_id, target_node_id, snapshot_json FROM ai_decision"
+            " WHERE kind = 'auto_execute' AND action = 'switch_node'"
+            " AND status = 'auto_executed' ORDER BY id DESC LIMIT 1",
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    did, ts, source_id, target_id, snap_json = row
+    if now - int(ts) < ROLLBACK_OBSERVE_MIN_S:
+        return None
+    if now - int(ts) > ROLLBACK_OBSERVE_MAX_S:
+        return None
+    target = _node_obs(str(target_id or ""), now=now)
+    source = _node_obs(str(source_id or ""), now=now)
+    snap: dict[str, Any] = {}
+    if snap_json:
+        with contextlib.suppress(json.JSONDecodeError, TypeError):
+            parsed = json.loads(snap_json)
+            if isinstance(parsed, dict):
+                snap = parsed
+    before_fail = snap.get("before_fail_rate")
+    before_p95 = snap.get("before_p95_ms")
+    after_fail = target.get("client_fail_rate_5m")
+    after_p95 = target.get("client_p95_5m")
+    worsened = False
+    if (
+        isinstance(before_fail, (int, float))
+        and isinstance(after_fail, (int, float))
+        and float(after_fail) - float(before_fail) >= ROLLBACK_FAIL_RATE_DELTA
+    ):
+        worsened = True
+    if (
+        isinstance(before_p95, (int, float))
+        and isinstance(after_p95, (int, float))
+        and float(before_p95) > 0
+        and (float(after_p95) - float(before_p95)) / float(before_p95) >= ROLLBACK_P95_WORSEN_RATIO
+    ):
+        worsened = True
+    if not worsened:
+        return None
+    if source.get("obs_state") != "healthy" or not source.get("client_fresh"):
+        record_decision(
+            kind="auto_execute",
+            action="switch_node",
+            source="rule-v2",
+            actor="ai-auto",
+            node_id=str(target_id or ""),
+            status="blocked",
+            detail="切换后质量恶化, 但原节点缺少新鲜健康证据, 停止自动动作",
+            ts=now,
+        )
+        return {"blocked": True, "reason": "insufficient_rollback_evidence"}
+    return rollback_decision(int(did), actor="ai-auto")
+
+
+def maybe_auto_act(state: dict[str, Any], *, now: int | None = None) -> dict[str, Any] | None:  # noqa: PLR0911
+    """分钟循环自动动作评估器: 模型门 + 白名单 + 新鲜度 + 迟滞 + 冷却。默认关闭。."""
     ai_cfg = state.get("ai") or {}
     if not bool(ai_cfg.get("auto_enabled", False)):
         return None
     ts = now if now is not None else int(time.time())
-    cooldown_s = max(MIN_COOLDOWN_S, int(ai_cfg.get("auto_cooldown_s") or 900))
+    cooldown_s = max(AUTO_CANARY_COOLDOWN_S, int(ai_cfg.get("auto_cooldown_s") or AUTO_CANARY_COOLDOWN_S))
     if _in_auto_cooldown(ts, cooldown_s):
         return None
 
+    rollback = maybe_auto_rollback(state, now=ts)
+    if rollback is not None:
+        return rollback
+
     rep = ai.shadow_report()
-    if not rep.get("qualified"):
+    if not rep.get("model_gate_passed"):
         record_decision(
             kind="auto_execute",
             action="switch_node",
@@ -649,36 +782,45 @@ def maybe_auto_act(state: dict[str, Any], *, now: int | None = None) -> dict[str
             node_id=rep.get("prob_node"),
             prob=rep.get("prob"),
             status="blocked",
-            detail="AUC 未赢过规则基线, 自动动作被门禁拦截",
+            detail="模型门未通过, 自动动作被门禁拦截",
             ts=ts,
         )
-        return {"blocked": True, "reason": "unqualified"}
+        return {"blocked": True, "reason": "model_gate"}
 
     allowed = set(ai_cfg.get("auto_actions") or []) & WHITELIST_SET
-    min_conf = max(MIN_CONFIDENCE_FLOOR, float(ai_cfg.get("auto_min_confidence") or 0.88))
-    prob = rep.get("prob")
-    sug = rep.get("suggestion")
-    if (
-        "switch_node" in allowed
-        and isinstance(prob, float)
-        and prob >= min_conf
-        and isinstance(sug, dict)
-        and sug.get("node_id")
-    ):
-        target_id = str(sug["node_id"])
-        if str(ai_cfg.get("preferred_node") or "") == target_id:
-            return None
-        return execute_action(
-            "switch_node",
-            target_node_id=target_id,
-            source_node_id=str(rep.get("prob_node") or ""),
-            actor="ai-auto",
+    source_id = str(rep.get("prob_node") or ai_cfg.get("preferred_node") or "")
+    diag = ai.diagnosis_report(node=source_id or None)
+    cards = diag.get("cards") or []
+    card = next((c for c in cards if c.get("node_id") == source_id), cards[0] if cards else None)
+    rec = (card or {}).get("recommendation") or {}
+    target_id = str(rec.get("target_node_id") or "")
+    if "switch_node" not in allowed or rec.get("action") != "switch_node" or not target_id:
+        return None
+    if str(ai_cfg.get("preferred_node") or "") == target_id:
+        return None
+    gate = auto_canary_ready(source_id, target_id, now=ts)
+    if not gate.get("ok"):
+        record_decision(
             kind="auto_execute",
-            source="healthnet",
-            prob=prob,
-            confidence=prob,
+            action="switch_node",
+            source="rule-v2",
+            actor="ai-auto",
+            node_id=source_id,
+            target_node_id=target_id,
+            status="blocked",
+            detail=str(gate.get("reason") or "自动 canary 门槛未满足"),
+            ts=ts,
         )
-    return None
+        return {"blocked": True, "reason": gate.get("reason")}
+    return execute_action(
+        "switch_node",
+        target_node_id=target_id,
+        source_node_id=source_id,
+        actor="ai-auto",
+        kind="auto_execute",
+        source="rule-v2",
+        reason=str(rec.get("text") or ""),
+    )
 
 
 def _rank_nodes_for_routenet(
@@ -737,7 +879,9 @@ def routenet_shadow(state: dict[str, Any], *, target: str = "") -> dict[str, Any
             "group_label": "落地出口",
             "recommended_node": f"chain-{chain_entries[0].get('id', '')}",
             "node_name": str(chain_entries[0].get("label") or chain_entries[0].get("host") or "链式落地"),
-            "confidence": 0.80,
+            "rule_score": 0.80,
+            "confidence": None,
+            "score_kind": "rule_rank",
             "reason": "已启用链式落地, 适合高风控与固定出口业务",
         }
         if chain_entries
@@ -746,7 +890,9 @@ def routenet_shadow(state: dict[str, Any], *, target: str = "") -> dict[str, Any
             "group_label": "落地出口",
             "recommended_node": primary[0] if primary else "",
             "node_name": NODE_BY_ID[primary[0]]["name"] if primary and primary[0] in NODE_BY_ID else "本机直出",
-            "confidence": primary[1] if primary else 0.0,
+            "rule_score": primary[1] if primary else 0.0,
+            "confidence": None,
+            "score_kind": "rule_rank",
             "reason": "未配置链式落地, 回退当前最稳主力节点",
         }
     )
@@ -763,7 +909,9 @@ def routenet_shadow(state: dict[str, Any], *, target: str = "") -> dict[str, Any
             "group_label": glabel,
             "recommended_node": nid,
             "node_name": NODE_BY_ID[nid]["name"] if nid in NODE_BY_ID else "无可用节点",
-            "confidence": pick[1] if pick else 0.0,
+            "rule_score": pick[1] if pick else 0.0,
+            "confidence": None,
+            "score_kind": "rule_rank",
             "reason": pick[2] if pick else "无启用节点",
         })
     group_hints.append(landing_hint)
@@ -791,7 +939,9 @@ def routenet_shadow(state: dict[str, Any], *, target: str = "") -> dict[str, Any
             {
                 "node_id": primary[0],
                 "name": NODE_BY_ID[primary[0]]["name"],
-                "confidence": primary[1],
+                "rule_score": primary[1],
+                "confidence": None,
+                "score_kind": "rule_rank",
                 "reason": primary[2],
             }
             if primary and primary[0] in NODE_BY_ID
@@ -799,5 +949,61 @@ def routenet_shadow(state: dict[str, Any], *, target: str = "") -> dict[str, Any
         ),
         "group_hints": group_hints,
         "target_preview": target_preview,
-        "disclaimer": "RouteNet 影子骨架: 仅提供分流参考, 绝不自动改动分流规则。",
+        "disclaimer": "RouteNet 规则骨架: 分数是规则排序分, 不是 AI 置信度; 仅提供分流参考, 绝不自动改动分流规则。",
+        "learning_enabled": False,
+        "preference_signals": preference_summary(),
+    }
+
+
+def record_preference(  # noqa: PLR0913
+    *,
+    action: str,
+    source_node_id: str = "",
+    target_node_id: str = "",
+    incident_id: str = "",
+    obs_state: str = "",
+    ts: int | None = None,
+) -> dict[str, Any]:
+    """记录用户采纳或拒绝诊断建议。只存节点级信号, 不含域名。学习开关保持关闭。."""
+    if action not in ("adopt", "reject"):
+        msg = "偏好信号只接受 adopt 或 reject"
+        raise ValueError(msg)
+    now = ts if ts is not None else int(time.time())
+    conn = ai._connect()  # noqa: SLF001
+    try:
+        conn.execute(
+            "INSERT INTO ai_preference (ts, action, source_node_id, target_node_id, incident_id, obs_state)"
+            " VALUES (?,?,?,?,?,?)",
+            (
+                now,
+                action,
+                source_node_id or None,
+                target_node_id or None,
+                incident_id or None,
+                obs_state or None,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "action": action, "learning_enabled": False}
+
+
+def preference_summary() -> dict[str, Any]:
+    """偏好账本汇总: 只读, 不改变 RouteNet 规则排序。."""
+    try:
+        conn = ai._connect()  # noqa: SLF001
+        try:
+            rows = conn.execute(
+                "SELECT action, COUNT(*) FROM ai_preference GROUP BY action",
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return {"adopt": 0, "reject": 0, "learning_enabled": False}
+    counts = {str(action): int(n) for action, n in rows}
+    return {
+        "adopt": int(counts.get("adopt") or 0),
+        "reject": int(counts.get("reject") or 0),
+        "learning_enabled": False,
     }

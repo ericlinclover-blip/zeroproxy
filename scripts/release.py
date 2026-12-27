@@ -79,7 +79,7 @@ def check_local(version: str) -> list[str]:
     if status:
         problems.append(f"工作树不干净, 先提交或清理:\n{status}")
     branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
-    if branch != "rel566":
+    if branch != "main":
         problems.append(f"当前分支是 {branch!r}, 发布必须从 main 出发")
     # CHANGELOG 最后一条 ### 标题的版本必须等于 __version__ (面板的版本门禁同一条规则)
     headings = re.findall(r"^### \d+\.\d+ v(\d+\.\d+\.\d+)", CHANGELOG.read_text(encoding="utf-8"), re.MULTILINE)
