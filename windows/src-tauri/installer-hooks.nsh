@@ -28,15 +28,18 @@
   ; 立即通知 Windows Shell 与浏览器刷新关联缓存 (SHCNE_ASSOCCHANGED = 0x08000000)
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
-  ; 2. 安装常驻服务 (路径双候选: binaries/ 子目录或平铺到 $INSTDIR)
-  IfFileExists "$INSTDIR\binaries\zeroproxy-service.exe" 0 zp_post_flat
-  nsExec::ExecToLog '"$INSTDIR\binaries\zeroproxy-service.exe" install'
-  Pop $0
+  ; 2. 安装常驻服务 (三路径候选: binaries/ → resources/binaries/ → 平铺 $INSTDIR)
+  ;    使用 ExecWait 而非 nsExec，确保 UAC 弹窗正常前置且等待提权子进程完成服务注册。
+  IfFileExists "$INSTDIR\binaries\zeroproxy-service.exe" 0 zp_post_res
+  ExecWait '"$INSTDIR\binaries\zeroproxy-service.exe" install' $0
+  Goto zp_post_end
+zp_post_res:
+  IfFileExists "$INSTDIR\resources\binaries\zeroproxy-service.exe" 0 zp_post_flat
+  ExecWait '"$INSTDIR\resources\binaries\zeroproxy-service.exe" install' $0
   Goto zp_post_end
 zp_post_flat:
   IfFileExists "$INSTDIR\zeroproxy-service.exe" 0 zp_post_end
-  nsExec::ExecToLog '"$INSTDIR\zeroproxy-service.exe" install'
-  Pop $0
+  ExecWait '"$INSTDIR\zeroproxy-service.exe" install' $0
 zp_post_end:
 !macroend
 
@@ -46,15 +49,21 @@ zp_post_end:
   nsExec::ExecToLog '"$INSTDIR\ZeroProxy.exe" --cleanup-uninstall'
   Pop $0
 zp_pre_svc:
-  ; 2. 停止并卸载常驻服务
-  IfFileExists "$INSTDIR\binaries\zeroproxy-service.exe" 0 zp_pre_flat
-  nsExec::ExecToLog '"$INSTDIR\binaries\zeroproxy-service.exe" uninstall'
-  Pop $0
+  ; 2. 停止并卸载常驻服务 (三路径候选 + 受保护服务目录兜底)
+  IfFileExists "$INSTDIR\binaries\zeroproxy-service.exe" 0 zp_pre_res
+  ExecWait '"$INSTDIR\binaries\zeroproxy-service.exe" uninstall' $0
+  Goto zp_pre_reg
+zp_pre_res:
+  IfFileExists "$INSTDIR\resources\binaries\zeroproxy-service.exe" 0 zp_pre_flat
+  ExecWait '"$INSTDIR\resources\binaries\zeroproxy-service.exe" uninstall' $0
   Goto zp_pre_reg
 zp_pre_flat:
-  IfFileExists "$INSTDIR\zeroproxy-service.exe" 0 zp_pre_reg
-  nsExec::ExecToLog '"$INSTDIR\zeroproxy-service.exe" uninstall'
-  Pop $0
+  IfFileExists "$INSTDIR\zeroproxy-service.exe" 0 zp_pre_pf
+  ExecWait '"$INSTDIR\zeroproxy-service.exe" uninstall' $0
+  Goto zp_pre_reg
+zp_pre_pf:
+  IfFileExists "$PROGRAMFILES64\ZeroProxy\service\zeroproxy-service.exe" 0 zp_pre_reg
+  ExecWait '"$PROGRAMFILES64\ZeroProxy\service\zeroproxy-service.exe" uninstall' $0
 zp_pre_reg:
   ; 3. 显式清除 HKCU 协议 / 文件关联 / 开机自启注册表残留
   DeleteRegKey HKCU "Software\Classes\zeroproxy"

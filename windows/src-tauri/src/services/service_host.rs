@@ -358,6 +358,40 @@ pub fn load_rpc_key_for_sid(work_dir: &Path, sid: &str) -> Result<[u8; rpc::RPC_
 
 // ─────────────────────────────────────────────── 公共入口 (跨平台签名)
 
+/// 定位常驻服务可执行文件 `zeroproxy-service.exe` (跨平台纯路径查找, macOS 可测)。
+/// 按优先级检查 resource_dir、主程序目录 (含 binaries/ 与 resources/binaries/) 及受保护服务目录。
+pub fn locate_service_host_binary(
+    resource_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(res) = resource_dir {
+        candidates.push(res.join("binaries").join("zeroproxy-service.exe"));
+        candidates.push(res.join("zeroproxy-service.exe"));
+    }
+    if let Some(exe) = exe_dir {
+        candidates.push(exe.join("binaries").join("zeroproxy-service.exe"));
+        candidates.push(exe.join("resources").join("binaries").join("zeroproxy-service.exe"));
+        candidates.push(exe.join("zeroproxy-service.exe"));
+    }
+    candidates.push(protected_service_dir().join("zeroproxy-service.exe"));
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// 客户端内「一键修复」入口: 定位 `zeroproxy-service.exe` 并同步提权执行
+/// `install --user-sid <SID>`，阻塞等待安装并启动服务完成。
+pub fn repair_service_from_client(resource_dir: Option<&Path>) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::repair_service_from_client(resource_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = resource_dir;
+        Err("常驻服务修复仅 Windows 支持。".to_string())
+    }
+}
+
 /// 安装并启动服务 (以当前用户 SID 生成/加固 RPC 密钥)。
 pub fn install_current() -> Result<(), String> {
     install_current_for_sid(None)
@@ -571,6 +605,11 @@ mod windows {
     const ERROR_SERVICE_ALREADY_RUNNING: u32 = 0x00000420;
     const ERROR_FAILED_SERVICE_CONTROLLER_CONNECT: u32 = 0x00000427;
     const ERROR_BROKEN_PIPE: u32 = 0x0000006D;
+    const ERROR_CANCELLED: u32 = 1223;
+    const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const PIPE_ACCESS_DUPLEX: u32 = 0x00000003;
     const PIPE_TYPE_BYTE: u32 = 0x00000000;
     const PIPE_WAIT: u32 = 0x00000000;
@@ -699,6 +738,25 @@ mod windows {
     struct TokenUserStruct {
         sid: *mut c_void,
         attributes: u32,
+    }
+
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: isize,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: isize,
+        lp_id_list: *mut c_void,
+        lp_class: *const u16,
+        hkey_class: isize,
+        dw_hot_key: u32,
+        h_icon_or_monitor: isize,
+        h_process: isize,
     }
 
     type HandlerExFn =
@@ -845,6 +903,7 @@ mod windows {
         ) -> isize;
         fn SetEvent(h_event: isize) -> i32;
         fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(h_process: isize, lp_exit_code: *mut u32) -> i32;
         fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
     }
 
@@ -861,14 +920,7 @@ mod windows {
     #[link(name = "shell32")]
     unsafe extern "system" {
         fn IsUserAnAdmin() -> i32;
-        fn ShellExecuteW(
-            hwnd: isize,
-            lp_operation: *const u16,
-            lp_file: *const u16,
-            lp_parameters: *const u16,
-            lp_directory: *const u16,
-            n_show_cmd: i32,
-        ) -> isize;
+        fn ShellExecuteExW(p_exec_info: *mut ShellExecuteInfoW) -> i32;
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -1049,27 +1101,119 @@ mod windows {
         unsafe { IsUserAnAdmin() != 0 }
     }
 
-    fn relaunch_elevated(arg: &str) -> Result<(), String> {
-        let exe = current_exe_path()?;
+    fn run_elevated_and_wait(exe: &Path, arg: &str, timeout_ms: u32) -> Result<(), String> {
+        let verb_w = wide("runas");
         let exe_w = wide(&exe.to_string_lossy());
         let arg_w = wide(arg);
-        let ret = unsafe {
-            ShellExecuteW(
-                0,
-                wide("runas").as_ptr(),
-                exe_w.as_ptr(),
-                arg_w.as_ptr(),
-                core::ptr::null(),
-                1,
-            )
+        let dir_w = exe.parent().map(|p| wide(&p.to_string_lossy()));
+        let mut sei = ShellExecuteInfoW {
+            cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+            f_mask: SEE_MASK_NOCLOSEPROCESS,
+            hwnd: 0,
+            lp_verb: verb_w.as_ptr(),
+            lp_file: exe_w.as_ptr(),
+            lp_parameters: arg_w.as_ptr(),
+            lp_directory: dir_w
+                .as_ref()
+                .map_or(core::ptr::null(), |v| v.as_ptr()),
+            n_show: 0, // SW_HIDE: UAC 弹窗仍正常前置，但不闪出空白控制台窗口
+            h_inst_app: 0,
+            lp_id_list: core::ptr::null_mut(),
+            lp_class: core::ptr::null(),
+            hkey_class: 0,
+            dw_hot_key: 0,
+            h_icon_or_monitor: 0,
+            h_process: 0,
         };
-        if ret <= 32 {
+        let ok = unsafe { ShellExecuteExW(&mut sei) };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_CANCELLED {
+                return Err(
+                    "已取消管理员授权（UAC）。如需使用全系统透明接管，请重新点击「一键修复」并在系统弹窗中点「是」。"
+                        .to_string(),
+                );
+            }
             return Err(format!(
-                "提权启动失败 (ShellExecute 返回 {ret}) —— 请以管理员身份重试。"
+                "无法拉起管理员授权（Win32 错误码 {err}），请尝试右键以管理员身份运行安装程序。"
             ));
         }
-        println!("已请求管理员授权 (UAC) —— 请在弹窗中点击「是」完成服务安装。");
+        if sei.h_process == 0 {
+            return Ok(());
+        }
+        let wait_res = unsafe { WaitForSingleObject(sei.h_process, timeout_ms) };
+        let mut exit_code: u32 = 0;
+        let got_exit = if wait_res == WAIT_OBJECT_0 {
+            unsafe { GetExitCodeProcess(sei.h_process, &mut exit_code) != 0 }
+        } else {
+            false
+        };
+        unsafe { CloseHandle(sei.h_process) };
+        if wait_res == WAIT_TIMEOUT {
+            return Err(
+                "等待常驻服务安装超时，请确认是否已响应系统授权弹窗，或稍后重试。".to_string(),
+            );
+        }
+        if wait_res != WAIT_OBJECT_0 {
+            return Err(format!("等待服务安装进程异常 (wait={wait_res})，请稍后重试。"));
+        }
+        if got_exit && exit_code != 0 {
+            return Err(format!(
+                "常驻服务注册失败（退出码 {exit_code}），可打开日志目录查看 service.log。"
+            ));
+        }
         Ok(())
+    }
+
+    fn relaunch_elevated(arg: &str) -> Result<(), String> {
+        let exe = current_exe_path()?;
+        run_elevated_and_wait(&exe, arg, 40_000)
+    }
+
+    pub fn repair_service_from_client(resource_dir: Option<&Path>) -> Result<(), String> {
+        let exe_dir = current_exe_path()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let Some(svc_exe) =
+            super::locate_service_host_binary(resource_dir, exe_dir.as_deref())
+        else {
+            return Err(
+                "未找到常驻服务组件（zeroproxy-service.exe），请重新运行 ZeroProxy 安装包修复安装目录。"
+                    .to_string(),
+            );
+        };
+        let sid = current_process_sid_string().filter(|s| rpc::is_valid_sid(s));
+        let arg = match sid.as_deref() {
+            Some(s) => format!("install --user-sid {s}"),
+            None => "install".to_string(),
+        };
+        if is_admin() {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new(&svc_exe);
+            cmd.arg("install");
+            if let Some(s) = sid.as_deref() {
+                cmd.arg("--user-sid").arg(s);
+            }
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let output = cmd
+                .output()
+                .map_err(|e| format!("执行常驻服务安装程序失败: {e}"))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                let detail = if !stderr.is_empty() {
+                    stderr
+                } else if !stdout.is_empty() {
+                    stdout
+                } else {
+                    format!("退出码 {:?}", output.status.code())
+                };
+                return Err(format!("常驻服务注册失败：{detail}"));
+            }
+            Ok(())
+        } else {
+            run_elevated_and_wait(&svc_exe, &arg, 40_000)
+        }
     }
 
     /// P0-01: 复制服务二进制与运行库到管理员保护目录 `%ProgramFiles%\ZeroProxy\service\` 并加固 ACL。
@@ -2061,5 +2205,33 @@ mod tests {
         assert!(consume_suspend_resume_flag(&flag));
         // 二次消费必须返回 false, 避免双唤醒重复拉起
         assert!(!consume_suspend_resume_flag(&flag));
+    }
+
+    #[test]
+    fn locate_service_host_binary_checks_resource_and_exe_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let res = dir.path().join("res");
+        let exe = dir.path().join("app");
+        std::fs::create_dir_all(res.join("binaries")).unwrap();
+        std::fs::create_dir_all(exe.join("resources").join("binaries")).unwrap();
+
+        // 1) 仅存在 exe/resources/binaries/zeroproxy-service.exe 时可命中
+        let fallback = exe
+            .join("resources")
+            .join("binaries")
+            .join("zeroproxy-service.exe");
+        std::fs::write(&fallback, b"MZ").unwrap();
+        assert_eq!(
+            locate_service_host_binary(Some(&res), Some(&exe)),
+            Some(fallback.clone())
+        );
+
+        // 2) resource_dir/binaries/zeroproxy-service.exe 优先级高于 exe/resources/binaries
+        let primary = res.join("binaries").join("zeroproxy-service.exe");
+        std::fs::write(&primary, b"MZ").unwrap();
+        assert_eq!(
+            locate_service_host_binary(Some(&res), Some(&exe)),
+            Some(primary)
+        );
     }
 }

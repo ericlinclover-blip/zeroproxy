@@ -185,6 +185,53 @@ pub fn autostart_toggled(lang: &str, enabled: bool) -> String {
     }
 }
 
+/// 常驻服务一键修复成功。
+pub fn service_repaired(lang: &str) -> String {
+    if is_en(lang) {
+        "Background service installed · full-system takeover is ready".to_string()
+    } else {
+        "常驻服务已注册就绪，现可切换全系统透明接管".to_string()
+    }
+}
+
+/// 常驻服务修复后仍未连通管道。
+pub fn service_repair_not_online(lang: &str) -> String {
+    if is_en(lang) {
+        "Service installer finished but background service did not respond yet. Retry or restart Windows."
+            .to_string()
+    } else {
+        "服务安装已执行，但后台服务暂未响应。请稍后重试或查看日志目录。".to_string()
+    }
+}
+
+/// 常驻服务一键修复失败。
+pub fn service_repair_failed(lang: &str, detail: &str) -> String {
+    if is_en(lang) {
+        format!("Service repair failed: {detail}")
+    } else {
+        format!("常驻服务修复未完成：{detail}")
+    }
+}
+
+/// 一键换更快节点成功。
+pub fn faster_node_switched(lang: &str, node: &str, delay_ms: Option<i64>) -> String {
+    match (is_en(lang), delay_ms) {
+        (true, Some(ms)) => format!("Switched to {node} ({ms} ms)"),
+        (true, None) => format!("Switched to {node}"),
+        (false, Some(ms)) => format!("已切换至更快节点 {node}（{ms} ms）"),
+        (false, None) => format!("已切换至节点 {node}"),
+    }
+}
+
+/// 已在最快可用节点。
+pub fn already_fastest_node(lang: &str) -> String {
+    if is_en(lang) {
+        "Re-probed · already on the fastest available node".to_string()
+    } else {
+        "已完成测速，当前已是可用最快节点".to_string()
+    }
+}
+
 // ─────────────────────────────────────────────── 托盘菜单 (W1-9)
 
 /// 托盘: 开关连接 (根据当前连接态动态展示)。
@@ -277,6 +324,12 @@ mod tests {
         assert!(up_to_date("zh", "1.0.0").contains("1.0.0"));
         assert!(update_check_failed("zh", "x").contains("x"));
         assert!(update_check_failed("en", "x").contains("x"));
+        assert_ne!(service_repaired("zh"), service_repaired("en"));
+        assert_ne!(service_repair_not_online("zh"), service_repair_not_online("en"));
+        assert!(service_repair_failed("zh", "UAC").contains("UAC"));
+        assert!(faster_node_switched("zh", "US-1", Some(120)).contains("120"));
+        assert!(faster_node_switched("en", "US-1", Some(120)).contains("120"));
+        assert_ne!(already_fastest_node("zh"), already_fastest_node("en"));
         assert_ne!(tray_toggle("zh"), tray_toggle("en"));
         assert_ne!(tray_open("zh"), tray_open("en"));
         assert_ne!(tray_quit("zh"), tray_quit("en"));

@@ -106,6 +106,30 @@ async fn reprobe_now(app: AppHandle) -> state::StateView {
     state::snapshot_of(&app)
 }
 
+/// 高延迟一键换更快节点 (零断流切换 Clash API 出口组)。
+#[tauri::command]
+async fn switch_faster_node(app: AppHandle) -> state::StateView {
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.switch_faster_node(&app_bg).await;
+        }
+    });
+    state::snapshot_of(&app)
+}
+
+/// 一键修复 Windows TUN 常驻服务注册。
+#[tauri::command]
+async fn repair_service(app: AppHandle) -> state::StateView {
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.repair_service(&app_bg).await;
+        }
+    });
+    state::snapshot_of(&app)
+}
+
 /// 解绑 (对齐 Mac unpair): 静默断开 → 清凭据+缓存 → unpaired。
 #[tauri::command]
 async fn unpair(app: AppHandle) -> state::StateView {
@@ -294,6 +318,7 @@ async fn set_lang(app: AppHandle, lang: String) -> Result<state::StateView, Stri
     }
     let state = app.state::<AppState>();
     *state.lang.lock().unwrap() = lang.clone();
+    *state.update_check_result.lock().unwrap() = None;
     persist_prefs(&app);
     tray::rebuild_tray(&app);
     state.emit(&app);
@@ -351,6 +376,8 @@ pub fn run() {
             set_takeover_mode,
             sync_now,
             reprobe_now,
+            switch_faster_node,
+            repair_service,
             unpair,
             check_for_updates,
             install_update,

@@ -30,9 +30,9 @@ use futures_util::StreamExt;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -756,6 +756,21 @@ impl SingBoxEngine {
             .await;
     }
 
+    /// 触发全节点测速并通过 Clash API 零断流切换至延迟最低的健康节点。
+    /// 返回 `Some((node, delay_ms))` 表示已切换至更优节点；`None` 表示当前已是最佳或无更优候选。
+    pub async fn switch_to_fastest_node(&self) -> Option<(String, Option<i64>)> {
+        self.trigger_delay_probe().await;
+        let (current, _, metrics) = self.query_node_metrics().await;
+        let best = pick_fastest_metric(&metrics)?;
+        if best.node == current {
+            return None;
+        }
+        let chosen = self
+            .select_proxy("🚀 节点选择", &best.node, &[])
+            .await?;
+        Some((chosen, best.delay_ms))
+    }
+
     /// 日志尾 4 行 (启动失败时如实上报用, 对齐 Mac readLogTail)。
     /// 服务化在线 → 读服务侧工作目录的日志 (%PROGRAMDATA% 用户可读)。
     fn read_log_tail(&self) -> String {
@@ -777,63 +792,139 @@ impl SingBoxEngine {
         lines.join(" · ")
     }
 
-    // ── 流量 WebSocket ──
+    // ── 流量 WebSocket + /connections 增量回退 ──
 
     fn start_traffic_stream(&self) {
-        let (url, stop_flag) = {
+        let (secret, stop_flag) = {
             let mut guard = self.lock();
             if let Some(flag) = guard.traffic_stop.take() {
                 flag.store(true, Ordering::SeqCst);
             }
             let flag = Arc::new(AtomicBool::new(false));
             guard.traffic_stop = Some(Arc::clone(&flag));
-            (
-                format!(
-                    "ws://127.0.0.1:{CLASH_API_PORT}/traffic?token={}",
-                    guard.api_secret
-                ),
-                flag,
-            )
+            (guard.api_secret.clone(), flag)
         };
-        let cb = Arc::clone(&self.traffic_cb);
-        tauri::async_runtime::spawn(async move {
-            let mut attempt: u32 = 0;
-            loop {
-                if stop_flag.load(Ordering::SeqCst) {
-                    return;
-                }
-                let connected = tokio_tungstenite::connect_async(&url).await;
-                if let Ok((mut ws, _)) = connected {
-                    // 读循环: 帧 {up,down} → 回调
-                    while let Some(msg) = ws.next().await {
-                        if stop_flag.load(Ordering::SeqCst) {
-                            let _ = ws.close(None).await;
+        let url = format!("ws://127.0.0.1:{CLASH_API_PORT}/traffic?token={secret}");
+        let last_ws_ms = Arc::new(AtomicI64::new(0));
+
+        // 1) 主路径: Clash API WebSocket /traffic (同时携带 ?token= 与 Authorization: Bearer)
+        {
+            let cb = Arc::clone(&self.traffic_cb);
+            let stop_ws = Arc::clone(&stop_flag);
+            let ws_ts = Arc::clone(&last_ws_ms);
+            let secret_ws = secret.clone();
+            tauri::async_runtime::spawn(async move {
+                use tokio_tungstenite::tungstenite::{
+                    client::IntoClientRequest,
+                    http::header::{HeaderValue, AUTHORIZATION},
+                    Message,
+                };
+                let mut attempt: u32 = 0;
+                loop {
+                    if stop_ws.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let req = match url.as_str().into_client_request() {
+                        Ok(mut r) => {
+                            if !secret_ws.is_empty() {
+                                if let Ok(val) = HeaderValue::from_str(&format!("Bearer {secret_ws}")) {
+                                    r.headers_mut().insert(AUTHORIZATION, val);
+                                }
+                            }
+                            r
+                        }
+                        Err(e) => {
+                            log::warn!("构造 /traffic WebSocket 请求失败: {e}");
                             return;
                         }
-                        let Ok(msg) = msg else { break };
-                        attempt = 0; // P2(6b): 收到帧即重置退避 (对齐 Mac P1-26)
-                        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-                            if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                                let up =
-                                    value.get("up").and_then(Value::as_i64).unwrap_or(0);
-                                let down =
-                                    value.get("down").and_then(Value::as_i64).unwrap_or(0);
-                                if let Some(cb) = cb.lock().unwrap().as_ref() {
-                                    cb(up, down);
+                    };
+                    match tokio_tungstenite::connect_async(req).await {
+                        Ok((mut ws, _)) => {
+                            while let Some(msg) = ws.next().await {
+                                if stop_ws.load(Ordering::SeqCst) {
+                                    let _ = ws.close(None).await;
+                                    return;
+                                }
+                                let Ok(msg) = msg else { break };
+                                attempt = 0;
+                                let parsed = match msg {
+                                    Message::Text(text) => parse_traffic_frame(text.as_bytes()),
+                                    Message::Binary(bin) => parse_traffic_frame(&bin),
+                                    _ => None,
+                                };
+                                if let Some((up, down)) = parsed {
+                                    ws_ts.store(now_epoch_ms(), Ordering::Relaxed);
+                                    if let Some(cb) = cb.lock().unwrap().as_ref() {
+                                        cb(up, down);
+                                    }
                                 }
                             }
                         }
+                        Err(e) => {
+                            if attempt == 0 {
+                                log::warn!("Clash /traffic WebSocket 连接失败，将自动重试并启用 /connections 回退: {e}");
+                            }
+                        }
                     }
+                    if stop_ws.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    attempt = (attempt + 1).min(3);
+                    let delay = [1.0f64, 2.0, 5.0][(attempt - 1) as usize];
+                    tokio::time::sleep(Duration::from_secs_f64(delay)).await;
                 }
-                if stop_flag.load(Ordering::SeqCst) {
-                    return;
+            });
+        }
+
+        // 2) 回退路径: 若 WS 超过 3s 无帧到达，轮询 /connections 累计字节差分计算真实吞吐
+        {
+            let cb = Arc::clone(&self.traffic_cb);
+            let stop_poll = Arc::clone(&stop_flag);
+            let ws_ts = Arc::clone(&last_ws_ms);
+            let http = self.local_http.clone();
+            let conn_url = format!("http://127.0.0.1:{CLASH_API_PORT}/connections");
+            tauri::async_runtime::spawn(async move {
+                let mut prev: Option<(u64, u64, Instant)> = None;
+                loop {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    if stop_poll.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let last = ws_ts.load(Ordering::Relaxed);
+                    if last > 0 && now_epoch_ms().saturating_sub(last) <= 3000 {
+                        prev = None;
+                        continue;
+                    }
+                    let Ok(resp) = http
+                        .get(&conn_url)
+                        .timeout(Duration::from_secs(2))
+                        .bearer_auth(&secret)
+                        .send()
+                        .await
+                    else {
+                        continue;
+                    };
+                    let Ok(val) = resp.json::<Value>().await else {
+                        continue;
+                    };
+                    let Some(up_total) = val.get("uploadTotal").and_then(Value::as_u64) else {
+                        continue;
+                    };
+                    let Some(down_total) = val.get("downloadTotal").and_then(Value::as_u64) else {
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if let Some((up_rate, down_rate)) =
+                        compute_connections_rate(prev, up_total, down_total, now)
+                    {
+                        if let Some(cb) = cb.lock().unwrap().as_ref() {
+                            cb(up_rate, down_rate);
+                        }
+                    }
+                    prev = Some((up_total, down_total, now));
                 }
-                // 断线退避重连 1s/2s/5s (对齐 Mac scheduleTrafficReconnect)
-                attempt = (attempt + 1).min(3);
-                let delay = [1.0f64, 2.0, 5.0][(attempt - 1) as usize];
-                tokio::time::sleep(Duration::from_secs_f64(delay)).await;
-            }
-        });
+            });
+        }
     }
 
     // ── 意外退出监视 ──
@@ -876,6 +967,56 @@ impl SingBoxEngine {
     }
 }
 
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 解析 Clash API `/traffic` 帧 (支持 Text/Binary JSON `{"up":..,"down":..}`)。
+pub fn parse_traffic_frame(bytes: &[u8]) -> Option<(i64, i64)> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let up = value.get("up").and_then(Value::as_i64)?;
+    let down = value.get("down").and_then(Value::as_i64)?;
+    Some((up.max(0), down.max(0)))
+}
+
+/// 由 `/connections` 两次累计字节快照差分出实时上下行速率 (bytes/s)。
+pub fn compute_connections_rate(
+    prev: Option<(u64, u64, Instant)>,
+    cur_up: u64,
+    cur_down: u64,
+    now: Instant,
+) -> Option<(i64, i64)> {
+    let (prev_up, prev_down, prev_at) = prev?;
+    let dt = now.saturating_duration_since(prev_at).as_secs_f64();
+    if dt < 0.1 {
+        return None;
+    }
+    let du = cur_up.checked_sub(prev_up)?;
+    let dd = cur_down.checked_sub(prev_down)?;
+    Some(((du as f64 / dt).round() as i64, (dd as f64 / dt).round() as i64))
+}
+
+/// 从节点指标列表中挑出延迟最低的健康节点 (正延迟且失败率 < 50%)。
+pub fn pick_fastest_metric(
+    metrics: &[crate::services::panel_client::ClientNodeMetric],
+) -> Option<&crate::services::panel_client::ClientNodeMetric> {
+    metrics
+        .iter()
+        .filter(|m| m.delay_ms.is_some_and(|d| d > 0) && m.fail_rate.unwrap_or(0.0) < 0.5)
+        .min_by(|a, b| {
+            let da = a.delay_ms.unwrap_or(i64::MAX);
+            let db = b.delay_ms.unwrap_or(i64::MAX);
+            da.cmp(&db).then_with(|| {
+                let fa = a.fail_rate.unwrap_or(0.0);
+                let fb = b.fail_rate.unwrap_or(0.0);
+                fa.total_cmp(&fb)
+            })
+        })
+}
+
 fn sing_box_binary_name() -> &'static str {
     #[cfg(windows)]
     {
@@ -916,6 +1057,64 @@ mod tests {
             encoded,
             "%E2%99%BB%EF%B8%8F%20%E8%87%AA%E5%8A%A8%E9%80%89%E6%8B%A9"
         );
+    }
+
+    #[test]
+    fn parse_traffic_frame_handles_valid_and_invalid_payloads() {
+        assert_eq!(parse_traffic_frame(br#"{"up":1024,"down":4096}"#), Some((1024, 4096)));
+        assert_eq!(parse_traffic_frame(br#"{"up":-5,"down":0}"#), Some((0, 0)));
+        assert_eq!(parse_traffic_frame(br#"{"up":100}"#), None);
+        assert_eq!(parse_traffic_frame(b"not-json"), None);
+    }
+
+    #[test]
+    fn compute_connections_rate_calculates_delta_and_guards_reset() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(2);
+        assert_eq!(compute_connections_rate(None, 100, 200, t0), None);
+        assert_eq!(
+            compute_connections_rate(Some((1000, 2000, t0)), 3000, 10000, t1),
+            Some((1000, 4000))
+        );
+        // 内核重启导致累计值回绕归零时返回 None，避免负速率
+        assert_eq!(
+            compute_connections_rate(Some((5000, 9000, t0)), 100, 200, t1),
+            None
+        );
+    }
+
+    #[test]
+    fn pick_fastest_metric_prefers_lowest_healthy_delay() {
+        use crate::services::panel_client::ClientNodeMetric;
+        let metrics = vec![
+            ClientNodeMetric {
+                node: "US-High".into(),
+                delay_ms: Some(557),
+                fail_rate: Some(0.0),
+                ok_count: 3,
+                fail_count: 0,
+                active: true,
+            },
+            ClientNodeMetric {
+                node: "HK-Flaky".into(),
+                delay_ms: Some(45),
+                fail_rate: Some(0.6),
+                ok_count: 2,
+                fail_count: 3,
+                active: false,
+            },
+            ClientNodeMetric {
+                node: "JP-Fast".into(),
+                delay_ms: Some(118),
+                fail_rate: Some(0.0),
+                ok_count: 4,
+                fail_count: 0,
+                active: false,
+            },
+        ];
+        let best = pick_fastest_metric(&metrics).unwrap();
+        assert_eq!(best.node, "JP-Fast");
+        assert_eq!(best.delay_ms, Some(118));
     }
 
     #[test]

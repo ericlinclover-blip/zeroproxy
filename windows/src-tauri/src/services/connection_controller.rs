@@ -135,7 +135,10 @@ pub struct ConnectionController {
     is_syncing: AtomicBool,
     is_probing: AtomicBool,
     is_recovering: AtomicBool,
+    is_repairing_service: AtomicBool,
     notice_gen: AtomicU64,
+    /// 高延迟自动复测节流时间戳 (避免每 8s 重复测速)。
+    last_auto_reprobe: Mutex<Option<Instant>>,
     /// 后台循环 (心跳/遥测轮询/网络监视) 的停机开关 —— cleanup 时置位。
     shutdown: Arc<AtomicBool>,
     /// 操作级互斥 (审查 M1): connect / disconnect / hot_reload / recover /
@@ -167,7 +170,9 @@ impl ConnectionController {
             is_syncing: AtomicBool::new(false),
             is_probing: AtomicBool::new(false),
             is_recovering: AtomicBool::new(false),
+            is_repairing_service: AtomicBool::new(false),
             notice_gen: AtomicU64::new(0),
+            last_auto_reprobe: Mutex::new(None),
             shutdown: Arc::clone(&shutdown),
             op_lock: tokio::sync::Mutex::new(()),
             available_update_sha256: Mutex::new(None),
@@ -435,6 +440,7 @@ impl ConnectionController {
         let config: Vec<u8> = match client.fetch_singbox_config(&cred, mode).await {
             Ok(fetched) => {
                 self.write_cached_config(&fetched);
+                state.set_last_sync_ts(app, Some(now_epoch_secs() as i64));
                 fetched
             }
             Err(PanelError::Revoked) => {
@@ -705,6 +711,78 @@ impl ConnectionController {
         });
     }
 
+    /// 高延迟一键「换更快节点」: 触发全节点测速并零断流切换至延迟最低的健康节点。
+    pub async fn switch_faster_node(&self, app: &AppHandle) {
+        let state = app.state::<AppState>();
+        if state.current_phase() != ConnectionPhase::Connected {
+            return;
+        }
+        if self.is_probing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let switched = self.engine.switch_to_fastest_node().await;
+        self.refresh_proxy_telemetry(app).await;
+        self.is_probing.store(false, Ordering::SeqCst);
+        let lang = self.lang(app);
+        match switched {
+            Some((node, delay_ms)) => {
+                self.show_notice(app, strings::faster_node_switched(&lang, &node, delay_ms));
+            }
+            None => {
+                self.show_notice(app, strings::already_fastest_node(&lang));
+            }
+        }
+    }
+
+    /// 客户端内「一键修复」TUN 常驻服务注册: 提权运行 zeroproxy-service.exe install
+    /// 并轮询管道连通性，即时刷新 service_online 与 service_error。
+    pub async fn repair_service(&self, app: &AppHandle) {
+        if self.is_repairing_service.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let state = app.state::<AppState>();
+        state.set_service_repairing(app, true);
+        let res_dir = self.resource_dir.clone();
+        let install_res = tokio::task::spawn_blocking(move || {
+            crate::services::service_host::repair_service_from_client(res_dir.as_deref())
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("修复任务异常中断: {e}")));
+
+        let lang = self.lang(app);
+        match install_res {
+            Ok(()) => {
+                let mut online = false;
+                for _ in 0..6 {
+                    let bridge = Arc::clone(&self.bridge);
+                    if tokio::task::spawn_blocking(move || bridge.probe())
+                        .await
+                        .unwrap_or(false)
+                    {
+                        online = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                if online {
+                    state.set_service_online(app, true);
+                    state.set_service_error(app, None);
+                    self.show_notice(app, strings::service_repaired(&lang));
+                } else {
+                    let msg = strings::service_repair_not_online(&lang);
+                    state.set_service_error(app, Some(msg.clone()));
+                    self.show_notice(app, msg);
+                }
+            }
+            Err(e) => {
+                state.set_service_error(app, Some(e.clone()));
+                self.show_notice(app, strings::service_repair_failed(&lang, &e));
+            }
+        }
+        state.set_service_repairing(app, false);
+        self.is_repairing_service.store(false, Ordering::SeqCst);
+    }
+
     /// 对齐 Mac unpair: 静默断开 → 清凭据+缓存 → 遥测归零 → unpaired。
     /// 审查 M1: 全程持锁 (内部 disconnect_internal 为持锁变体)。
     pub async fn unpair(&self, app: &AppHandle) {
@@ -793,6 +871,7 @@ impl ConnectionController {
         let reprobe;
         match outcome {
             Ok(()) => {
+                state.set_last_sync_ts(app, Some(now_epoch_secs() as i64));
                 self.show_notice(app, reason);
                 reprobe = state.current_phase() == ConnectionPhase::Connected;
             }
@@ -951,7 +1030,7 @@ impl ConnectionController {
             return;
         }
         let (node, latency) = self.engine.query_active_proxy().await;
-        {
+        let current_latency = {
             let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
             t.active_node = node;
             // 审查 MIN-4: 探测失败 (latency=None) 保留旧值 —— 与 Mac 同款
@@ -960,8 +1039,50 @@ impl ConnectionController {
             if let Some(ms) = latency {
                 t.latency_ms = Some(ms);
             }
-        }
+            t.latency_ms
+        };
         self.emit_telemetry(app);
+
+        // 高延迟自动复测 (>= 260ms, 节流 >= 30s), 避免首连冷握手延迟长期红灯僵死。
+        if current_latency.is_some_and(|ms| ms >= 260) {
+            let should_reprobe = {
+                let mut guard = self
+                    .last_auto_reprobe
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let due = guard
+                    .map(|t| t.elapsed() >= Duration::from_secs(30))
+                    .unwrap_or(true);
+                if due && !self.is_probing.load(Ordering::SeqCst) {
+                    *guard = Some(Instant::now());
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_reprobe {
+                let app_bg = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let Some(ctl) = app_bg.try_state::<ConnectionController>() else {
+                        return;
+                    };
+                    if ctl.is_probing.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    ctl.engine.trigger_delay_probe().await;
+                    let (n, l) = ctl.engine.query_active_proxy().await;
+                    {
+                        let mut t = ctl.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+                        t.active_node = n;
+                        if let Some(ms) = l {
+                            t.latency_ms = Some(ms);
+                        }
+                    }
+                    ctl.emit_telemetry(&app_bg);
+                    ctl.is_probing.store(false, Ordering::SeqCst);
+                });
+            }
+        }
     }
 
     /// 对齐 Mac sendHeartbeatTick: 25s 定时 + 连接/断开后触发。
@@ -971,12 +1092,6 @@ impl ConnectionController {
             return;
         };
         let takeover = *state.takeover_mode.lock().unwrap();
-        let active_node = self
-            .telemetry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active_node
-            .clone();
         let actual = state.current_phase() == ConnectionPhase::Connected && self.engine.is_running();
         let node_metrics = if actual {
             let (node, latency, metrics) = self.engine.query_node_metrics().await;
@@ -1138,6 +1253,7 @@ impl ConnectionController {
             return;
         }
         if user_initiated {
+            state.set_update_check_result(app, None);
             state.set_update_state(app, UpdateState::Checking);
         }
         let client = PanelClient::new(cred.insecure_tls);
@@ -1161,13 +1277,17 @@ impl ConnectionController {
                     );
                     if user_initiated {
                         let lang = self.lang(app);
-                        self.show_notice(app, strings::update_available(&lang, &info.version));
+                        let msg = strings::update_available(&lang, &info.version);
+                        state.set_update_check_result(app, Some(msg.clone()));
+                        self.show_notice(app, msg);
                     }
                 } else {
                     state.set_update_state(app, UpdateState::Idle);
                     if user_initiated {
                         let lang = self.lang(app);
-                        self.show_notice(app, strings::up_to_date(&lang, crate::APP_VERSION));
+                        let msg = strings::up_to_date(&lang, crate::APP_VERSION);
+                        state.set_update_check_result(app, Some(msg.clone()));
+                        self.show_notice(app, msg);
                     }
                 }
             }
@@ -1176,7 +1296,9 @@ impl ConnectionController {
                 state.set_update_state(app, UpdateState::Idle);
                 if user_initiated {
                     let lang = self.lang(app);
-                    self.show_notice(app, strings::update_check_failed(&lang, &e.to_string()));
+                    let msg = strings::update_check_failed(&lang, &e.to_string());
+                    state.set_update_check_result(app, Some(msg.clone()));
+                    self.show_notice(app, msg);
                 }
             }
         }

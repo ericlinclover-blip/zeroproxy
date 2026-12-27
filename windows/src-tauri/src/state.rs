@@ -43,6 +43,14 @@ pub struct AppState {
     pub update_state: Mutex<UpdateState>,
     /// 常驻服务在线状态 (8s 探测循环更新; TUN 档位据此启用/禁用)
     pub service_online: Mutex<bool>,
+    /// 正在执行「一键修复」常驻服务注册
+    pub service_repairing: Mutex<bool>,
+    /// 最近一次常驻服务修复失败的人话原因
+    pub service_error: Mutex<Option<String>>,
+    /// 最近一次配置同步成功的 Unix 时间戳 (秒)
+    pub last_sync_ts: Mutex<Option<i64>>,
+    /// 最近一次手动检查更新的内联结果文案
+    pub update_check_result: Mutex<Option<String>>,
     /// 开机自启开关状态 (同步自 HKCU\...\Run\ZeroProxy)
     pub autostart: Mutex<bool>,
 }
@@ -59,6 +67,10 @@ impl Default for AppState {
             notice: Mutex::new(None),
             update_state: Mutex::new(UpdateState::Idle),
             service_online: Mutex::new(false),
+            service_repairing: Mutex::new(false),
+            service_error: Mutex::new(None),
+            last_sync_ts: Mutex::new(None),
+            update_check_result: Mutex::new(None),
             autostart: Mutex::new(false),
         }
     }
@@ -84,6 +96,14 @@ pub struct StateView {
     pub update_state: UpdateState,
     /// 常驻服务在线 (TUN 档位可用性的前端依据)。
     pub service_online: bool,
+    /// 正在修复/注册常驻服务。
+    pub service_repairing: bool,
+    /// 常驻服务修复失败的简明原因。
+    pub service_error: Option<String>,
+    /// 最近一次同步配置时间戳 (秒)。
+    pub last_sync_ts: Option<i64>,
+    /// 最近一次检查更新的内联结果。
+    pub update_check_result: Option<String>,
     /// 开机静默自启是否开启。
     pub autostart: bool,
     pub app_version: String,
@@ -128,6 +148,10 @@ impl AppState {
             notice: self.notice.lock().unwrap().clone(),
             update_state: self.update_state.lock().unwrap().clone(),
             service_online: *self.service_online.lock().unwrap(),
+            service_repairing: *self.service_repairing.lock().unwrap(),
+            service_error: self.service_error.lock().unwrap().clone(),
+            last_sync_ts: *self.last_sync_ts.lock().unwrap(),
+            update_check_result: self.update_check_result.lock().unwrap().clone(),
             autostart: *self.autostart.lock().unwrap(),
             app_version: crate::APP_VERSION.to_string(),
         }
@@ -175,11 +199,37 @@ impl AppState {
     /// 更新服务在线状态并推快照 (仅变化时 emit —— 8s 探测循环不刷屏)。
     pub fn set_service_online(&self, app: &AppHandle, online: bool) {
         let mut cur = self.service_online.lock().unwrap();
-        if *cur == online {
-            return;
-        }
+        let changed = *cur != online;
         *cur = online;
         drop(cur);
+        if online {
+            *self.service_error.lock().unwrap() = None;
+        }
+        if changed {
+            self.emit(app);
+        }
+    }
+
+    pub fn set_service_repairing(&self, app: &AppHandle, repairing: bool) {
+        *self.service_repairing.lock().unwrap() = repairing;
+        if repairing {
+            *self.service_error.lock().unwrap() = None;
+        }
+        self.emit(app);
+    }
+
+    pub fn set_service_error(&self, app: &AppHandle, err: Option<String>) {
+        *self.service_error.lock().unwrap() = err;
+        self.emit(app);
+    }
+
+    pub fn set_last_sync_ts(&self, app: &AppHandle, ts: Option<i64>) {
+        *self.last_sync_ts.lock().unwrap() = ts;
+        self.emit(app);
+    }
+
+    pub fn set_update_check_result(&self, app: &AppHandle, res: Option<String>) {
+        *self.update_check_result.lock().unwrap() = res;
         self.emit(app);
     }
 
