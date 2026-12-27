@@ -327,6 +327,53 @@ def _download_archive_race(urls: list[str], dest: Path, fmt: str,
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _save_cached_manifest(cache_dir: Path, manifest: dict | None) -> None:
+    if not isinstance(manifest, dict):
+        return
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path = cache_dir / f"manifest-v{__version__}.json"
+        tmp = cache_dir / f".manifest.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _load_cached_manifest(subdir: str) -> dict | None:
+    """读取本版本已验签缓存的 Release manifest.json (不触发出网)。."""
+    for folder in (subdir, "mac-app", "windows-app"):
+        path = Path(config.home()) / "data" / folder / f"manifest-v{__version__}.json"
+        if path.is_file():
+            try:
+                parsed = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(parsed, dict):
+                    return parsed
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+def _fetch_release_manifest_for_client(subdir: str, candidate_urls: list[str]) -> dict | None:
+    """返回已缓存或实时拉取并通过 Ed25519 验签的 manifest.json 供桌面端二次校验。."""
+    cached = _load_cached_manifest(subdir)
+    if cached is not None:
+        return cached
+    from zeroproxy import release_signing  # noqa: PLC0415
+
+    seen: set[str] = set()
+    for asset_url in candidate_urls:
+        murl = update.manifest_url_for(asset_url)
+        if not murl or murl in seen:
+            continue
+        seen.add(murl)
+        manifest = update._fetch_manifest_json(murl, timeout=8)  # noqa: SLF001
+        if isinstance(manifest, dict) and release_signing.verify_manifest(manifest):
+            _save_cached_manifest(Path(config.home()) / "data" / subdir, manifest)
+            return manifest
+    return None
+
+
 def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:
     """Locate or lazily fetch+cache ZeroProxy-macOS-<arch>.<dmg|zip> on the panel server."""
     safe_arch = arch if arch in _MAC_APP_ARCHS else "arm64"
@@ -348,8 +395,12 @@ def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         winner = _download_archive_race(_mac_app_candidate_urls(filename), cached, safe_fmt)
         if winner is not None:
-            # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截下载
-            update.shadow_check_release_manifest(winner)
+            # Wave B: 默认强制 Ed25519 验签 + 资产摘要核对; 失败拒收删文件
+            ok, _reason, manifest = update.verify_release_asset(winner, filename, cached)
+            if not ok:
+                cached.unlink(missing_ok=True)
+                return None
+            _save_cached_manifest(cache_dir, manifest)
             return cached
     return None
 
@@ -483,12 +534,36 @@ def mac_app_latest(device: str, request: Request, k: str = "", arch: str = "arm6
         return _err("设备凭据无效", 403)
     safe_arch = arch.strip().lower() if arch.strip().lower() in _MAC_APP_ARCHS else "arm64"
     archive = _existing_mac_app_archive(safe_arch, "zip")
+    asset_name = f"ZeroProxy-macOS-{safe_arch}.zip"
     return {
         "version": __mac_app_version__,
         "panel_version": __version__,
         "download_path": "/c/mac/app/download",
+        "manifest_path": "/c/mac/app/manifest",
+        "asset_name": asset_name,
         "sha256": _cached_archive_sha256(archive),
+        "manifest": _load_cached_manifest("mac-app"),
+        "signing_mode": update.signing_mode(state),
     }
+
+
+@router.get("/c/mac/app/manifest")
+def mac_app_manifest(device: str, request: Request, k: str = "", arch: str = "arm64") -> Any:  # noqa: ANN401
+    """已配对 Mac 设备拉取经维护者 Ed25519 签名的发布清单（Bearer secret 鉴权）。."""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    safe_arch = arch.strip().lower() if arch.strip().lower() in _MAC_APP_ARCHS else "arm64"
+    manifest = _fetch_release_manifest_for_client(
+        "mac-app", _mac_app_candidate_urls(f"ZeroProxy-macOS-{safe_arch}.zip"),
+    )
+    if manifest is None:
+        return _err("发布签名清单 (manifest.json) 暂不可用或验签未通过。", 404)
+    return manifest
 
 
 @router.get("/c/mac/app/download")
@@ -549,8 +624,12 @@ def _resolve_windows_app_archive() -> Path | None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         winner = _download_archive_race(_windows_app_candidate_urls(), cached, "exe")
         if winner is not None:
-            # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截下载
-            update.shadow_check_release_manifest(winner)
+            # Wave B: 默认强制 Ed25519 验签 + 资产摘要核对; 失败拒收删文件
+            ok, _reason, manifest = update.verify_release_asset(winner, _WINDOWS_APP_NAME, cached)
+            if not ok:
+                cached.unlink(missing_ok=True)
+                return None
+            _save_cached_manifest(cache_dir, manifest)
             return cached
     return None
 
@@ -634,8 +713,28 @@ def windows_app_latest(device: str, request: Request, k: str = "") -> Any:  # no
         "version": __windows_app_version__,
         "panel_version": __version__,
         "download_path": "/c/windows/app/download",
+        "manifest_path": "/c/windows/app/manifest",
+        "asset_name": _WINDOWS_APP_NAME,
         "sha256": _cached_archive_sha256(archive),
+        "manifest": _load_cached_manifest("windows-app"),
+        "signing_mode": update.signing_mode(state),
     }
+
+
+@router.get("/c/windows/app/manifest")
+def windows_app_manifest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
+    """已配对 Windows 设备拉取经维护者 Ed25519 签名的发布清单（Bearer secret 鉴权）。."""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    manifest = _fetch_release_manifest_for_client("windows-app", _windows_app_candidate_urls())
+    if manifest is None:
+        return _err("发布签名清单 (manifest.json) 暂不可用或验签未通过。", 404)
+    return manifest
 
 
 @router.get("/c/windows/app/download")

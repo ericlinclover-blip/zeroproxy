@@ -141,8 +141,55 @@ while IFS= read -r f; do
 done < <(find "$NEW_SRC/$DIST_REL" -type f 2>/dev/null)
 # 发布清单: 由仓库脚本按同一份"待发代码树"生成, 并放进 tarball。
 # upgrade.sh 会再从原始 raw 地址取一份 (演练里由桩 curl 提供) 做交叉比对 + 逐文件校验。
+# 先在演练沙箱生成临时 Ed25519 测试钥匙对, 把公钥注入沙箱的 release_signing.py (绝不碰仓库),
+# 再算 SHA256SUMS 并用该临时私钥签出 new.manifest.json。
+"$PYTHON" - "$SIM/sim-key.pem" "$HOME_DIR/zeroproxy/release_signing.py" "$NEW_SRC/backend/zeroproxy/release_signing.py" <<'PY'
+import base64, re, sys
+from pathlib import Path
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+key_out, installed_rs, new_rs = sys.argv[1:4]
+private = Ed25519PrivateKey.generate()
+pem = private.private_bytes(
+    serialization.Encoding.PEM,
+    serialization.PrivateFormat.PKCS8,
+    serialization.NoEncryption(),
+)
+Path(key_out).write_bytes(pem)
+pub_b64 = base64.b64encode(
+    private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+).decode()
+snippet = f'\n    "sim-ephemeral-key": {{"public_key_b64": "{pub_b64}", "valid_from": 0, "valid_until": None, "revoked": False}},\n'
+for target in (installed_rs, new_rs):
+    p = Path(target)
+    if p.is_file():
+        txt = p.read_text(encoding="utf-8")
+        txt = re.sub(r'(TRUSTED_KEYS:\s*dict\[str,\s*dict\]\s*=\s*\{)', r'\1' + snippet, txt, count=1)
+        p.write_text(txt, encoding="utf-8")
+PY
 bash "$ROOT/scripts/gen_sha256sums.sh" "$NEW_SRC" "$SIM/new.SHA256SUMS" >/dev/null
 cp "$SIM/new.SHA256SUMS" "$NEW_SRC/SHA256SUMS"
+"$PYTHON" - "$SIM/sim-key.pem" "$SIM/new.SHA256SUMS" "$SIM/new.manifest.json" <<'PY'
+import base64, hashlib, json, sys, time
+from pathlib import Path
+from cryptography.hazmat.primitives import serialization
+
+key_path, sums_path, manifest_out = sys.argv[1:4]
+private = serialization.load_pem_private_key(Path(key_path).read_bytes(), password=None)
+raw = Path(sums_path).read_bytes()
+manifest = {
+    "version": "sim",
+    "tag": "vsim",
+    "issued_at": int(time.time()),
+    "key_id": "sim-ephemeral-key",
+    "assets": {"SHA256SUMS": {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}},
+}
+body = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+manifest["signature"] = base64.b64encode(private.sign(body)).decode()
+Path(manifest_out).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+Path(key_path).unlink(missing_ok=True)
+PY
 # 故意改坏一行 —— 用来演练"清单对不上 → 中止并回滚"
 "$PYTHON" - "$SIM/new.SHA256SUMS" "$SIM/bad.SHA256SUMS" <<'PY'
 import sys
@@ -214,6 +261,10 @@ if [ -z "$out" ] && printf '%s' "$url" | grep -q '__init__.py'; then
 fi
 if [ -n "$out" ]; then
   case "$url" in
+    *manifest.json*)
+      if [ "${ZP_SIM_NO_MANIFEST:-0}" = "1" ]; then exit 22; fi
+      if [ -n "${ZP_SIM_MANIFEST:-}" ] && [ -f "${ZP_SIM_MANIFEST}" ]; then cp "$ZP_SIM_MANIFEST" "$out"; exit 0; fi
+      exit 22 ;;
     *SHA256SUMS*)
       # 发布清单: 正常演练给真清单, ZP_SIM_BAD_SUMS=1 时给改坏的那份
       if [ "${ZP_SIM_BAD_SUMS:-0}" = "1" ] && [ -n "${ZP_SIM_SUMS_BAD:-}" ]; then
@@ -251,6 +302,8 @@ run_upgrade() { # run_upgrade <trigger> [tarball] [panel|file]
   PATH="$BIN_DIR:$PATH" ZP_HOME="$HOME_DIR" ZP_TRIGGER="$trigger" \
     ZP_SIM_TARBALL="$tarball" ZP_SYSTEMD_DIR="$SIM/systemd-units" ZP_SELF_DIR="$self_dir" \
     ZP_SIM_SUMS="$SIM/new.SHA256SUMS" ZP_SIM_SUMS_BAD="$SIM/bad.SHA256SUMS" \
+    ZP_SIM_MANIFEST="$SIM/new.manifest.json" \
+    ZP_SIM_NO_MANIFEST="${SIM_NO_MANIFEST:-0}" \
     ZP_SIM_BAD_SUMS="${SIM_SERVE_BAD_SUMS:-0}" \
     ZP_SIM_STRICT_SHA="${ZP_SIM_STRICT_SHA:-0}" \
     ZP_SIM_NO_SHA="${ZP_SIM_NO_SHA:-0}" \
@@ -591,6 +644,37 @@ fi
 NODES_AFTER_SUMS="$(grep -c '"tag"' "$HOME_DIR/xray/config.json" || true)"
 [ "${NODES_AFTER_SUMS:-0}" -ge 4 ] && ok "校验失败没有破坏现有部署 (入站仍有 $NODES_AFTER_SUMS 个)" \
   || bad "校验失败把配置弄坏了 (入站 $NODES_AFTER_SUMS 个)"
+
+# ---------- 5c-2. Wave B Ed25519 强制验签: 清单缺失拒绝 + shadow 逃生放行 ----------
+section "[2e] Ed25519 发布签名清单缺失时强制拒绝, 逃生开关 shadow 降级放行"
+SIM_NO_MANIFEST=1 run_upgrade sim-nosig "$SIM/new.tar.gz" panel >/dev/null || NOSIG_RC=$?
+NOSIG_RC="${NOSIG_RC:-0}"
+if [ "$NOSIG_RC" != "0" ]; then
+  ok "强制模式下签名清单缺失拒绝升级 (退出码 $NOSIG_RC)"
+else
+  bad "强制模式下签名清单缺失却放行 (退出码 0)"
+fi
+if "$PYTHON" - "$HOME_DIR/data/update.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["state"] == "failed", data
+blob = " ".join(
+    [data.get("message") or ""]
+    + [s.get("detail") or "" for s in data["steps"] if not s.get("ok")]
+)
+assert "Ed25519" in blob and "ZP_REF=v" in blob, data
+PY
+then
+  ok "签名拦截写入 update.json=failed 且含人话原因与回滚指引"
+else
+  bad "签名拦截未写入 update.json 或缺少回滚指引"
+fi
+SIM_NO_MANIFEST=1 ZP_SIGNING_MODE=shadow run_upgrade sim-shadow "$SIM/new.tar.gz" panel >/dev/null && SHADOW_RC=0 || SHADOW_RC=$?
+if [ "$SHADOW_RC" = "0" ]; then
+  ok "逃生开关 ZP_SIGNING_MODE=shadow 降级放行成功"
+else
+  bad "逃生开关 shadow 降级失败 (退出码 $SHADOW_RC)"
+fi
 
 # ---------- 5d. apply 步骤内部失败: 失败原因必须写进 update.json ----------
 # apply 自己还会再分几步 (生成 / 校验 / 重载 / 端口复查)。它失败时, 面板横幅引用的是

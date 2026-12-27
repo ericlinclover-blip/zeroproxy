@@ -137,6 +137,11 @@ class UpdateIn(BaseModel):
     core: bool = False
 
 
+class SigningModeIn(BaseModel):
+    """切换发布签名验证模式 (默认 enforce 强制; 紧急逃生可临时切 shadow)。."""
+
+    mode: str
+
 
 # ---------------------------------------------------------------- 程序更新
 
@@ -147,7 +152,35 @@ def update_status(request: Request, force: int = 0) -> Any:  # noqa: ANN401
         state = load_state()
         if not _require_auth(state, request):
             return _err("未登录", 401)
-    return update.status(force=bool(force))
+        signing_mode = update.signing_mode(state)
+    body = update.status(force=bool(force))
+    body["signing_mode"] = signing_mode
+    return body
+
+
+@router.post("/api/update/signing-mode")
+def set_signing_mode(payload: SigningModeIn, request: Request) -> Any:  # noqa: ANN401
+    """紧急逃生开关: 在 enforce(默认强制) 与 shadow(仅记录不拦截) 间切换并写审计日志。."""
+    from zeroproxy import release_signing  # noqa: PLC0415
+
+    target = (payload.mode or "").strip().lower()
+    if target not in release_signing.VALID_MODES:
+        return _err("无效的签名模式, 仅支持 enforce 或 shadow", 400)
+    with config.locked():
+        state = load_state()
+        if not _require_auth(state, request):
+            return _err("未登录", 401)
+        prev = release_signing.effective_mode(state)
+        state["release_signing"] = {"mode": target}
+        if prev != target:
+            detail = (
+                f"{prev} → {target} (已降级为影子模式, 仅记录不拦截)"
+                if target == release_signing.MODE_SHADOW
+                else f"{prev} → {target} (已恢复 Ed25519 强制验签)"
+            )
+            config.audit(state, "release_signing_mode", detail, actor=_client_ip(request))
+            save_state(state)
+    return {"ok": True, "mode": target, "previous": prev}
 
 @router.post("/api/update")
 def update_start(request: Request, payload: UpdateIn | None = None) -> Any:  # noqa: ANN401

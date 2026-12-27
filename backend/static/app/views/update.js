@@ -158,10 +158,15 @@ export function renderUpdate() {
       : u.update_available
         ? `<span class="badge trojan">有新版本 v${esc(latest)}</span>`
         : `<span class="badge vless">已是最新</span>`;
+  const signingMode = u.signing_mode || "enforce";
+  const sigBadge =
+    signingMode === "shadow"
+      ? `<span class="badge hysteria">签名降级：影子模式</span>`
+      : `<span class="badge vless">Ed25519 强制验签</span>`;
   $("#update-status-line").innerHTML =
     // 远端版本只由徽标表达: raw.githubusercontent 有 ~5 分钟 CDN 缓存, 刚发布完会拿到旧号,
     // 那时「当前 v2.6.1 · 最新 v2.6.0」这种自相矛盾的写法比不写更糟
-    `${badge} <span class="muted">当前 v${esc(cur)}` +
+    `${badge} ${sigBadge} <span class="muted">当前 v${esc(cur)}` +
     `${u.checked_at ? " · " + esc(fmtTime(u.checked_at)) + " 检查" : ""}</span>`;
 
   const lines = [];
@@ -292,11 +297,19 @@ function updateResultHtml(u, last) {
       <div class="mt-2">${steps || "<span class='muted'>—</span>"}</div></details>`;
   }
   const first = (last.steps || []).find((s) => !s.ok) || {};
+  const errDetail = first.detail || last.message || "";
+  const isSigFail =
+    first.name === "验证发布签名" ||
+    /Ed25519|签名清单|TRUSTED_KEYS|发布签名/.test(errDetail);
   const rollbackNote = last.rolled_back
     ? coreName ? " · 已恢复旧核心并确认服务运行" : " · 代码已自动回滚到升级前版本"
     : last.rollback_error ? " · " + esc(last.rollback_error) : "";
+  const sigGuidance = isSigFail
+    ? `<br><span class="muted">安全保护已拦截本次升级，当前版本（v${esc(u.current || last.from || "")}）未被改动。如需锁定或回滚至已签名版本，请在服务器执行：</span>
+      <br><code>ZP_REF=v${esc(u.current || last.from || "")} bash upgrade.sh</code>`
+    : "";
   return `<div class="banner bad"><span class="ico">✗</span><span><b>${context}升级失败: ${esc(first.name || last.message || "未知步骤")}</b>
-    <br><span class="muted">${esc(first.detail || last.message || "")}${rollbackNote} · ${esc(trigger)}</span></span></div>
+    <br><span class="muted">${esc(errDetail)}${rollbackNote} · ${esc(trigger)}</span>${sigGuidance}</span></div>
     ${steps ? `<div class="mt-3">${steps}</div>` : ""}
     ${u.log_tail ? `<details class="mt-3" open><summary class="muted fs-sm pointer">升级日志</summary>
       <div class="log-box">${esc(u.log_tail)}</div></details>` : ""}`;

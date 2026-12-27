@@ -235,6 +235,11 @@ DEFAULTS: dict = {
         "source": "",           # 实际生效的数据源
         "files": {},            # 文件名 -> {"size": int, "sha256": str}
     },
+    # 发布资产 Ed25519 签名验证策略: 默认 enforce (强制, 验签失败拒绝升级);
+    # 紧急逃生可显式切为 shadow (仅记录不拦截), 每次变更写入审计日志。
+    "release_signing": {
+        "mode": "enforce",
+    },
     "nodes": {nid: True for nid in NODE_IDS},  # noqa: C420
     # 链式代理 (中转 → 落地)。两台机器各装一份本程序: 落地端生成配对码, 中转端粘贴即连。
     #   exit    — 本机作为落地端时的专用凭据 (独立 UUID + 独立端口, 可与订阅凭据分开吊销)

@@ -86,14 +86,31 @@ def is_newer(candidate: str, base: str) -> bool:
     return parse_version(candidate) > parse_version(base)
 
 
-#: 发布清单影子验签日志 (Wave A): 通过/失败都只记录, 影子期不拦截升级流程。
+#: 发布清单验签日志 (强制/影子均记录): 落 data/release-signing.log。
 SIGNING_SHADOW_LOG = "release-signing.log"
-#: 同一 manifest 地址的影子验签结果缓存 (跨进程生命期只取一次, 值 None=清单不存在/取不到)。
+#: 同一 manifest 地址的验签结果缓存 (跨进程生命期; 强制模式按路径校验资产不跳过)。
 _SHADOW_MANIFEST_SEEN: dict[str, bool | None] = {}
 
 
+def signing_mode(state: dict | None = None) -> str:
+    """当前生效的发布签名验证模式 ('enforce' 默认强制 | 'shadow' 紧急降级)。."""
+    from . import release_signing  # noqa: PLC0415
+
+    return release_signing.effective_mode(state)
+
+
+def rollback_guidance(from_version: str = "") -> str:
+    """签名校验拦截时面向运维的人话回滚与应急逃生指引。."""
+    ver = (from_version or current_version()).lstrip("vV")
+    return (
+        f"当前版本 (v{ver}) 未被改动。请确认目标 Release 已上传合法签名清单, "
+        f"或执行回滚/锁定命令: ZP_REF=v{ver} bash upgrade.sh; "
+        "确需紧急降级时可在本地配置将 release_signing.mode 临时设为 shadow (记入审计日志)。"
+    )
+
+
 def _shadow_log(message: str) -> None:
-    """记一条发布清单影子验签日志: 落 data/release-signing.log + stderr; 任何异常吞掉。."""
+    """记一条发布清单验签日志: 落 data/release-signing.log + stderr; 任何异常吞掉。."""
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} [release-signing] {message}"
     try:
         data_dir = paths()["data_dir"]
@@ -106,11 +123,71 @@ def _shadow_log(message: str) -> None:
         print(line, file=sys.stderr)  # noqa: T201
 
 
-def shadow_verify_manifest(manifest: dict | None, *, source: str = "") -> bool | None:
-    """影子期验签 (Wave A): 验签通过/失败都只记日志, 永不抛错、绝不拦截任何升级流程。.
+def _fetch_manifest_json(url: str, timeout: int = 8) -> dict | None:
+    """从指定 URL 拉取 manifest.json 并解析为 dict; 失败返回 None。."""
+    if not url:
+        return None
+    try:
+        request = urllib.request.Request(  # noqa: S310
+            url, headers={"User-Agent": f"ZeroProxy/{__version__}"},
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+            raw = response.read(256 * 1024)
+        parsed = json.loads(raw.decode("utf-8", "replace"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
 
-    返回 True/False; manifest 缺失或不是 dict 时返回 None 且不写日志 (无清单 = 行为不变)。
+
+def verify_release_asset(
+    asset_url: str,
+    asset_name: str,
+    asset_path: str | os.PathLike[str],
+    *,
+    mode: str | None = None,
+    timeout: int = 8,
+) -> tuple[bool, str, dict | None]:
+    """对 Release 下载产物执行 Ed25519 清单验签 + 资产 SHA-256 核对 (默认强制 fail-closed)。.
+
+    返回 (允许放行, 人话说明, 通过验签的 manifest 或 None)。
+    - enforce (默认): 清单缺失 / 未知公钥 / 签名无效 / 资产摘要不匹配一律拒绝 (False)。
+    - shadow (应急逃生): 仅记日志不拦截 (True), 保留应急恢复通道。
     """
+    from . import release_signing  # noqa: PLC0415
+
+    eff_mode = (mode or signing_mode()).strip().lower()
+    if eff_mode not in release_signing.VALID_MODES:
+        eff_mode = release_signing.MODE_ENFORCE
+
+    url = manifest_url_for(asset_url)
+    manifest = _fetch_manifest_json(url, timeout=timeout) if url else None
+    ok, code, reason = release_signing.verify_asset_detailed(
+        manifest, asset_name, os.fspath(asset_path),
+    )
+    tag_info = (
+        f"key_id={manifest.get('key_id')!r} version={manifest.get('version')!r}"
+        if isinstance(manifest, dict)
+        else "manifest=missing"
+    )
+    where = f" 来源={url}" if url else ""
+    if ok:
+        _shadow_log(f"manifest 验签通过 ({asset_name}; {tag_info}{where}) [{eff_mode}]")
+        return True, reason, manifest
+    if eff_mode == release_signing.MODE_SHADOW:
+        _shadow_log(
+            f"manifest 验签失败 ({asset_name}; {code}: {reason}; {tag_info}{where})"
+            " —— 影子模式不拦截, 下载/升级流程照常继续",
+        )
+        return True, f"{reason} (影子模式未拦截)", None
+    _shadow_log(
+        f"manifest 验签失败 ({asset_name}; {code}: {reason}; {tag_info}{where})"
+        " —— 强制模式已拒绝安装",
+    )
+    return False, f"发布签名校验未通过: {reason}", None
+
+
+def shadow_verify_manifest(manifest: dict | None, *, source: str = "") -> bool | None:
+    """影子期验签钩子 (保留向后兼容): 验签通过/失败都只记日志, 永不抛错。."""
     if not isinstance(manifest, dict):
         return None
     from . import release_signing  # noqa: PLC0415
@@ -137,27 +214,14 @@ def manifest_url_for(asset_url: str) -> str:
 
 
 def shadow_check_release_manifest(asset_url: str, timeout: int = 8) -> bool | None:
-    """Release 资产下载后的影子验签钩子: 取同目录 manifest.json 验签记日志 (只记录不拦截)。.
-
-    下载/解析失败或清单不存在一律返回 None (行为不变); 同一清单地址只取一次。
-    绝不抛出、绝不阻断调用方 —— 影子期升级/下载流程照旧继续。
-    """
+    """Release 资产下载后的影子验签钩子 (保留向后兼容): 取同目录 manifest.json 验签记日志。."""
     url = manifest_url_for(asset_url)
     if not url:
         return None
     if url in _SHADOW_MANIFEST_SEEN:
         return _SHADOW_MANIFEST_SEEN[url]
-    manifest: object = None
-    try:
-        request = urllib.request.Request(  # noqa: S310
-            url, headers={"User-Agent": f"ZeroProxy/{__version__}"},
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
-            raw = response.read(256 * 1024)
-        manifest = json.loads(raw.decode("utf-8", "replace"))
-    except Exception:  # noqa: BLE001 - 影子钩子永不抛错 (含假响应 StopIteration)
-        manifest = None
-    result = shadow_verify_manifest(manifest if isinstance(manifest, dict) else None, source=url)
+    manifest = _fetch_manifest_json(url, timeout=timeout)
+    result = shadow_verify_manifest(manifest, source=url)
     _SHADOW_MANIFEST_SEEN[url] = result
     return result
 
@@ -401,6 +465,7 @@ def status(force: bool = False, timeout: int = 8) -> dict:  # noqa: FBT001, FBT0
         "cache_hit": hit_cache,  # 命中缓存 = 刚检查过, 前端可显示"上次检查时间"
         "running": is_running(),
         "stale_queued": stale_queued(),
+        "signing_mode": signing_mode(),
         "last": _read_status(),
         "log_tail": _log_tail(),
     }
@@ -452,6 +517,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
         )
 
     os.makedirs(os.path.dirname(paths()["update_log"]), exist_ok=True)  # noqa: PTH103, PTH120
+    eff_signing_mode = signing_mode()
     job_doc = {
         "state": "queued",
         "from": current_version(),
@@ -461,6 +527,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
         "finished_at": 0,
         "rolled_back": False,
         "core": bool(core),
+        "signing_mode": eff_signing_mode,
         "message": f"升级任务已排队{core_note}",
         "steps": [],
     }
@@ -473,7 +540,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
 
     unit = f"zeroproxy-update-{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     homedir = os.path.dirname(script)  # noqa: PTH120
-    # 把面板自己的仓库 / 分支设置透传给升级脚本, fork 或指定 tag 部署的机器升级时不会跑偏
+    # 把面板自己的仓库 / 分支 / 签名模式透传给升级脚本, fork 或指定 tag 部署的机器升级时不会跑偏
     runner_env = {
         **os.environ,
         "ZP_HOME": homedir,
@@ -482,6 +549,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
         "ZP_REF": DEFAULT_REF,
         "ZP_SELF_DIR": os.path.dirname(staged),  # noqa: PTH120
         "ZP_UPDATE_CORE": "1" if core else "0",
+        "ZP_SIGNING_MODE": eff_signing_mode,
     }
     runner = shutil.which("systemd-run")
     if runner:
@@ -502,6 +570,7 @@ def start(trigger: str = "panel", timeout: int = 30, core: bool = False) -> tupl
             f"--setenv=ZP_REF={DEFAULT_REF}",
             f"--setenv=ZP_SELF_DIR={os.path.dirname(staged)}",  # noqa: PTH120
             f"--setenv=ZP_UPDATE_CORE={'1' if core else '0'}",
+            f"--setenv=ZP_SIGNING_MODE={eff_signing_mode}",
             "/bin/bash",
             staged,
         ]

@@ -316,6 +316,45 @@ fetch_zp_sums() {
   return 1
 }
 
+# fetch_release_manifest <输出文件> <版本号>: 从 Release 拉取离线 Ed25519 签名清单 manifest.json
+fetch_release_manifest() {
+  local out="$1" ver="$2" prefix url
+  ver="${ver#v}"
+  ver="${ver#V}"
+  [ -n "$ver" ] || return 1
+  for prefix in "${GH_MIRRORS[@]}"; do
+    url="$prefix/$ZP_REPO/releases/download/v$ver/manifest.json"
+    rm -f "$out"
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --connect-timeout 10 --max-time 60 -o "$out" "$url" 2>/dev/null \
+        && [ -s "$out" ] && return 0
+    else
+      wget -q --timeout=60 --tries=1 -O "$out" "$url" 2>/dev/null \
+        && [ -s "$out" ] && return 0
+    fi
+  done
+  rm -f "$out"
+  return 1
+}
+
+# resolve_signing_mode: 读取本地签名策略 (默认 enforce; 仅显式 shadow 才降级)
+resolve_signing_mode() {
+  if [ "${ZP_SIGNING_MODE:-}" = "shadow" ] || [ "${ZP_SIGNING_MODE:-}" = "enforce" ]; then
+    printf '%s' "$ZP_SIGNING_MODE"
+    return 0
+  fi
+  local py mode=""
+  py="$(state_python)"
+  if [ -n "$py" ] && [ -f "$ZP_HOME/zeroproxy/release_signing.py" ]; then
+    mode="$(PYTHONPATH="$ZP_HOME" "$py" -m zeroproxy.release_signing mode --state-file "$STATE_FILE" 2>/dev/null || true)"
+  fi
+  if [ "$mode" = "shadow" ]; then
+    printf 'shadow'
+  else
+    printf 'enforce'
+  fi
+}
+
 # fetch_gh_asset <github.com 之后的路径> <输出>: 内核 / 复核产物走 GH_MIRRORS (自建反代优先)
 fetch_gh_asset() {
   local path="$1" out="$2" prefix
@@ -443,7 +482,7 @@ json_array() { # json_array <字符串...> → ["a","b"]
 #: 这次升级会依次做哪些事 —— 面板拿它渲染"待执行 / 进行中 / 已完成"的步骤清单。
 #: 名字必须和下面 add_step 用的一字不差, 否则面板对不上号。
 build_plan() {
-  PLAN=("备份代码与 state.json" "下载新版本代码" "安装新代码" "同步 Python 依赖" "重载 systemd 单元" "安装证书续期钩子")
+  PLAN=("备份代码与 state.json" "下载新版本代码" "验证发布签名" "安装新代码" "同步 Python 依赖" "重载 systemd 单元" "安装证书续期钩子")
   # 终端快捷命令: 只有 root 装得了 (/usr/local/bin) —— 条件必须与下面执行处**完全一致**,
   # 否则计划清单与实际步骤对不上 (面板的"待执行/已完成"清单就会错位)
   if [ "$(id -u)" -eq 0 ] && [ -x "$VENV/bin/python" ]; then
@@ -801,6 +840,44 @@ TO_VERSION="$(read_version "$SRC_DIR/backend/zeroproxy/__init__.py")"
 TO_VERSION="${TO_VERSION:-unknown}"
 ok "代码已就绪 (v$FROM_VERSION → v$TO_VERSION)"
 add_step true "下载新版本代码" "v$FROM_VERSION → v$TO_VERSION ($ZP_REPO @ $ZP_REF)"
+
+# ---------- 2.5 验证 Ed25519 发布签名 (Wave B 强制 fail-closed) ----------
+# 使用本机已安装的受信任 release_signing.py（绝不用刚下载未验签的新代码自验），
+# 校对 Release manifest.json 的 Ed25519 签名 + SHA256SUMS 摘要；失败在 MUTATED=1 前中止。
+begin_step "验证发布签名"
+SIGNING_MODE="$(resolve_signing_mode)"
+if [ "${ZP_ALLOW_UNVERIFIED:-0}" = "1" ]; then
+  warn "ZP_ALLOW_UNVERIFIED=1: 跳过 Ed25519 发布签名验证 (不推荐)"
+  add_step true "验证发布签名" "已通过 ZP_ALLOW_UNVERIFIED=1 跳过"
+else
+  _rollback_hint="当前版本（v${FROM_VERSION}）未被改动；如需锁定或回滚已签名版本，请执行：ZP_REF=v${FROM_VERSION} bash upgrade.sh（紧急逃生可将本地 state.json 的 release_signing.mode 临时设为 shadow）。"
+  _sig_py="$(state_python)"
+  rm -f /tmp/zp.manifest.json
+  _sig_ok=0
+  _sig_reason=""
+  if [ -z "$_sig_py" ] || [ ! -f "$ZP_HOME/zeroproxy/release_signing.py" ]; then
+    _sig_reason="本机缺少 release_signing.py 验签模块"
+  elif ! fetch_release_manifest /tmp/zp.manifest.json "$TO_VERSION"; then
+    _sig_reason="发布签名清单（v${TO_VERSION}/manifest.json）缺失或无法下载"
+  else
+    if _sig_out="$(PYTHONPATH="$ZP_HOME" "$_sig_py" -m zeroproxy.release_signing verify-file \
+        --manifest /tmp/zp.manifest.json --asset-name SHA256SUMS --asset-file /tmp/zp.SHA256SUMS 2>&1)"; then
+      _sig_ok=1
+    else
+      _sig_reason="$(printf '%s' "$_sig_out" | tr '\n\r\t' '   ' | zp_clip 160)"
+    fi
+  fi
+  rm -f /tmp/zp.manifest.json
+  if [ "$_sig_ok" = "1" ]; then
+    ok "Ed25519 发布签名校验通过 (v$TO_VERSION · mode=$SIGNING_MODE)"
+    add_step true "验证发布签名" "Ed25519 验签通过 (v$TO_VERSION)"
+  elif [ "$SIGNING_MODE" = "shadow" ]; then
+    warn "Ed25519 发布签名未通过（${_sig_reason}）—— 当前处于 shadow 紧急降级模式，放行继续升级"
+    add_step true "验证发布签名" "影子降级放行（${_sig_reason}）"
+  else
+    fail "Ed25519 发布签名校验失败：${_sig_reason} —— 已拒绝升级。${_rollback_hint}"
+  fi
+fi
 
 # ---------- 3. 替换代码 ----------
 step_log "安装新代码 → $ZP_HOME ..."

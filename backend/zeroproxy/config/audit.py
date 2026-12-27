@@ -75,6 +75,8 @@ AUDIT_ACTIONS: dict[str, tuple[str, str]] = {
     "restore": ("从备份恢复", "data"),
     "handoff_ip_mismatch": ("交接票据来源 IP 不符", "auth"),
     "update": ("升级面板", "system"),
+    "release_signing_mode": ("切换发布签名模式", "system"),
+    "release_signing_blocked": ("发布签名验签拦截", "system"),
     "renew_cert": ("证书续期", "system"),
     "cert_auto_renew": ("自动续期证书", "system"),
     "audit_clear": ("清空操作记录", "data"),
@@ -98,12 +100,12 @@ AUDIT_CATEGORIES: dict[str, str] = {
 }
 
 #: 失败的动作: 除了 `*_failed` 这个约定, 还有这几个写法不规则的。
-AUDIT_FAILING = {"login_failed", "geodata_update_failed", "chain_quic_pin_blocked"}
+AUDIT_FAILING = {"login_failed", "geodata_update_failed", "chain_quic_pin_blocked", "release_signing_blocked"}
 
 #: 不可逆 / 影响面大的动作: 面板上单独标一下, 方便回看"谁动过这一下"。
 #: 设备被移除 = 那台机器上的代理立刻失效 (不能靠"再装一次"恢复), 值得单独标出来。
 AUDIT_RISK = {
-    "setup", "restore", "update", "logout_all", "session_revoke",
+    "setup", "restore", "update", "release_signing_mode", "logout_all", "session_revoke",
     "account_update", "account_update_cli", "domain_change", "subscription_rotate",
     "totp_disable", "totp_recovery_regen", "totp_reset_cli",
     "chain_delete", "audit_clear", "device_remove",

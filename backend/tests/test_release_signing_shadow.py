@@ -146,8 +146,13 @@ def _fake_dmg_bytes() -> bytes:
 def test_tampered_manifest_does_not_block_mac_app_download(
     home: Any, monkeypatch: Any,  # noqa: ANN401
 ) -> None:
-    """篡改清单: 影子验签失败只记日志 —— 下载流程照常返回安装包 (影子期不拦截)。."""
+    """逃生开关 shadow 模式下: 篡改清单只记日志不拦截下载; 默认 enforce 见 test_release_signing_enforce.py。."""
+    from zeroproxy import config  # noqa: PLC0415
     from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
+
+    state = config.load_state()
+    state["release_signing"] = {"mode": "shadow"}
+    config.save_state(state)
 
     private, trusted = _ephemeral_key()
     tampered = dict(_signed_manifest(private), version="9.9.9")
