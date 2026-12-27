@@ -3,6 +3,8 @@ import Foundation
 struct MacAppReleaseInfo: Decodable, Equatable {
     let version: String
     let download_path: String?
+    let manifest_path: String?
+    let asset_name: String?
     let sha256: String?
 }
 
@@ -189,7 +191,7 @@ final class PanelClient {
     }
 
     func fetchLatestMacApp(credential: DeviceCredential) async throws -> MacAppReleaseInfo {
-        guard let url = URL(string: "\(credential.panelURL)/c/mac/app/latest?device=\(credential.deviceId)") else {
+        guard let url = URL(string: "\(credential.panelURL)/c/mac/app/latest?device=\(credential.deviceId)&arch=\(Self.cpuArch())") else {
             throw ClientError.badURL
         }
         var req = URLRequest(url: url)
@@ -200,6 +202,24 @@ final class PanelClient {
         let (data, resp) = try await session.data(for: req)
         try validateHTTP(resp: resp, data: data)
         return try JSONDecoder().decode(MacAppReleaseInfo.self, from: data)
+    }
+
+    func fetchReleaseManifest(credential: DeviceCredential, manifestPath: String? = nil) async throws -> Data {
+        let rawPath = (manifestPath ?? "/c/mac/app/manifest").trimmingCharacters(in: .whitespacesAndNewlines)
+        let safePath = rawPath.hasPrefix("/c/mac/") && !rawPath.contains("..") && !rawPath.contains("://")
+            ? rawPath
+            : "/c/mac/app/manifest"
+        guard let url = URL(string: "\(credential.panelURL)\(safePath)?device=\(credential.deviceId)&arch=\(Self.cpuArch())") else {
+            throw ClientError.badURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(credential.secret)", forHTTPHeaderField: "Authorization")
+
+        let session = makeSession(insecure: credential.insecureTLS, timeout: 15)
+        let (data, resp) = try await session.data(for: req)
+        try validateHTTP(resp: resp, data: data)
+        return data
     }
 
     private func validateHTTP(resp: URLResponse, data: Data) throws {

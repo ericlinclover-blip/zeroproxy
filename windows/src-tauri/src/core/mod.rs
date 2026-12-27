@@ -5,6 +5,7 @@ pub mod config_patch;
 pub mod credential;
 pub mod pairing;
 pub mod phase;
+pub mod release_signing;
 pub mod routing;
 pub mod strings;
 pub mod updater;

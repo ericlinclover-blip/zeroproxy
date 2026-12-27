@@ -483,10 +483,14 @@ final class ConnectionController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             do {
+                let manifestData = try? await self.panelClient.fetchReleaseManifest(credential: cred)
+                let targetAsset = "ZeroProxy-macOS-\(PanelClient.cpuArch()).zip"
                 let staged = try await self.updater.downloadAndVerify(
                     credential: cred,
                     downloadPath: path,
-                    expectedSha256: self.availableUpdateSha256
+                    expectedSha256: self.availableUpdateSha256,
+                    manifestData: manifestData,
+                    assetName: targetAsset
                 ) { [weak self] frac in
                     Task { @MainActor in
                         guard let self else { return }

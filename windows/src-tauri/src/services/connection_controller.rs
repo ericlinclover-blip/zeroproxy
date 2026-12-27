@@ -146,8 +146,10 @@ pub struct ConnectionController {
     /// (connect_internal_locked / disconnect_internal) 不再取锁; hot_reload
     /// 成功后的 refresh 移到锁外 (refresh→recover 要再取锁)。
     op_lock: tokio::sync::Mutex<()>,
-    /// P1-29: 服务端 /c/windows/app/latest 返回的期望 SHA-256。
+    /// P1-29 + Wave B: 服务端 /c/windows/app/latest 返回的期望 SHA-256 与签名清单。
     available_update_sha256: Mutex<Option<String>>,
+    available_update_manifest: Mutex<Option<serde_json::Value>>,
+    available_update_manifest_path: Mutex<Option<String>>,
     /// Phase A 零断流热切: 跟踪结构化配置版本与已应用的 ai_hint epoch。
     last_structural_rev: Mutex<String>,
     last_applied_hint_epoch: Mutex<i64>,
@@ -176,6 +178,8 @@ impl ConnectionController {
             shutdown: Arc::clone(&shutdown),
             op_lock: tokio::sync::Mutex::new(()),
             available_update_sha256: Mutex::new(None),
+            available_update_manifest: Mutex::new(None),
+            available_update_manifest_path: Mutex::new(None),
             last_structural_rev: Mutex::new(String::new()),
             last_applied_hint_epoch: Mutex::new(0),
         };
@@ -1231,6 +1235,14 @@ impl ConnectionController {
                     .available_update_sha256
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = windows_app.sha256.clone();
+                *self
+                    .available_update_manifest
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = windows_app.manifest.clone();
+                *self
+                    .available_update_manifest_path
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = windows_app.manifest_path.clone();
                 state.set_update_state(
                     app,
                     UpdateState::Available {
@@ -1268,6 +1280,14 @@ impl ConnectionController {
                         .available_update_sha256
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = info.sha256.clone();
+                    *self
+                        .available_update_manifest
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = info.manifest.clone();
+                    *self
+                        .available_update_manifest_path
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = info.manifest_path.clone();
                     state.set_update_state(
                         app,
                         UpdateState::Available {
@@ -1343,9 +1363,34 @@ impl ConnectionController {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let cached_manifest = self
+            .available_update_manifest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let manifest_path = self
+            .available_update_manifest_path
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let client = PanelClient::new(cred.insecure_tls);
+        let manifest = match cached_manifest {
+            Some(m) => Some(m),
+            None => client
+                .fetch_release_manifest(&cred, manifest_path.as_deref())
+                .await
+                .ok(),
+        };
+        let signing_mode = crate::core::release_signing::effective_signing_mode(None);
         match client
-            .download_update_installer(&cred, &download_path, expected_sha256.as_deref(), &dest)
+            .download_update_installer(
+                &cred,
+                &download_path,
+                expected_sha256.as_deref(),
+                manifest.as_ref(),
+                signing_mode,
+                &dest,
+            )
             .await
         {
             Ok(()) => {

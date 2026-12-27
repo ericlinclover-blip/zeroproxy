@@ -111,15 +111,28 @@ final class AppUpdater {
     }
 
     /// Downloads, extracts, and verifies the updated `.app` into a staging directory.
+    /// Enforces Ed25519 manifest signature & asset SHA-256/size verification (fail-closed by default).
     /// Returns `(stagingRoot, stagedAppURL)` ready for atomic handoff.
     func downloadAndVerify(
         credential: DeviceCredential,
         downloadPath: String,
         expectedSha256: String? = nil,
+        manifestData: Data? = nil,
+        assetName: String? = nil,
+        signingMode: ReleaseSigning.SigningMode = ReleaseSigning.effectiveMode(),
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> (stagingRoot: URL, stagedApp: URL) {
         let path = downloadPath.hasPrefix("/") ? downloadPath : "/\(downloadPath)"
         guard Self.isValidDownloadPath(path) else { throw UpdateError.badURL }
+        let targetAsset = assetName ?? "ZeroProxy-macOS-\(PanelClient.cpuArch()).zip"
+        // Wave B: 下载前即强制校对 Ed25519 签名清单 (fail-closed), 清单缺失/无效直接拒绝
+        if case .failure(let sigErr) = ReleaseSigning.preflight(
+            manifestData: manifestData,
+            assetName: targetAsset,
+            mode: signingMode
+        ) {
+            throw UpdateError.verificationFailed(sigErr.localizedDescription)
+        }
         let urlStr = "\(credential.panelURL)\(path)?device=\(credential.deviceId)&arch=\(PanelClient.cpuArch())"
         guard let url = URL(string: urlStr) else { throw UpdateError.badURL }
 
@@ -193,8 +206,19 @@ final class AppUpdater {
         }
         onProgress(1.0)
 
-        // P1-29: 若服务端下发了 SHA-256 摘要, 强制执行流式摘要比对
+        // Wave B: 下载后强制核对 Ed25519 签名清单与资产实际 SHA-256 / 大小
         let actualSha = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        if case .failure(let sigErr) = ReleaseSigning.verifyAsset(
+            manifestData: manifestData,
+            assetName: targetAsset,
+            actualSha256: actualSha,
+            actualSize: received,
+            mode: signingMode
+        ) {
+            try? FileManager.default.removeItem(at: stagingRoot)
+            throw UpdateError.verificationFailed(sigErr.localizedDescription)
+        }
+        // P1-29: 若服务端另行下发了 SHA-256 摘要, 同样比对一致
         if let want = expectedSha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
            !want.isEmpty {
             guard want.count == 64, actualSha == want else {

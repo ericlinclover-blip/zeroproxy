@@ -43,13 +43,19 @@ pub fn sanitize_download_path(path: &str) -> Result<&str, PanelError> {
 }
 
 /// 心跳/更新接口里的客户端版本元数据 (Mac: MacAppReleaseInfo)。
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct AppReleaseInfo {
     pub version: String,
     #[serde(default)]
     pub download_path: Option<String>,
     #[serde(default)]
+    pub manifest_path: Option<String>,
+    #[serde(default)]
+    pub asset_name: Option<String>,
+    #[serde(default)]
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub manifest: Option<Value>,
 }
 
 /// Phase A: 端侧心跳上报的单节点聚合指标 (仅节点级延迟与失败率, 绝不含域名或源连接明细)。
@@ -334,19 +340,57 @@ impl PanelClient {
         serde_json::from_value(value).map_err(|e| PanelError::Transport(e.to_string()))
     }
 
-    /// P1-29: GET {panel}{download_path}?device=<id> —— 流式分块下载 Windows 安装包 (不整包进内存),
-    /// 实时限额 <= 256 MiB、校验 PE 魔数 (MZ), 并在提供 expected_sha256 时严格校验 SHA-256。
+    /// GET /c/windows/app/manifest —— 拉取经维护者 Ed25519 签名的发布清单。
+    pub async fn fetch_release_manifest(
+        &self,
+        credential: &DeviceCredential,
+        manifest_path: Option<&str>,
+    ) -> Result<Value, PanelError> {
+        let raw_path = manifest_path.unwrap_or("/c/windows/app/manifest");
+        let safe_path = sanitize_download_path(raw_path)?;
+        let sep = if safe_path.contains('?') { '&' } else { '?' };
+        let url = format!(
+            "{}{}{}device={}",
+            credential.panel_url,
+            safe_path,
+            sep,
+            crate::core::credential::pct_encode_path_segment(&credential.device_id)
+        );
+        let resp = self
+            .shared_client()?
+            .get(&url)
+            .timeout(Duration::from_secs(15))
+            .header("Authorization", format!("Bearer {}", credential.secret))
+            .send()
+            .await
+            .map_err(|e| PanelError::Transport(e.to_string()))?;
+        validate(resp).await
+    }
+
+    /// P1-29 + Wave B: GET {panel}{download_path}?device=<id> —— 流式分块下载 Windows 安装包,
+    /// 下载前/后强制执行 Ed25519 签名清单验签与资产 SHA-256/大小校验 (默认 fail-closed)。
     pub async fn download_update_installer(
         &self,
         credential: &DeviceCredential,
         download_path: &str,
         expected_sha256: Option<&str>,
+        manifest: Option<&Value>,
+        signing_mode: crate::core::release_signing::SigningMode,
         dest: &Path,
     ) -> Result<(), PanelError> {
+        use crate::core::release_signing;
         use sha2::{Digest, Sha256};
         use std::io::Write;
 
         let safe_path = sanitize_download_path(download_path)?;
+        release_signing::preflight_asset(
+            manifest,
+            release_signing::WINDOWS_ASSET_NAME,
+            signing_mode,
+            None,
+            None,
+        )
+        .map_err(PanelError::Transport)?;
         let sep = if safe_path.contains('?') { '&' } else { '?' };
         let url = format!(
             "{}{}{}device={}",
@@ -433,20 +477,32 @@ impl PanelClient {
             ));
         }
 
+        let actual_sha = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+
+        if let Err(e) = release_signing::verify_asset_digest(
+            manifest,
+            release_signing::WINDOWS_ASSET_NAME,
+            &actual_sha,
+            total as u64,
+            signing_mode,
+            None,
+            None,
+        ) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(PanelError::Transport(e));
+        }
+
         if let Some(want_raw) = expected_sha256 {
             let want = want_raw.trim().to_ascii_lowercase();
-            if !want.is_empty() {
-                let actual = hasher
-                    .finalize()
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>();
-                if want.len() != 64 || actual != want {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(PanelError::Transport(
-                        "更新安装包 SHA-256 完整性校验不匹配".to_string(),
-                    ));
-                }
+            if !want.is_empty() && (want.len() != 64 || actual_sha != want) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(PanelError::Transport(
+                    "更新安装包 SHA-256 完整性校验不匹配".to_string(),
+                ));
             }
         }
 
@@ -643,22 +699,39 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let client = PanelClient::new(false);
 
-        // 1) SHA-256 匹配应落盘成功
+        // 1) shadow 降级模式下 SHA-256 匹配应落盘成功
         rt.block_on(client.download_update_installer(
             &cred,
             "/c/windows/app/download",
             Some(&good_sha),
+            None,
+            crate::core::release_signing::SigningMode::Shadow,
             &dest,
         ))
         .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), payload);
 
-        // 2) SHA-256 不匹配必须拒绝且不覆盖目标
+        // 2) enforce 模式下缺少签名清单直接 fail-closed 拒绝（不下载不落盘）
+        let unsigned_dest = tmp.path().join("unsigned.exe");
+        let unsigned_err = rt.block_on(client.download_update_installer(
+            &cred,
+            "/c/windows/app/download",
+            Some(&good_sha),
+            None,
+            crate::core::release_signing::SigningMode::Enforce,
+            &unsigned_dest,
+        ));
+        assert!(unsigned_err.is_err());
+        assert!(!unsigned_dest.exists());
+
+        // 3) SHA-256 不匹配必须拒绝且不覆盖目标
         let bad_dest = tmp.path().join("bad.exe");
         let err = rt.block_on(client.download_update_installer(
             &cred,
             "/c/windows/app/download",
             Some(&"0".repeat(64)),
+            None,
+            crate::core::release_signing::SigningMode::Shadow,
             &bad_dest,
         ));
         assert!(err.is_err());
