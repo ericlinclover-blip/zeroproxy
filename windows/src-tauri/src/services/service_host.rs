@@ -32,6 +32,10 @@ const ALLOWED_TOP_LEVEL_KEYS: &[&str] = &[
     "route",
     "experimental",
     "ntp",
+    // sing-box 1.14+ (面板 ?format=singbox-next): 顶层 http_clients +
+    // route.default_http_client, 缺此键 Windows 1.0.11 连接报
+    // "安全策略拒绝未授权的顶层配置键: http_clients"。
+    "http_clients",
 ];
 
 /// 禁止出现或不得指向 work_dir 之外的本地文件系统字段名。
@@ -291,7 +295,7 @@ pub fn sanitize_service_config(raw: &[u8], work_dir: &Path) -> Result<Vec<u8>, S
     }
 
     // 6. 深度扫描其余段落 (dns / outbounds / ntp) 杜绝任意本地路径注入
-    for section in ["dns", "outbounds", "ntp"] {
+    for section in ["dns", "outbounds", "ntp", "http_clients"] {
         if let Some(val) = root.get(section) {
             check_no_forbidden_fs_fields(val, section)?;
         }
@@ -3069,6 +3073,23 @@ mod tests {
         // 6) 未授权顶层键
         let unknown_top = json!({ "services": [] });
         assert!(sanitize_service_config(&serde_json::to_vec(&unknown_top).unwrap(), work).is_err());
+
+        // 7) sing-box 1.14 面板真实生成形态: http_clients + route.default_http_client 放行
+        let next_gen = json!({
+            "log": {"level": "info"},
+            "http_clients": [{"tag": "bootstrap-direct"}],
+            "route": {"default_http_client": "bootstrap-direct", "rules": [],
+                      "rule_set": [{"type": "remote", "tag": "ads",
+                                    "url": "https://example.com/ads.srs"}]},
+            "experimental": {"cache_file": {"enabled": true}},
+        });
+        let clean = sanitize_service_config(&serde_json::to_vec(&next_gen).unwrap(), work).unwrap();
+        let clean: Value = serde_json::from_slice(&clean).unwrap();
+        assert_eq!(clean["http_clients"], json!([{"tag": "bootstrap-direct"}]));
+        assert_eq!(clean["route"]["default_http_client"], "bootstrap-direct");
+        // http_clients 内嵌危险本地路径仍须拒绝
+        let evil = json!({"http_clients": [{"tag": "x", "certificate_path": "C:\\\\Windows\\\\win.ini"}]});
+        assert!(sanitize_service_config(&serde_json::to_vec(&evil).unwrap(), work).is_err());
 
         // 7) 非 JSON
         assert!(sanitize_service_config(b"not-json", work).is_err());

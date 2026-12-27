@@ -6136,3 +6136,9 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 ### 8.237 v5.6.5: 双端修复合版 (Mac 1.3.20 / Windows 1.0.11) (2026-12-28)
 - **Grad Build 双端修复 (27fa65c)**: Mac 8 文件 (ConnectionController / SingBoxEngine / SystemProxyManager / UI / 测试) + Windows 9 文件 (routing / strings / connection_controller / engine_runner / pairing_flow / singbox_engine / state / UI) 合版, 门禁 cargo 142 / swift 71 / pytest 1073 全绿。
 - **版本**: 面板 5.6.4 → **5.6.5**；Mac 客户端 1.3.19 → **1.3.20**；Windows 客户端 1.0.10 → **1.0.11**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
+
+
+### 8.238 v5.6.6: http_clients 白名单紧急修复 (Mac 1.3.21 / Windows 1.0.12) (2026-12-28)
+- **Windows 修复**: `sanitize_service_config` 顶层白名单补 `http_clients` (sing-box 1.14, 面板 `?format=singbox-next` 生成), 并对 `http_clients` 深度扫描危险本地路径字段; `route.default_http_client` 随 `route` 放行。Mac 端核对无顶层白名单、原样透传, 加 `patchConfig` 透传回归钉。
+- **回归**: Rust `sanitize_config_rejects...` 含 1.14 真实形态 + evil 路径; Python `test_singbox_next_top_level_keys_accepted_by_windows_whitelist` 解析 Rust 白名单常量对服务端真实配置做子集断言; Swift `testPatchConfigPreservesSingBox14HTTPClients`。
+- **版本**: 面板 5.6.5 → **5.6.6**；Mac 客户端 1.3.20 → **1.3.21**；Windows 客户端 1.0.11 → **1.0.12**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。

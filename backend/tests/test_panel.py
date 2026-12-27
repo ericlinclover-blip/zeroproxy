@@ -973,6 +973,21 @@ def test_singbox_next_format_uses_http_client(client: Any, configured: Any) -> A
     assert profile["experimental"]["cache_file"]["enabled"] is True  # noqa: S101
 
 
+def test_singbox_next_top_level_keys_accepted_by_windows_whitelist(client: Any, configured: Any) -> Any:  # noqa: ANN401
+    """回归: singbox-next 顶层键必须在 Windows 白名单内 (Win 1.0.11 真机)."""
+    import re  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    profile = json.loads(_sub(client, configured, fmt="singbox-next").text)
+    src = (Path(__file__).parents[2] / "windows/src-tauri/src/services/service_host.rs").read_text()
+    m = re.search(r"const ALLOWED_TOP_LEVEL_KEYS[^=]*= &\[([^\]]*)\]", src, re.DOTALL)
+    assert m, "Windows 白名单常量未找到"  # noqa: S101
+    allowed = set(re.findall(r'"([^"]+)"', m.group(1)))
+    assert "http_clients" in allowed, "白名单缺 http_clients (1.14 顶层键)"  # noqa: S101
+    assert set(profile) <= allowed, f"服务端顶层键 {set(profile) - allowed} 未被 Windows 白名单放行"  # noqa: S101
+    assert profile["route"]["default_http_client"] == "bootstrap-direct"  # noqa: S101
+
+
 def test_routing_template_setting_persists_without_service_restart(client: Any, configured: Any) -> Any:  # noqa: ANN401
     """test_routing_template_setting_persists_without_service_restart。."""
     response = client.post("/api/settings", json={"template": "global"})

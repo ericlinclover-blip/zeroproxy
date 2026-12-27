@@ -38,6 +38,20 @@ final class Wave2BMacP1Tests: XCTestCase {
         XCTAssertEqual(select2["default"] as? String, "♻️ 自动选择")
     }
 
+    // 1.14: patchConfig 必须原样透传服务端 http_clients + route.default_http_client
+    // (Mac 无顶层白名单, 曾靠透传侥幸通过; 此钉防未来加白名单时漏放行)。
+    func testPatchConfigPreservesSingBox14HTTPClients() throws {
+        let engine = SingBoxEngine()
+        let raw = try JSONSerialization.data(withJSONObject: [
+            "http_clients": [["tag": "bootstrap-direct"]],
+            "route": ["default_http_client": "bootstrap-direct", "rules": []],
+            "outbounds": [],
+        ])
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: try engine.patchConfig(raw, panelHost: "", takeover: .smartProxy)) as? [String: Any])
+        XCTAssertEqual((obj["http_clients"] as? [[String: Any]])?.first?["tag"] as? String, "bootstrap-direct")
+        XCTAssertEqual((obj["route"] as? [String: Any])?["default_http_client"] as? String, "bootstrap-direct")
+    }
+
     // P1-22: TUN 与普通模式分离 cache_file 路径; isSingBoxCommand 防 PID 复用误杀
     func testTunSeparatesCachePathAndValidatesProcessCommand() throws {
         let engine = SingBoxEngine()
