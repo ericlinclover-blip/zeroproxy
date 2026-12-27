@@ -76,10 +76,18 @@ final class SystemProxyManager {
         }
     }
 
-    func enableSystemProxy(host: String = "127.0.0.1", port: Int, extraBypass: [String] = []) {
+    /// 回读校验：HTTP 代理必须已打开并指向本机 mixed 入站，否则界面会显示已连接但浏览仍直连。
+    static func endpointPointsTo(_ endpoint: ProxyEndpoint, host: String, port: Int) -> Bool {
+        endpoint.enabled
+            && endpoint.server.caseInsensitiveCompare(host) == .orderedSame
+            && endpoint.port == String(port)
+    }
+
+    @discardableResult
+    func enableSystemProxy(host: String = "127.0.0.1", port: Int, extraBypass: [String] = []) -> Bool {
         queue.sync {
             let services = activeNetworkServices()
-            guard !services.isEmpty else { return }
+            guard !services.isEmpty else { return false }
             // Capture the pre-existing configuration BEFORE we overwrite it — but only
             // for services we have not already taken over (a hot reload / network shift
             // re-enables what we already own; overwriting the snapshot would record our
@@ -94,22 +102,34 @@ final class SystemProxyManager {
 
             let bypass = Array(Set(bypassDomains + extraBypass)).sorted()
             let portStr = String(port)
+            var allOk = true
             for svc in services {
                 // P1-25: 启用静态系统代理期间暂停 PAC, 避免已有 PAC 架空静态代理。
-                _ = runNetworkSetup(["-setautoproxystate", svc, "off"])
-                _ = runNetworkSetup(["-setwebproxy", svc, host, portStr])
-                _ = runNetworkSetup(["-setsecurewebproxy", svc, host, portStr])
-                _ = runNetworkSetup(["-setsocksfirewallproxy", svc, host, portStr])
-                _ = runNetworkSetup(["-setwebproxystate", svc, "on"])
-                _ = runNetworkSetup(["-setsecurewebproxystate", svc, "on"])
-                _ = runNetworkSetup(["-setsocksfirewallproxystate", svc, "on"])
-                _ = runNetworkSetup(["-setproxybypassdomains", svc] + bypass)
+                allOk = runNetworkSetup(["-setautoproxystate", svc, "off"]).ok && allOk
+                allOk = runNetworkSetup(["-setwebproxy", svc, host, portStr]).ok && allOk
+                allOk = runNetworkSetup(["-setsecurewebproxy", svc, host, portStr]).ok && allOk
+                allOk = runNetworkSetup(["-setsocksfirewallproxy", svc, host, portStr]).ok && allOk
+                allOk = runNetworkSetup(["-setwebproxystate", svc, "on"]).ok && allOk
+                allOk = runNetworkSetup(["-setsecurewebproxystate", svc, "on"]).ok && allOk
+                allOk = runNetworkSetup(["-setsocksfirewallproxystate", svc, "on"]).ok && allOk
+                allOk = runNetworkSetup(["-setproxybypassdomains", svc] + bypass).ok && allOk
+                let web = readEndpoint(flag: "-getwebproxy", service: svc)
+                let secure = readEndpoint(flag: "-getsecurewebproxy", service: svc)
+                if !Self.endpointPointsTo(web, host: host, port: port)
+                    || !Self.endpointPointsTo(secure, host: host, port: port) {
+                    allOk = false
+                }
             }
+            return allOk
         }
     }
 
-    func disableSystemProxy() {
-        queue.sync { disableLocked() }
+    @discardableResult
+    func disableSystemProxy() -> Bool {
+        queue.sync {
+            disableLocked()
+            return activeServices.isEmpty
+        }
     }
 
     private func disableLocked() {

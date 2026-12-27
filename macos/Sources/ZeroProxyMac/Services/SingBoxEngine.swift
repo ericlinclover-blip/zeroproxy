@@ -8,6 +8,7 @@ final class SingBoxEngine {
         case startFailed(String)
         case privilegedCancelled
         case portOccupied(port: Int, owner: String?)
+        case proxyTakeoverFailed
 
         var errorDescription: String? {
             switch self {
@@ -23,7 +24,9 @@ final class SingBoxEngine {
                 if let owner, !owner.isEmpty {
                     return "本地代理端口 \(port) 正被「\(owner)」占用，请先关闭该程序后重试。"
                 }
-                return "本地代理端口 \(port) 仍被其他进程占用，请稍后重试或关闭冲突的代理软件。"
+                return "本地代理端口 \(port) 还在释放上一轮连接，请稍后再试。"
+            case .proxyTakeoverFailed:
+                return "系统代理接管失败，请检查网络设置后重试。"
             }
         }
     }
@@ -35,6 +38,11 @@ final class SingBoxEngine {
 
     let mixedPort = 2080
     let clashAPIPort = 19095
+    /// 本机 `net.inet.tcp.msl` 为 30s，TIME_WAIT 最长约 2×MSL。
+    /// 2026-12-27 真机：root sing-box 退出后，lo0 上一条已断开的 `2080↔对端` 套接字
+    /// （SS_NOFDREF | SS_ISDISCONNECTED）仍让 bind 连续失败超过 12s，而 `lsof -sTCP:LISTEN` 已看不到监听者。
+    /// 短等待会把「端口还在释放」误报成「被其他进程占用」。
+    static let runtimePortDrainTimeout: TimeInterval = 60
 
     private let workDir: URL
     private let configURL: URL
@@ -63,6 +71,8 @@ final class SingBoxEngine {
 
     var onTraffic: ((Int64, Int64) -> Void)?
     var onUnexpectedExit: ((Int32) -> Void)?
+    /// 旧核心已退出，但 2080 仍被上一轮连接占着、正在等待释放。
+    var onWaitingForPortDrain: (() -> Void)?
 
     private func withStateLock<T>(_ body: () -> T) -> T {
         stateLock.lock()
@@ -237,6 +247,15 @@ final class SingBoxEngine {
         dscacheutil -flushcache 2>/dev/null || true
         killall -HUP mDNSResponder 2>/dev/null || true
         """
+    }
+
+    /// 没有 LISTEN 进程，或占用者就是本客户端核心时，继续等端口排空，而不是立刻报冲突。
+    static func shouldKeepWaitingForPortDrain(owner: String?) -> Bool {
+        guard let owner else { return true }
+        let name = owner.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return true }
+        let lower = name.lowercased()
+        return lower.contains("sing-box") || lower.contains("zeroproxy")
     }
 
     /// 解析 `lsof -nP -iTCP:<port> -sTCP:LISTEN -F pc` 输出，提取占用端口的外部进程名。
@@ -429,13 +448,7 @@ final class SingBoxEngine {
             guard self.stop() else {
                 return .startFailed("旧核心仍在运行（可能取消了管理员授权），未启动新核心")
             }
-            let ports: [UInt16] = [UInt16(self.mixedPort), UInt16(self.clashAPIPort)]
-            if !Self.waitForLoopbackPortsAvailable(ports, timeout: 2.5) {
-                let busyPort = ports.first(where: { !Self.isLoopbackTCPPortAvailable($0) }) ?? UInt16(self.mixedPort)
-                let owner = self.inspectPortOwner(Int(busyPort))
-                return .portOccupied(port: Int(busyPort), owner: owner)
-            }
-            return nil
+            return self.awaitRuntimePorts()
         }.value
         if let prepError {
             throw prepError
@@ -538,16 +551,46 @@ final class SingBoxEngine {
         }
 
         if stopped {
-            // 等待 2080 / 19095 回环监听套接字彻底释放，避免紧随其后的模式切换撞 EADDRINUSE
+            // 进程已退出后，2080 上的已断开连接仍可能占着本地端口。这里只确认没有本客户端核心还活着；
+            // 真正等到可绑定由 start() 的 awaitRuntimePorts() 负责，避免断开和重连各等满 60s。
             let ports: [UInt16] = [UInt16(mixedPort), UInt16(clashAPIPort)]
-            if !Self.waitForLoopbackPortsAvailable(ports, timeout: 3.0) {
-                // 若仍有 ZeroProxy 自身 sing-box 进程存活占用端口，如实返回 false
-                if !findZeroProxySingBoxProcesses().isEmpty {
-                    stopped = false
-                }
+            if !Self.waitForLoopbackPortsAvailable(ports, timeout: 3.0),
+               !findZeroProxySingBoxProcesses().isEmpty {
+                stopped = false
             }
         }
         return stopped
+    }
+
+    /// 等到 2080 / 19095 可以重新 bind。
+    /// 若 1s 内已经能确认是别的程序在 LISTEN，立刻返回；否则继续等到核心退出后的残留连接排空。
+    private func awaitRuntimePorts() -> EngineError? {
+        let ports: [UInt16] = [UInt16(mixedPort), UInt16(clashAPIPort)]
+        if Self.waitForLoopbackPortsAvailable(ports, timeout: 1.0) {
+            return nil
+        }
+        if let blocked = firstForeignListener(on: ports) {
+            return blocked
+        }
+        onWaitingForPortDrain?()
+        if Self.waitForLoopbackPortsAvailable(ports, timeout: Self.runtimePortDrainTimeout) {
+            return nil
+        }
+        if let blocked = firstForeignListener(on: ports) {
+            return blocked
+        }
+        let busyPort = ports.first(where: { !Self.isLoopbackTCPPortAvailable($0) }) ?? UInt16(mixedPort)
+        return .portOccupied(port: Int(busyPort), owner: nil)
+    }
+
+    private func firstForeignListener(on ports: [UInt16]) -> EngineError? {
+        for port in ports where !Self.isLoopbackTCPPortAvailable(port) {
+            let owner = inspectPortOwner(Int(port))
+            if !Self.shouldKeepWaitingForPortDrain(owner: owner) {
+                return .portOccupied(port: Int(port), owner: owner)
+            }
+        }
+        return nil
     }
 
     struct ClientNodeMetric: Equatable {

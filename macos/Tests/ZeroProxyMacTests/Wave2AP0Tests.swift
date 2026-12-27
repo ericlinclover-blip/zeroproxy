@@ -36,6 +36,11 @@ final class Wave2AMacP0Tests: XCTestCase {
         XCTAssertTrue(SystemProxyManager.parseEnabledValue("true"))
         XCTAssertFalse(SystemProxyManager.parseEnabledValue("No"))
         XCTAssertFalse(SystemProxyManager.parseEnabledValue("0"))
+
+        let local = SystemProxyManager.ProxyEndpoint(enabled: true, server: "127.0.0.1", port: "2080")
+        XCTAssertTrue(SystemProxyManager.endpointPointsTo(local, host: "127.0.0.1", port: 2080))
+        XCTAssertFalse(SystemProxyManager.endpointPointsTo(local, host: "127.0.0.1", port: 7890))
+        XCTAssertFalse(SystemProxyManager.endpointPointsTo(off, host: "127.0.0.1", port: 2080))
     }
 
     // MARK: - P1-25: 空 bypass 用 Empty、自环 127.0.0.1:2080 过滤、PAC 解析

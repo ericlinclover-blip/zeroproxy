@@ -197,6 +197,7 @@ struct MenuBarView: View {
     private var heroActionHint: String {
         if controller.credential == nil { return str.tapToPair }
         if controller.phase.isActive { return str.tapToDisconnect }
+        if controller.waitingForPortDrain { return str.portDrainSubtitle }
         if controller.phase.isBusy { return str.subtitle(controller.phase) }
         return str.tapToConnect
     }

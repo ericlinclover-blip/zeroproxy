@@ -13,6 +13,8 @@ final class ConnectionController: ObservableObject {
     @Published var routingMode: RoutingMode = .smart
     @Published var takeoverMode: TakeoverMode = .smartProxy
     @Published var noticeBanner: String?
+    /// 切模式或重连时，旧核心已停但本地端口还在释放。
+    @Published var waitingForPortDrain = false
     @Published var rippleGeneration: Int = 0
     @Published var isSyncingConfig = false
     @Published var isProbing = false
@@ -138,6 +140,12 @@ final class ConnectionController: ObservableObject {
             self.telemetry.rateHistory = hist
         }
 
+        engine.onWaitingForPortDrain = { [weak self] in
+            Task { @MainActor in
+                self?.waitingForPortDrain = true
+            }
+        }
+
         engine.onUnexpectedExit = { [weak self] code in
             guard let self else { return }
             guard self.phase == .connected || self.phase == .reconnecting else { return }
@@ -180,7 +188,8 @@ final class ConnectionController: ObservableObject {
             guard !phase.isBusy else { return }
             let wasConnected = phase.isActive
             if wasConnected {
-                await disconnectInternal(silent: true)
+                let stopped = await disconnectInternal(silent: true)
+                guard stopped else { return }
             }
             phase = .pairing
             haptic(.generic)
@@ -250,6 +259,7 @@ final class ConnectionController: ObservableObject {
             return
         }
         phase = .connecting
+        waitingForPortDrain = false
         haptic(.alignment)
 
         do {
@@ -282,14 +292,17 @@ final class ConnectionController: ObservableObject {
             let mode = takeoverMode
             let engineRef = engine
             let extra = panelHost.isEmpty ? [] : [panelHost]
-            await Task.detached(priority: .userInitiated) {
+            let takeoverOk = await Task.detached(priority: .userInitiated) { () -> Bool in
                 if mode == .smartProxy {
-                    SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
-                } else {
-                    SystemProxyManager.shared.disableSystemProxy()
+                    return SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
                 }
+                return SystemProxyManager.shared.disableSystemProxy()
             }.value
+            if !takeoverOk {
+                throw SingBoxEngine.EngineError.proxyTakeoverFailed
+            }
 
+            waitingForPortDrain = false
             telemetry = TelemetrySnapshot(connectedSince: Date())
             phase = .connected
             rippleGeneration &+= 1
@@ -305,6 +318,7 @@ final class ConnectionController: ObservableObject {
                 await self.sendHeartbeatTick()
             }
         } catch {
+            waitingForPortDrain = false
             let engineRef = engine
             await Task.detached(priority: .userInitiated) {
                 SystemProxyManager.shared.disableSystemProxy()
@@ -339,10 +353,23 @@ final class ConnectionController: ObservableObject {
         // admin round-trip + port release wait. Run it OFF the main actor so
         // the .disconnecting animation keeps ticking and timers cannot race.
         let engineRef = engine
-        let stopped = await Task.detached(priority: .userInitiated) { () -> Bool in
-            SystemProxyManager.shared.disableSystemProxy()
-            return engineRef.stop()
+        let (restored, stopped) = await Task.detached(priority: .userInitiated) { () -> (Bool, Bool) in
+            let restored = SystemProxyManager.shared.disableSystemProxy()
+            return (restored, engineRef.stop())
         }.value
+        if !restored {
+            let msg = ZPStrings(lang: lang).errProxyRestore
+            phase = .error(msg)
+            if !silent {
+                showNotice(msg)
+            }
+            telemetry.upBytesPerSec = 0
+            telemetry.downBytesPerSec = 0
+            telemetry.latencyMs = nil
+            telemetry.connectedSince = nil
+            telemetry.rateHistory = Array(repeating: 0, count: 28)
+            return false
+        }
         telemetry.upBytesPerSec = 0
         telemetry.downBytesPerSec = 0
         telemetry.latencyMs = nil
@@ -386,9 +413,14 @@ final class ConnectionController: ObservableObject {
         routingMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "zp.routingMode")
         haptic(.alignment)
-        if phase == .connected {
-            let reason = ZPStrings(lang: lang).routingSwitched(mode)
-            Task { await hotReloadConfig(reason: reason) }
+        // 连接进行中先等操作锁：connect 已按旧分流拉配置时，落位后再按新档热重载。
+        // 未连接只持久化，下次连接会按新档拉取，避免离线时误报同步失败。
+        let reason = ZPStrings(lang: lang).routingSwitched(mode)
+        Task {
+            await withOpLock { }
+            if self.phase == .connected {
+                await self.hotReloadConfig(reason: reason)
+            }
         }
     }
 
@@ -598,11 +630,15 @@ final class ConnectionController: ObservableObject {
                     let mode = takeoverMode
                     let engineRef = engine
                     let extra = panelHost.isEmpty ? [] : [panelHost]
-                    await Task.detached(priority: .userInitiated) {
+                    let proxyOk = await Task.detached(priority: .userInitiated) { () -> Bool in
                         if mode == .smartProxy {
-                            SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
+                            return SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
                         }
+                        return true
                     }.value
+                    if !proxyOk {
+                        throw SingBoxEngine.EngineError.proxyTakeoverFailed
+                    }
                     await engine.triggerDelayProbe()
                     await refreshProxyTelemetry()
                 } else {
@@ -619,7 +655,7 @@ final class ConnectionController: ObservableObject {
             } catch {
                 // P1-23: 离线态 syncNow 失败不把 .disconnected 覆盖成 .error
                 guard wasConnected && phase == .connected else {
-                    showNotice(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
+                    showNotice(ZPStrings(lang: lang).syncFailed(noticeFor(error)))
                     return
                 }
                 var recovered = false
@@ -639,9 +675,9 @@ final class ConnectionController: ObservableObject {
                         SystemProxyManager.shared.disableSystemProxy()
                         engineRef.stop()
                     }.value
-                    phase = .error(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
+                    phase = .error(ZPStrings(lang: lang).syncFailed(noticeFor(error)))
                 }
-                showNotice(ZPStrings(lang: lang).syncFailed(error.localizedDescription))
+                showNotice(ZPStrings(lang: lang).syncFailed(noticeFor(error)))
             }
         }
     }
@@ -657,12 +693,13 @@ final class ConnectionController: ObservableObject {
             let engineRef = engine
             let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
             let extra = panelHost.isEmpty ? [] : [panelHost]
-            await Task.detached(priority: .userInitiated) {
+            let proxyOk = await Task.detached(priority: .userInitiated) { () -> Bool in
                 if mode == .smartProxy {
-                    SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
+                    return SystemProxyManager.shared.enableSystemProxy(port: engineRef.mixedPort, extraBypass: extra)
                 }
+                return true
             }.value
-            if !engine.isRunning {
+            if !engine.isRunning || !proxyOk {
                 await recoverAfterDropLocked(reason: ZPStrings(lang: lang).networkRecovered())
                 return
             }
@@ -720,7 +757,14 @@ final class ConnectionController: ObservableObject {
         // 8s 一次的内核存活检查: TUN 进程崩溃没有 terminationHandler (root/nohup 启动),
         // 以前此时 phase 仍是 .connected、心跳继续报 healthy —— 实际全网已断。
         if !engine.isRunning {
-            await recoverAfterDrop(reason: ZPStrings(lang: lang).coreCrashed(-1))
+            // recoverAfterDrop 会再取 opLock。热重载 / 网络切换已持锁时必须走
+            // 持锁变体，否则 withOpLock 不可重入，界面会永久卡在同步或自愈中。
+            let reason = ZPStrings(lang: lang).coreCrashed(-1)
+            if opLocked {
+                await recoverAfterDropLocked(reason: reason)
+            } else {
+                await recoverAfterDrop(reason: reason)
+            }
             return
         }
         let info = await engine.queryActiveProxy()
@@ -868,6 +912,7 @@ final class ConnectionController: ObservableObject {
             case .startFailed(let detail): return SingBoxEngine.humanizeCoreError(detail, lang: lang)
             case .privilegedCancelled: return s.errPrivCancelled
             case .portOccupied(let port, let owner): return s.errPortOccupied(port: port, owner: owner)
+            case .proxyTakeoverFailed: return s.errProxyTakeover
             }
         }
         if let e = error as? AppUpdater.UpdateError {

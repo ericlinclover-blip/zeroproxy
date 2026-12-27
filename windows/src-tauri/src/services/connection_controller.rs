@@ -203,6 +203,14 @@ impl ConnectionController {
             }));
         }
 
+        {
+            let app_bg = app.clone();
+            ctl.engine.set_drain_callback(Arc::new(move || {
+                let state = app_bg.state::<AppState>();
+                state.set_port_drain(&app_bg, true);
+            }));
+        }
+
         // 意外退出回调: 世代守卫已过滤热重载换进程 —— 到这里就是真掉落 → 自愈。
         {
             let app_bg = app.clone();
@@ -363,24 +371,16 @@ impl ConnectionController {
         self.op_lock.lock().await
     }
 
-    /// P1-30: 调用方已持 op_lock 时的静默断开收尾。
-    pub fn disconnect_locked_silent(&self, app: &AppHandle) {
-        disable_proxy_or_log();
-        self.engine.stop();
-        {
-            let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
-            t.up_rate = 0;
-            t.down_rate = 0;
-            t.connected_since = None;
-            t.rate_history = VecDeque::from_iter(std::iter::repeat_n(0, RATE_HISTORY_LEN));
-        }
-        self.emit_telemetry(app);
+    /// P1-30: 调用方已持 op_lock 时的静默断开。返回是否确认停干净且代理已还原。
+    /// 必须走同步拆除：disconnect_internal 的心跳 spawn 会再回到本函数，异步环会让 future 失去 Send。
+    pub fn disconnect_locked_silent(&self, app: &AppHandle) -> bool {
+        self.disconnect_sync(app, true)
     }
 
     /// P1-30: 统一在已持 op_lock 时处理设备被面板解绑 (拆代理 + 停内核 + 清缓存与凭据 + Unpaired)。
     fn handle_revoked_locked(&self, app: &AppHandle) {
         let state = app.state::<AppState>();
-        self.disconnect_locked_silent(app);
+        let _ = self.disconnect_locked_silent(app);
         self.clear_cached_config();
         let _ = credential_store::clear();
         state.set_credential(None);
@@ -464,6 +464,7 @@ impl ConnectionController {
             },
         };
 
+        let lang = self.lang(app);
         // 内核启动 (含 sing-box check + waitUntilReady)。
         if let Err(e) = self
             .engine
@@ -472,13 +473,18 @@ impl ConnectionController {
         {
             disable_proxy_or_log();
             self.engine.stop();
-            self.set_error(app, e.message());
+            self.set_error(app, e.message_for_lang(&lang));
             return;
         }
 
         // 接管: smartProxy → WinINET 指向本地 mixed 入站 (面板域名进 bypass);
-        // TUN → 系统代理不参与 (W2 UAC 提权)。
-        self.apply_takeover(&cred, takeover);
+        // TUN → 系统代理不参与 (W2 UAC 提权)。失败必须如实报错，不能显示已连接。
+        if let Err(detail) = self.apply_takeover(&cred, takeover) {
+            disable_proxy_or_log();
+            self.engine.stop();
+            self.set_error(app, strings::proxy_takeover_failed(&lang, &detail));
+            return;
+        }
 
         // 遥测落位 + 阶段落位。
         {
@@ -527,9 +533,8 @@ impl ConnectionController {
         self.disconnect_internal(app, false).await;
     }
 
-    /// 对齐 Mac disconnectInternal()。silent = 热同步/解绑/模式切换的内部断开。
-    /// 审查 M1: 前提 —— 调用方持 op_lock (disconnect / set_takeover_mode / unpair)。
-    async fn disconnect_internal(&self, app: &AppHandle, silent: bool) {
+    /// 同步拆除。不 spawn 心跳，避免与 heartbeat → revoked → disconnect 形成不可 Send 的 future 环。
+    fn disconnect_sync(&self, app: &AppHandle, silent: bool) -> bool {
         let state = app.state::<AppState>();
         if !silent {
             state.set_phase(app, ConnectionPhase::Disconnecting);
@@ -560,7 +565,7 @@ impl ConnectionController {
             if !silent {
                 self.show_notice(app, msg);
             }
-            return;
+            return false;
         }
         if !stopped {
             // 界面不许撒谎: 内核没确认停干净就是 error。
@@ -570,7 +575,7 @@ impl ConnectionController {
             if !silent {
                 self.show_notice(app, msg);
             }
-            return;
+            return false;
         }
         let phase = if state.current_credential().is_some() {
             ConnectionPhase::Disconnected
@@ -587,8 +592,16 @@ impl ConnectionController {
                 .unwrap_or_else(|e| e.into_inner())
                 .ripple_gen += 1;
         }
-        if !silent {
-            // dyn 协变同上: 心跳 → 热重载 → 遥测刷新 → 自愈 → connect_internal 成环。
+        true
+    }
+
+    /// 对齐 Mac disconnectInternal()。silent = 热同步/解绑/模式切换的内部断开。
+    /// 审查 M1: 前提 —— 调用方持 op_lock (disconnect / set_takeover_mode / unpair)。
+    /// 返回是否确认停干净且系统代理已还原。
+    async fn disconnect_internal(&self, app: &AppHandle, silent: bool) -> bool {
+        let ok = self.disconnect_sync(app, silent);
+        if ok && !silent {
+            // dyn 协变: 心跳 → 热重载 → 遥测刷新 → 自愈 → connect_internal 成环。
             let app_bg = app.clone();
             let task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
                 Box::pin(async move {
@@ -598,9 +611,10 @@ impl ConnectionController {
                 });
             tauri::async_runtime::spawn(task);
         }
+        ok
     }
 
-    fn apply_takeover(&self, cred: &DeviceCredential, takeover: TakeoverMode) {
+    fn apply_takeover(&self, cred: &DeviceCredential, takeover: TakeoverMode) -> Result<(), String> {
         let panel_host = cred.panel_host();
         match takeover {
             TakeoverMode::SmartProxy => {
@@ -609,17 +623,13 @@ impl ConnectionController {
                 } else {
                     vec![panel_host]
                 };
-                if let Err(e) = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra) {
-                    log::warn!("系统代理接管失败: {e}");
-                }
+                system_proxy::enable("127.0.0.1", MIXED_PORT, &extra).map_err(|e| e.to_string())
             }
             TakeoverMode::EnhancedTun => {
                 // TUN 本体由常驻服务里的 sing-box 接管 (SYSTEM 身份, 配置带
                 // auto_route/strict_route, 起停零弹窗); 客户端这里只还原系统
                 // 代理, 避免代理与 TUN 双重接管。服务化前后语义一致。
-                if let Err(e) = system_proxy::disable() {
-                    log::warn!("系统代理还原失败: {e}");
-                }
+                system_proxy::disable().map_err(|e| e.to_string())
             }
         }
     }
@@ -654,7 +664,13 @@ impl ConnectionController {
         }
         crate::persist_prefs(app);
         state.emit(app);
-        if state.current_phase() == ConnectionPhase::Connected {
+        // 连接进行中先等操作锁：connect 已按旧分流拉配置时，落位后再按新档热重载。
+        // 未连接只持久化，下次连接会按新档拉取，避免离线时误报同步失败。
+        let phase_after = {
+            let _guard = self.op_lock.lock().await;
+            state.current_phase()
+        };
+        if phase_after == ConnectionPhase::Connected {
             let lang = self.lang(app);
             let reason = strings::routing_switched(&lang, mode.localized_title(&lang));
             self.hot_reload_config(app, reason).await;
@@ -674,6 +690,7 @@ impl ConnectionController {
                 return;
             }
         }
+        let previous = *state.takeover_mode.lock().unwrap();
         {
             let mut cur = state.takeover_mode.lock().unwrap();
             *cur = mode;
@@ -681,7 +698,25 @@ impl ConnectionController {
         crate::persist_prefs(app);
         state.emit(app);
         if state.current_phase() == ConnectionPhase::Connected {
-            self.disconnect_internal(app, true).await;
+            // 切模式全程进入 Disconnecting，避免 8s 遥测轮询把「内核刚停」误判成掉线自愈。
+            state.set_phase(app, ConnectionPhase::Disconnecting);
+            let stopped = self.disconnect_internal(app, true).await;
+            if !stopped {
+                *state.takeover_mode.lock().unwrap() = previous;
+                crate::persist_prefs(app);
+                if self.engine.is_running() {
+                    state.set_phase(app, ConnectionPhase::Connected);
+                    let lang = self.lang(app);
+                    self.show_notice(app, strings::mode_switch_cancelled(&lang, previous));
+                }
+                state.emit(app);
+                return;
+            }
+            {
+                let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
+                t.active_node = "自动优选".to_string();
+                t.latency_ms = None;
+            }
             // 持锁中: 用持锁变体 (connect() 会二次取锁 → 死锁)。
             self.connect_internal(app).await;
         }
@@ -864,7 +899,7 @@ impl ConnectionController {
                 self.engine
                     .start(&fresh, &panel_host, takeover, self.resource_dir.as_deref())
                     .await
-                    .map_err(|e| ReloadErr::Other(e.to_string()))?;
+                    .map_err(|e| ReloadErr::Other(e.message_for_lang(&self.lang(app))))?;
                 self.write_cached_config(&fresh);
                 if matches!(takeover, TakeoverMode::SmartProxy) {
                     let extra: Vec<String> = if panel_host.is_empty() {
@@ -873,9 +908,8 @@ impl ConnectionController {
                         vec![panel_host.clone()]
                     };
                     // 审查 M2: 重指失败不吞 —— 内核已换、代理还指旧端口, 要能发现。
-                    if let Err(e) = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra) {
-                        log::warn!("系统代理重指失败: {e}");
-                    }
+                    system_proxy::enable("127.0.0.1", MIXED_PORT, &extra)
+                        .map_err(|e| ReloadErr::Other(strings::proxy_takeover_failed(&self.lang(app), &e.to_string())))?;
                 }
                 self.engine.trigger_delay_probe().await;
             } else {
@@ -944,7 +978,7 @@ impl ConnectionController {
         // 不复查则 Reconnecting 覆盖 Disconnected, 自愈把已断开的连接「复活」。
         // recover_after_drop / refresh_proxy_telemetry 内部要再取 op_lock,
         // 故锁只覆盖到 is_running 判定, 之后放锁再调。
-        let need_recover;
+        let mut need_recover = false;
         {
             let _guard = self.op_lock.lock().await;
             if state.current_phase() != ConnectionPhase::Connected {
@@ -963,11 +997,11 @@ impl ConnectionController {
                 } else {
                     vec![panel_host]
                 };
-                if let Err(e) = system_proxy::enable("127.0.0.1", MIXED_PORT, &extra) {
-                    log::warn!("系统代理重指失败: {e}");
+                if system_proxy::enable("127.0.0.1", MIXED_PORT, &extra).is_err() {
+                    need_recover = true;
                 }
             }
-            need_recover = !self.engine.is_running();
+            need_recover = need_recover || !self.engine.is_running();
         }
         if need_recover {
             let lang = self.lang(app);

@@ -428,6 +428,9 @@ pub fn run() {
             if let Err(e) = platform::system_proxy::cleanup_stale_if_needed() {
                 log::warn!("系统代理残留清理失败: {e}");
             }
+            services::singbox_engine::cleanup_orphan_cores(
+                &platform::credential_store::app_dir().join("runtime-config.json"),
+            );
 
             // 注册 zeroproxy:// 深链协议与 .zpconnect 文件关联 (HKCU per-user, 幂等)。
             if let Ok(exe) = std::env::current_exe() {

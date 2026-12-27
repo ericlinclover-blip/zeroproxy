@@ -89,12 +89,31 @@ pub fn core_crashed(lang: &str, code: i32) -> String {
     }
 }
 
+/// 模式切换时旧内核停不干净，回滚到原接管档。
+pub fn mode_switch_cancelled(lang: &str, kept: crate::core::routing::TakeoverMode) -> String {
+    let title = kept.localized_title(lang);
+    if is_en(lang) {
+        format!("Could not switch takeover mode · kept {title}")
+    } else {
+        format!("接管模式未能切换，仍保持「{title}」")
+    }
+}
+
 /// 内核停不干净 (engineStuck) —— L239。
 pub fn engine_stuck(lang: &str) -> String {
     if is_en(lang) {
         "Engine still running · retry disconnect".to_string()
     } else {
         "内核未能停止，请重试断开".to_string()
+    }
+}
+
+/// 系统代理接管失败：内核已起来但 WinINET 没指过去，不能假装已连接。
+pub fn proxy_takeover_failed(lang: &str, detail: &str) -> String {
+    if is_en(lang) {
+        format!("Could not apply the system proxy: {detail}")
+    } else {
+        format!("系统代理接管失败：{detail}")
     }
 }
 

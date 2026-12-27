@@ -55,10 +55,17 @@ pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), 
     };
     busy_guard(&state, &lang)?;
 
-    // 若当前已有活动连接, 先静默断开再切换新凭据, 避免旧内核与旧系统代理悬空残留。
-    if state.current_phase() == ConnectionPhase::Connected {
+    // 若当前已有活动连接, 先确认停干净再换凭据。停不干净就中止配对，避免两套内核抢 2080。
+    if state.current_phase().is_active() {
         if let Some(c) = ctl.as_ref() {
-            c.disconnect_locked_silent(&app);
+            if !c.disconnect_locked_silent(&app) {
+                let msg = if lang == "en" {
+                    "Could not stop the current connection. Retry pairing after it disconnects.".to_string()
+                } else {
+                    "当前连接未能停干净，请断开后再重新绑定。".to_string()
+                };
+                return Err(msg);
+            }
         }
     }
 

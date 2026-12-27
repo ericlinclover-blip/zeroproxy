@@ -60,7 +60,7 @@ struct MainWindowView: View {
                             .foregroundStyle(palette.ink)
                             .contentTransition(.numericText())
 
-                        Text(str.subtitle(controller.phase))
+                        Text(controller.waitingForPortDrain ? str.portDrainSubtitle : str.subtitle(controller.phase))
                             .font(.system(size: 12.2, weight: .regular))
                             .foregroundStyle(palette.sub)
                             .multilineTextAlignment(.center)

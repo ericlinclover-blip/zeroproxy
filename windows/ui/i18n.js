@@ -26,6 +26,7 @@ const I18N = {
       connected: "",
       disconnecting: "正在恢复系统原始网络设置",
       reconnecting: "检测到网络变动，正在恢复通道",
+      portDrain: "上一轮连接还在释放，完成后会自动继续连接。",
     },
     routingTitle: { smart: "智能分流", precision: "精细专线", global: "全部走加速" },
     routingHint: {
@@ -127,6 +128,7 @@ const I18N = {
       connected: "",
       disconnecting: "Restoring system network settings",
       reconnecting: "Re-establishing route after network change",
+      portDrain: "The previous session is still closing. Connection will continue automatically.",
     },
     routingTitle: { smart: "Smart Split", precision: "Precision", global: "All Traffic" },
     routingHint: {

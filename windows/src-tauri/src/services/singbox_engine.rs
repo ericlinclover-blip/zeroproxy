@@ -63,14 +63,264 @@ pub enum EngineError {
 
 impl EngineError {
     pub fn message(&self) -> String {
+        self.message_for_lang("zh")
+    }
+
+    pub fn message_for_lang(&self, lang: &str) -> String {
+        let en = lang == "en";
         match self {
             EngineError::BinaryMissing => {
-                "未找到内嵌的 sing-box 代理核心，请确认安装包完整性。".to_string()
+                if en {
+                    "Bundled sing-box core not found. Reinstall ZeroProxy and retry.".to_string()
+                } else {
+                    "未找到内嵌的 sing-box 代理核心，请确认安装包完整性。".to_string()
+                }
             }
-            EngineError::InvalidConfig(detail) => format!("配置校验未通过：{detail}"),
-            EngineError::StartFailed(detail) => format!("核心启动失败：{detail}"),
+            EngineError::InvalidConfig(detail) => {
+                let human = humanize_core_error(detail, lang);
+                if human == strip_ansi(detail) && !looks_like_raw_core_log(detail) {
+                    if en {
+                        format!("Config check failed: {human}")
+                    } else {
+                        format!("配置校验未通过：{human}")
+                    }
+                } else {
+                    human
+                }
+            }
+            EngineError::StartFailed(detail) => humanize_core_error(detail, lang),
         }
     }
+}
+
+/// 去掉 ANSI 颜色码，避免把 sing-box 原始终端输出甩到界面。
+pub fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() {
+                let b = bytes[i];
+                i += 1;
+                if (0x40..=0x7e).contains(&b) {
+                    break;
+                }
+            }
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap_or('\u{fffd}');
+        if ch == '\n' || ch == '\t' || (!ch.is_control() && ch != '\u{7f}') {
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    out.trim().to_string()
+}
+
+fn looks_like_raw_core_log(raw: &str) -> bool {
+    let lower = strip_ansi(raw).to_ascii_lowercase();
+    lower.contains("fatal")
+        || lower.contains("panic:")
+        || lower.contains("inbound/")
+        || lower.contains("outbound/")
+        || lower.contains("listen tcp")
+        || lower.contains("exit status")
+        || lower.contains("address already in use")
+}
+
+/// 将 sing-box 原始日志翻译成人话（对齐 Mac humanizeCoreError）。
+pub fn humanize_core_error(raw: &str, lang: &str) -> String {
+    let clean = strip_ansi(raw);
+    let lower = clean.to_ascii_lowercase();
+    let en = lang == "en";
+
+    if lower.contains("address already in use") || lower.contains("eaddrinuse") {
+        let port = if lower.contains(":19095") { "19095" } else { "2080" };
+        return if en {
+            format!("Local proxy port ({port}) is still closing the previous session. Retry in a moment.")
+        } else {
+            format!("本地代理端口（{port}）还在释放上一轮连接，请稍后再试。")
+        };
+    }
+    if lower.contains("operation not permitted")
+        || lower.contains("permission denied")
+        || lower.contains("eacces")
+        || lower.contains("access is denied")
+    {
+        return if en {
+            "Insufficient permissions to initialize the tunnel. Repair the background service or switch to Smart Proxy mode.".to_string()
+        } else {
+            "权限不足，无法建立网络通道。请先一键修复常驻服务，或切回「无感智能代理」模式。".to_string()
+        };
+    }
+    if lower.contains("wintun")
+        || lower.contains("inbound/tun")
+        || lower.contains("auto_route")
+        || lower.contains("configure tun")
+        || lower.contains("tun ")
+    {
+        return if en {
+            "System TUN virtual adapter could not finish setup. Retry in a moment or switch back to Smart Proxy mode.".to_string()
+        } else {
+            "系统虚拟网卡初始化未完成，请稍后重试，或暂时切回「无感智能代理」模式。".to_string()
+        };
+    }
+    if lower.contains("decode config")
+        || (lower.contains("invalid") && lower.contains("json"))
+        || (lower.contains("check") && lower.contains("config"))
+    {
+        return if en {
+            "Configuration validation failed. Tap \"Sync Config\" and retry.".to_string()
+        } else {
+            "节点配置校验未通过，请点击「同步配置」后重试。".to_string()
+        };
+    }
+    if clean.is_empty() || lower.contains("未在预期时间内") || lower.contains("did not respond") {
+        return if en {
+            "Local acceleration core did not respond in time. Please retry.".to_string()
+        } else {
+            "本地加速核心未在预期时间内就绪，请重试连接。".to_string()
+        };
+    }
+    if !looks_like_raw_core_log(&clean) {
+        return clean;
+    }
+    if en {
+        "Acceleration core could not start cleanly. Please retry or switch takeover mode.".to_string()
+    } else {
+        "加速核心未能正常启动，请稍后重试连接或切换接管模式。".to_string()
+    }
+}
+
+/// 回环 TCP 端口当前是否可被立即绑定。
+pub fn is_loopback_tcp_port_available(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// 等待一组回环端口释放，避免旧核心刚退出就撞 address already in use。
+pub fn wait_for_loopback_ports(ports: &[u16], timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if ports.iter().copied().all(is_loopback_tcp_port_available) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn client_runtime_ports() -> [u16; 2] {
+    [MIXED_PORT, CLASH_API_PORT]
+}
+
+/// 回收命令行指向本客户端 runtime-config.json 的残留 sing-box，绝不误杀其它代理核心。
+pub fn cleanup_orphan_cores(config_path: &Path) {
+    let needle = config_path.to_string_lossy().replace('/', "\\");
+    let needle_fwd = config_path.to_string_lossy().replace('\\', "/");
+    for (pid, cmd) in list_singbox_processes() {
+        let matched = !needle.is_empty()
+            && (cmd.contains(&*config_path.to_string_lossy())
+                || cmd.contains(&needle)
+                || cmd.contains(&needle_fwd));
+        if matched {
+            terminate_pid(pid);
+        }
+    }
+}
+
+fn list_singbox_processes() -> Vec<(u32, String)> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("powershell");
+        configure_hidden_command(&mut cmd);
+        let output = cmd
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" | ForEach-Object { '{0}`t{1}' -f $_.ProcessId, $_.CommandLine }",
+            ])
+            .output();
+        let Ok(out) = output else {
+            return Vec::new();
+        };
+        parse_pid_cmd_lines(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(not(windows))]
+    {
+        let output = Command::new("ps").args(["-axo", "pid=,args="]).output();
+        let Ok(out) = output else {
+            return Vec::new();
+        };
+        parse_pid_cmd_lines(&String::from_utf8_lossy(&out.stdout))
+            .into_iter()
+            .filter(|(_, cmd)| cmd.to_ascii_lowercase().contains("sing-box"))
+            .collect()
+    }
+}
+
+pub fn parse_pid_cmd_lines(text: &str) -> Vec<(u32, String)> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, |c: char| c == '\t' || c == ' ');
+        let Some(pid_s) = parts.next() else { continue };
+        let Some(cmd) = parts.next() else { continue };
+        if let Ok(pid) = pid_s.trim().parse::<u32>() {
+            if pid > 0 {
+                rows.push((pid, cmd.trim().to_string()));
+            }
+        }
+    }
+    rows
+}
+
+fn terminate_pid(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        configure_hidden_command(&mut cmd);
+        let _ = cmd.args(["/PID", &pid.to_string(), "/F"]).output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).output();
+    }
+}
+
+/// 旧核心退出后，2080 上已断开的连接仍可能暂时不能重新 bind。
+/// 与 Mac 一样最多再等 60s；端口一空就返回，不会空等满。
+pub const PORT_DRAIN_TIMEOUT: Duration = Duration::from_secs(60);
+
+pub fn reclaim_runtime_ports(config_path: &Path) -> bool {
+    reclaim_runtime_ports_notifying(config_path, None)
+}
+
+pub fn reclaim_runtime_ports_notifying(
+    config_path: &Path,
+    on_drain: Option<&(dyn Fn() + Send + Sync)>,
+) -> bool {
+    let ports = client_runtime_ports();
+    if wait_for_loopback_ports(&ports, Duration::from_millis(400)) {
+        return true;
+    }
+    cleanup_orphan_cores(config_path);
+    if wait_for_loopback_ports(&ports, Duration::from_secs(1)) {
+        return true;
+    }
+    if let Some(notify) = on_drain {
+        notify();
+    }
+    wait_for_loopback_ports(&ports, PORT_DRAIN_TIMEOUT)
 }
 
 impl std::fmt::Display for EngineError {
@@ -111,6 +361,7 @@ pub struct SingBoxEngine {
     inner: Arc<Mutex<EngineInner>>,
     traffic_cb: Arc<Mutex<Option<TrafficCallback>>>,
     exit_cb: Arc<Mutex<Option<ExitCallback>>>,
+    drain_cb: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     /// 复用本地 Clash API 回环客户端 (no_proxy), 避免 8s 遥测/就绪轮询反复重建连接池。
     local_http: reqwest::Client,
 }
@@ -141,6 +392,7 @@ impl SingBoxEngine {
             })),
             traffic_cb: Arc::new(Mutex::new(None)),
             exit_cb: Arc::new(Mutex::new(None)),
+            drain_cb: Arc::new(Mutex::new(None)),
             local_http,
         }
     }
@@ -155,6 +407,10 @@ impl SingBoxEngine {
 
     pub fn set_exit_callback(&self, cb: ExitCallback) {
         *self.exit_cb.lock().unwrap() = Some(cb);
+    }
+
+    pub fn set_drain_callback(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self.drain_cb.lock().unwrap() = Some(cb);
     }
 
     /// 装服务桥 (控制器启动后调用)。退出回调在此注册: 服务的 engine_exited
@@ -247,6 +503,18 @@ impl SingBoxEngine {
         if !self.stop() {
             return Err(EngineError::StartFailed(
                 "旧内核仍在运行，未启动新内核".to_string(),
+            ));
+        }
+        let config_path = self.lock().config_path.clone();
+        let drain_cb = self.drain_cb.lock().unwrap().clone();
+        let notify = || {
+            if let Some(cb) = drain_cb.as_ref() {
+                cb();
+            }
+        };
+        if !reclaim_runtime_ports_notifying(&config_path, Some(&notify)) {
+            return Err(EngineError::StartFailed(
+                "listen tcp 127.0.0.1:2080: bind: address already in use".to_string(),
             ));
         }
 
@@ -359,8 +627,13 @@ impl SingBoxEngine {
             guard.process = Some(child);
         }
 
-        // 等待就绪 (轮询 /version)
-        let ready = self.wait_until_ready(Duration::from_millis(4500)).await;
+        // TUN 需要建虚拟网卡与系统路由表，给足 8.5s；智能代理 5.0s（对齐 Mac）。
+        let ready_ms = if matches!(takeover, TakeoverMode::EnhancedTun) {
+            8500
+        } else {
+            5000
+        };
+        let ready = self.wait_until_ready(Duration::from_millis(ready_ms)).await;
         if !ready {
             let tail = self.read_log_tail();
             self.stop();
@@ -432,8 +705,12 @@ impl SingBoxEngine {
         }
         started.map_err(EngineError::StartFailed)?;
 
-        // 等待就绪 (轮询 /version —— 回环跨会话可达, 与本地模式同款)
-        let ready = self.wait_until_ready(Duration::from_millis(4500)).await;
+        let ready_ms = if matches!(takeover, TakeoverMode::EnhancedTun) {
+            8500
+        } else {
+            5000
+        };
+        let ready = self.wait_until_ready(Duration::from_millis(ready_ms)).await;
         if !ready {
             let tail = self.read_log_tail();
             self.stop();
@@ -491,6 +768,7 @@ impl SingBoxEngine {
 
         let mut guard = self.lock();
         let mut stopped = service_stopped.unwrap_or(true);
+        let had_local = guard.process.is_some();
         if let Some(child) = guard.process.as_mut() {
             let exited = matches!(child.try_wait(), Ok(Some(_)));
             if !exited {
@@ -521,6 +799,11 @@ impl SingBoxEngine {
             } else {
                 stopped = child.try_wait().ok().flatten().is_some();
             }
+        }
+        let config_path = guard.config_path.clone();
+        drop(guard);
+        if stopped && (had_local || service_stopped.is_some()) {
+            let _ = reclaim_runtime_ports(&config_path);
         }
         stopped
     }
@@ -1126,7 +1409,35 @@ mod tests {
     fn engine_error_messages_are_chinese_and_specific() {
         assert!(EngineError::BinaryMissing.message().contains("sing-box"));
         assert!(EngineError::InvalidConfig("x".into()).message().contains("配置校验未通过"));
-        assert!(EngineError::StartFailed("y".into()).message().contains("核心启动失败"));
+        assert!(EngineError::StartFailed("y".into()).message().contains('y'));
+        let raw = "\u{1b}[31mFATAL\u{1b}[0m[0000] start inbound/mixed[mixed-in]: listen tcp 127.0.0.1:2080: bind: address already in use";
+        let zh = EngineError::StartFailed(raw.into()).message();
+        assert!(zh.contains("2080"), "{zh}");
+        assert!(zh.contains("释放"), "{zh}");
+        assert!(!zh.contains("FATAL"), "{zh}");
+        assert!(!zh.contains('\u{1b}'), "{zh}");
+        let en = EngineError::StartFailed(raw.into()).message_for_lang("en");
+        assert!(en.contains("2080"), "{en}");
+        assert!(!en.contains("FATAL"), "{en}");
+    }
+
+    #[test]
+    fn wait_for_loopback_ports_detects_occupied_and_released_socket() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(!is_loopback_tcp_port_available(port));
+        assert!(!wait_for_loopback_ports(&[port], Duration::from_millis(150)));
+        drop(listener);
+        assert!(wait_for_loopback_ports(&[port], Duration::from_secs(2)));
+        assert!(is_loopback_tcp_port_available(port));
+    }
+
+    #[test]
+    fn parse_pid_cmd_lines_reads_ps_and_tab_rows() {
+        let rows = parse_pid_cmd_lines("  101 /tmp/sing-box run -c /tmp/runtime-config.json\n202\tC:\\ZeroProxy\\sing-box.exe run -c C:\\Users\\a\\runtime-config.json\n");
+        assert_eq!(rows[0].0, 101);
+        assert!(rows[0].1.contains("runtime-config.json"));
+        assert_eq!(rows[1].0, 202);
     }
 
     #[test]

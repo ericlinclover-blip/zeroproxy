@@ -112,14 +112,25 @@ final class ModeSwitchTeardownTests: XCTestCase {
         XCTAssertTrue(SingBoxEngine.isLoopbackTCPPortAvailable(port))
     }
 
-    // 5. lsof 端口占用进程解析
+    // 5. 切回无感代理：没有 LISTEN 进程时继续等端口排空；别的程序在听则立刻视为冲突
+    func testPortDrainWaitsWhenOwnerMissingAndStopsForForeignListener() {
+        XCTAssertGreaterThanOrEqual(SingBoxEngine.runtimePortDrainTimeout, 45)
+        XCTAssertTrue(SingBoxEngine.shouldKeepWaitingForPortDrain(owner: nil))
+        XCTAssertTrue(SingBoxEngine.shouldKeepWaitingForPortDrain(owner: "  "))
+        XCTAssertTrue(SingBoxEngine.shouldKeepWaitingForPortDrain(owner: "sing-box"))
+        XCTAssertTrue(SingBoxEngine.shouldKeepWaitingForPortDrain(owner: "ZeroProxy"))
+        XCTAssertFalse(SingBoxEngine.shouldKeepWaitingForPortDrain(owner: "ClashX"))
+        XCTAssertFalse(SingBoxEngine.shouldKeepWaitingForPortDrain(owner: "MacPacket"))
+    }
+
+    // 6. lsof 端口占用进程解析
     func testParseLsofPortOwnerExtractsCommandName() {
         let sample = "p12345\ncClashX\n"
         XCTAssertEqual(SingBoxEngine.parseLsofPortOwner(sample), "ClashX")
         XCTAssertNil(SingBoxEngine.parseLsofPortOwner(""))
     }
 
-    // 6. NetworkWatcher 过滤 utun 等虚拟隧道接口，防止 TUN 启停误触发网络变化自愈
+    // 7. NetworkWatcher 过滤 utun 等虚拟隧道接口，防止 TUN 启停误触发网络变化自愈
     func testNetworkWatcherIgnoresVirtualUtunInterfaces() {
         XCTAssertTrue(NetworkWatcher.isVirtualTunnelInterface("utun4"))
         XCTAssertTrue(NetworkWatcher.isVirtualTunnelInterface("utun0"))

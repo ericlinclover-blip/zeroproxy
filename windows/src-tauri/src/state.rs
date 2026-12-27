@@ -53,6 +53,8 @@ pub struct AppState {
     pub update_check_result: Mutex<Option<String>>,
     /// 开机自启开关状态 (同步自 HKCU\...\Run\ZeroProxy)
     pub autostart: Mutex<bool>,
+    /// 旧核心已停，正在等 2080 释放上一轮连接。
+    pub port_drain: Mutex<bool>,
 }
 
 impl Default for AppState {
@@ -72,6 +74,7 @@ impl Default for AppState {
             last_sync_ts: Mutex::new(None),
             update_check_result: Mutex::new(None),
             autostart: Mutex::new(false),
+            port_drain: Mutex::new(false),
         }
     }
 }
@@ -107,6 +110,8 @@ pub struct StateView {
     /// 开机静默自启是否开启。
     pub autostart: bool,
     pub app_version: String,
+    /// 正在等待本地端口释放上一轮连接。
+    pub port_drain: bool,
 }
 
 fn phase_key(phase: &ConnectionPhase) -> &'static str {
@@ -154,6 +159,7 @@ impl AppState {
             update_check_result: self.update_check_result.lock().unwrap().clone(),
             autostart: *self.autostart.lock().unwrap(),
             app_version: crate::APP_VERSION.to_string(),
+            port_drain: *self.port_drain.lock().unwrap(),
         }
     }
 
@@ -172,9 +178,17 @@ impl AppState {
     }
 
     pub fn set_phase(&self, app: &AppHandle, phase: ConnectionPhase) {
+        if !matches!(phase, ConnectionPhase::Connecting | ConnectionPhase::Disconnecting | ConnectionPhase::Reconnecting) {
+            *self.port_drain.lock().unwrap() = false;
+        }
         *self.phase.lock().unwrap() = phase;
         self.emit(app);
         crate::tray::rebuild_tray(app);
+    }
+
+    pub fn set_port_drain(&self, app: &AppHandle, draining: bool) {
+        *self.port_drain.lock().unwrap() = draining;
+        self.emit(app);
     }
 
     pub fn set_notice(&self, app: &AppHandle, notice: String) {

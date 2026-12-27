@@ -210,6 +210,10 @@ struct ZPStrings {
     var unpairedShort: String { en ? "Not paired yet" : "尚未绑定面板" }
     var connectBtn: String { en ? "Connect" : "连接" }
     var disconnectBtn: String { en ? "Disconnect" : "断开" }
+    var portDrainSubtitle: String {
+        en ? "The previous session is still closing. Connection will continue automatically."
+           : "上一轮连接还在释放，完成后会自动继续连接。"
+    }
     var busyBtn: String { en ? "Working…" : "处理中" }
     var openConsole: String { en ? "Console" : "主控台" }
     var quitApp: String { en ? "Quit" : "退出" }
@@ -272,11 +276,19 @@ struct ZPStrings {
                 : "本地代理端口（\(port)）正被「\(owner)」占用，请先关闭该程序后重试。"
         }
         return en
-            ? "Local proxy port \(port) is still in use. Wait a moment or close conflicting proxy apps and retry."
-            : "本地代理端口（\(port)）正被其他进程占用，请稍后重试或关闭冲突的代理软件。"
+            ? "Local proxy port \(port) is still closing the previous session. Retry in a moment."
+            : "本地代理端口（\(port)）还在释放上一轮连接，请稍后再试。"
     }
     var errPrivCancelled: String {
         en ? "Admin auth cancelled — Smart Proxy mode still works." : "已取消系统授权，可继续使用「无感智能代理」模式。"
+    }
+    var errProxyTakeover: String {
+        en ? "Could not apply the system proxy. Check Network settings and retry."
+           : "系统代理接管失败，请检查网络设置后重试。"
+    }
+    var errProxyRestore: String {
+        en ? "Could not restore the original system proxy. Retry disconnect."
+           : "系统代理未能还原，请重试断开。"
     }
     var errUpdateURL: String { en ? "Invalid update URL" : "更新地址无效" }
     var errCorruptArchive: String {

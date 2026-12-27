@@ -112,6 +112,17 @@ impl EngineRunner {
         if !self.stop() {
             return Err("旧内核仍在运行，未启动新内核".to_string());
         }
+        let config_path = self.config_path();
+        crate::services::singbox_engine::cleanup_orphan_cores(&config_path);
+        if !crate::services::singbox_engine::wait_for_loopback_ports(
+            &[
+                crate::services::singbox_engine::MIXED_PORT,
+                crate::services::singbox_engine::CLASH_API_PORT,
+            ],
+            crate::services::singbox_engine::PORT_DRAIN_TIMEOUT,
+        ) {
+            return Err("本地代理端口还在释放上一轮连接，请稍后再试。".to_string());
+        }
 
         let (config_path, log_path) = {
             let mut guard = self.lock();
@@ -185,6 +196,7 @@ impl EngineRunner {
         let mut guard = self.lock();
         guard.intentional_stop = true;
         let mut stopped = true;
+        let had_process = guard.process.is_some();
         if let Some(child) = guard.process.as_mut() {
             let exited = matches!(child.try_wait(), Ok(Some(_)));
             if !exited {
@@ -214,6 +226,18 @@ impl EngineRunner {
             } else {
                 stopped = child.try_wait().ok().flatten().is_some();
             }
+        }
+        drop(guard);
+        if stopped && had_process {
+            let config_path = self.config_path();
+            crate::services::singbox_engine::cleanup_orphan_cores(&config_path);
+            let _ = crate::services::singbox_engine::wait_for_loopback_ports(
+                &[
+                    crate::services::singbox_engine::MIXED_PORT,
+                    crate::services::singbox_engine::CLASH_API_PORT,
+                ],
+                Duration::from_millis(800),
+            );
         }
         stopped
     }

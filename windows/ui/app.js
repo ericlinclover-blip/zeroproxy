@@ -712,6 +712,8 @@ function renderState() {
     const tTitle = s.takeoverTitle[state.takeover_mode] || state.takeover_mode;
     const syncText = fmtSyncAgo(state.last_sync_ts, s);
     $("subtitle").textContent = `${rTitle} · ${tTitle} · ${syncText}`;
+  } else if (state.port_drain) {
+    $("subtitle").textContent = s.subtitle.portDrain;
   } else {
     $("subtitle").textContent = s.subtitle[state.phase] || state.subtitle;
   }

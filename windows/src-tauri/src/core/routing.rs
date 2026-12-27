@@ -74,6 +74,20 @@ impl TakeoverMode {
             TakeoverMode::EnhancedTun => "full",
         }
     }
+
+    pub fn localized_title(&self, lang: &str) -> &'static str {
+        if lang == "en" {
+            match self {
+                TakeoverMode::SmartProxy => "Smart Proxy",
+                TakeoverMode::EnhancedTun => "Full TUN",
+            }
+        } else {
+            match self {
+                TakeoverMode::SmartProxy => "无感智能代理",
+                TakeoverMode::EnhancedTun => "全局透明接管",
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -116,5 +130,7 @@ mod tests {
         assert_eq!(TakeoverMode::SmartProxy.report_covered(), "apps");
         assert_eq!(TakeoverMode::EnhancedTun.report_mode(), "tun");
         assert_eq!(TakeoverMode::EnhancedTun.report_covered(), "full");
+        assert_eq!(TakeoverMode::SmartProxy.localized_title("zh"), "无感智能代理");
+        assert_eq!(TakeoverMode::EnhancedTun.localized_title("en"), "Full TUN");
     }
 }
