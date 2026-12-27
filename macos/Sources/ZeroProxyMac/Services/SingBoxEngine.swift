@@ -451,7 +451,9 @@ final class SingBoxEngine {
         // P1-22: root TUN 写独立 tunLogURL, 绝不染红普通模式 singbox.log 属主
         let escapedLog = shellEscape(tunLogURL.path)
         let escapedPid = shellEscape(pidURL.path)
-        let cmd = "nohup \(escapedBin) run -c \(escapedCfg) >\(escapedLog) 2>&1 & echo $! > \(escapedPid)"
+        // osascript 提权 shell 无控制终端, nohup 会报 can't detach from console;
+        // 用 perl setsid 建新会话脱离, stdin 接 /dev/null 防挂起信号。
+        let cmd = "/usr/bin/perl -e \'use POSIX qw(setsid); setsid(); exec @ARGV\' -- \(escapedBin) run -c \(escapedCfg) >\(escapedLog) 2>&1 </dev/null & echo $! > \(escapedPid)"
         let script = "do shell script \(appleScriptQuote(cmd)) with administrator privileges"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")

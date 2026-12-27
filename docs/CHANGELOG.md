@@ -6066,3 +6066,7 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **Ed25519 签名**: 新增 release_signing.py 验签（有效期/吊销/fail-closed，TRUSTED_KEYS 为空全拒）+ scripts/sign_release.py keygen/sign/verify + docs/release-signing.md。未生成真实私钥，保管方式与启用节奏待拍板，双端验签为后续小波。
 - **净化与门禁**: README 101.7KB→77.8KB（§12 拆至 docs/development-verification.md 完整保留）；windows/ui JS 入 CI、shellcheck 入 scripts/*.sh、local_gate 对齐 CI；后端小修 13 项 + 桌面小修 3 项（Pipe 排空、WS 退避重置、缓存原子写）。
 - **版本**: 面板 5.4.17 → **5.5.0**；Mac 客户端 1.3.12 → **1.3.13**；Windows 客户端 1.0.4 → **1.0.5**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。5.4.17 线见 §8.227。
+
+### 8.229 v5.5.1: Mac TUN 真机修复 (Mac v1.3.14) (2026-12-27)
+- 真机复测发现全局透明接管（TUN）核心启动失败：osascript 提权 shell 无控制终端，nohup 报 can't detach from console。改 perl setsid 建新会话启动；自更新 swap 脚本同类 nohup 隐患一并移除。
+- **版本**: 面板 5.5.0 → **5.5.1**；Mac 客户端 1.3.13 → **1.3.14**；Windows **1.0.5**、路由器脚本 **1.4.71** / zpcore **1.4.4** 不变。

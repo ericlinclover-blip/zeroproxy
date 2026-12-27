@@ -325,8 +325,9 @@ final class AppUpdater {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
 
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/nohup")
-        proc.arguments = ["/bin/bash", scriptURL.path]
+        // GUI 进程无控制终端, nohup 分离会失败; 直接 bash 后台子进程即可存活。
+        proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+        proc.arguments = [scriptURL.path]
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
