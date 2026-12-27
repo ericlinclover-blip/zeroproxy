@@ -6117,3 +6117,12 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - Mac / Windows 双端消费 `ready`/`reason` 门禁，资产未就绪不触发更新提示。
 - **测试**: 新增 `test_mac_self_update_fix.py`（5 项后端回归）与 `AppUpdaterFixTests.swift`（4 项 Swift 回归，含 `bash -n` 校验），同步更新 `test_mac_client.py` / `test_windows_client.py` / `test_release_signing_enforce.py`。
 - **版本**: 面板 5.6.1 → **5.6.2**；Mac 客户端 1.3.16 → **1.3.17**；Windows 客户端 1.0.7 → **1.0.8**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
+
+### 8.235 v5.6.3: 修复 Windows TUN 常驻服务注册 err 87、UAC 真实错误回传与日志直达 (Mac v1.3.18 / Windows v1.0.9) (2026-12-27)
+- **Windows 常驻服务注册根因修复 (`service_host.rs`, `zeroproxy-service.rs`, `lib.rs`)**:
+  - 根治 `CreateServiceW` 返回 `ERROR_INVALID_PARAMETER (87)`：当 `lpLoadOrderGroup` 为 `NULL` 且服务为 `SERVICE_WIN32_OWN_PROCESS` + `SERVICE_AUTO_START` 时，`lpdwTagId` 改为传入 `core::ptr::null_mut()`（纠正此前误传非空 `&mut tag_id`）；`OpenSCManagerW` 显式申请 `SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE`；`SERVICE_BINARIES` 将 `sing-box.exe` 设为必需组件。
+  - 已存在服务与损坏残留自愈：新增 `QueryServiceConfigW` FFI、`query_service_bin_path`、`bin_paths_equivalent` 与 `wait_service_deleted`；处理 `ERROR_SERVICE_MARKED_FOR_DELETE (1072)` 等待重试，处理 `ERROR_SERVICE_EXISTS (1073)` 更新后复核 `binPath`，不匹配或失败时自动 `DeleteService` 等待清理并重建；`StartServiceW` 前强校验落盘文件与 SCM `binPath`。
+  - `install` 全程结构化落盘 `C:\ProgramData\ZeroProxy\service.log`（立即 `flush()`）；非管理员 UAC 提权路径预创建可读 JSON 结果文件经 `--result-file` 回传真实错误码与分分支中文建议文案（覆盖 16 类失败场景，禁止只报裸 `退出码 1`）。
+  - 客户端「日志目录」按钮（`open_log_dir`）改由 `resolve_log_dir` 直达 `C:\ProgramData\ZeroProxy`（`service.log` 真实所在目录）。
+- **测试**: 新增 4 组 Rust 回归测试并通过 `x86_64-pc-windows-msvc --all-targets` 零告警交叉类型检查。
+- **版本**: 面板 5.6.2 → **5.6.3**；Mac 客户端 1.3.17 → **1.3.18**；Windows 客户端 1.0.8 → **1.0.9**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。

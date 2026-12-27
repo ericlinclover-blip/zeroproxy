@@ -1,7 +1,7 @@
 {
-  "panel": "5.6.2",
-  "mac_app": "1.3.17",
-  "windows_app": "1.0.8",
+  "panel": "5.6.3",
+  "mac_app": "1.3.18",
+  "windows_app": "1.0.9",
   "client_script": "1.4.71",
   "agent": "1.4.4"
 }
