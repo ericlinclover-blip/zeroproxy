@@ -1,65 +1,63 @@
-/* ZeroProxy Windows 前端样式 —— ZPPalette (ThemeSystem.swift L46-131) 的 CSS 变量移植。
- *
- * 双主题: body.dark / body.light 切换整套变量; 画布 (orb/sparkline) 的颜色在 app.js
- * 里有对应的 JS 常量表 (Canvas 不吃 CSS 变量)。
- * 窗口 420px 宽 (tauri.conf), 原生标题栏; webview 不透明 → 用 mesh 渐变伪造 Mac
- * 的液态玻璃背景 (meshA/B/C 三团光 + 细网格)。
- */
+/* ZeroProxy Windows 前端样式 —— 统一语义色板 + 无障碍对比度 + 紧凑清晰布局。 */
 
-/* ───────────────────────────── 调色板 (ZPPalette.forTheme) ───────────────────────────── */
+/* ───────────────────────────── 调色板 ───────────────────────────── */
 
 body.dark {
-  --bg-base: #07080c;
-  --bg-tint: rgba(7, 8, 12, 0.8);
-  --card-fill: rgba(18, 20, 28, 0.68);
-  --card-fill-strong: rgba(24, 27, 38, 0.8);
-  --pill-fill: rgba(28, 31, 44, 0.68);
-  --track-fill: rgba(255, 255, 255, 0.065);
-  --border: rgba(255, 255, 255, 0.11);
-  --border-soft: rgba(255, 255, 255, 0.065);
-  --top-bevel: rgba(255, 255, 255, 0.22);
-  --ink: rgb(248, 250, 252);
-  --sub: rgb(148, 163, 184);
-  --muted: rgba(148, 163, 184, 0.75);
-  --accent: #0a84ff;
+  --bg-base: #090b10;
+  --bg-tint: rgba(9, 11, 16, 0.84);
+  --card-fill: rgba(20, 24, 34, 0.78);
+  --card-fill-strong: rgba(27, 32, 46, 0.92);
+  --pill-fill: rgba(30, 35, 50, 0.76);
+  --track-fill: rgba(255, 255, 255, 0.075);
+  --border: rgba(255, 255, 255, 0.14);
+  --border-soft: rgba(255, 255, 255, 0.09);
+  --top-bevel: rgba(255, 255, 255, 0.16);
+  --ink: #f8fafc;
+  --sub: #a8b7cc;
+  --muted: #8b9bb3;
+  --accent: #3b82f6;
   --accent2: #6366f1;
-  --accent-soft: rgba(10, 132, 255, 0.18);
+  --accent-soft: rgba(59, 130, 246, 0.18);
   --teal: #2dd4bf;
-  --ok: #4ade80;
-  --warn: #fbbf24;
+  --ok: #34d399;
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.14);
   --err: #fb7185;
-  --mesh-a: rgba(10, 132, 255, 0.2);
-  --mesh-b: rgba(99, 102, 241, 0.16);
-  --mesh-c: rgba(20, 184, 166, 0.14);
-  --grid-line: rgba(255, 255, 255, 0.032);
-  --window-shadow: rgba(0, 0, 0, 0.55);
+  --err-soft: rgba(251, 113, 133, 0.16);
+  --mesh-a: rgba(59, 130, 246, 0.18);
+  --mesh-b: rgba(99, 102, 241, 0.14);
+  --mesh-c: rgba(45, 212, 191, 0.11);
+  --grid-line: rgba(255, 255, 255, 0.028);
+  --window-shadow: rgba(0, 0, 0, 0.48);
 }
 
 body.light {
-  --bg-base: #eef2f9;
-  --bg-tint: rgba(239, 243, 250, 0.78);
-  --card-fill: rgba(255, 255, 255, 0.74);
-  --card-fill-strong: rgba(255, 255, 255, 0.9);
-  --pill-fill: rgba(255, 255, 255, 0.68);
-  --track-fill: rgba(15, 23, 42, 0.055);
-  --border: rgba(15, 23, 42, 0.1);
-  --border-soft: rgba(15, 23, 42, 0.06);
+  --bg-base: #eef2f8;
+  --bg-tint: rgba(238, 242, 248, 0.84);
+  --card-fill: rgba(255, 255, 255, 0.86);
+  --card-fill-strong: rgba(255, 255, 255, 0.96);
+  --pill-fill: rgba(255, 255, 255, 0.82);
+  --track-fill: rgba(15, 23, 42, 0.06);
+  --border: rgba(15, 23, 42, 0.14);
+  --border-soft: rgba(15, 23, 42, 0.09);
   --top-bevel: rgba(255, 255, 255, 0.96);
-  --ink: #0b1120;
+  --ink: #0f172a;
   --sub: #475569;
-  --muted: rgba(71, 85, 105, 0.72);
-  --accent: #007aff;
-  --accent2: #5856d6;
-  --accent-soft: rgba(0, 122, 255, 0.12);
+  --muted: #5b6b82;
+  --accent: #2563eb;
+  --accent2: #4f46e5;
+  --accent-soft: rgba(37, 99, 235, 0.12);
   --teal: #0d9488;
-  --ok: #16a34a;
-  --warn: #d97706;
-  --err: #e11d48;
-  --mesh-a: rgba(56, 189, 248, 0.24);
-  --mesh-b: rgba(129, 140, 248, 0.2);
-  --mesh-c: rgba(45, 212, 191, 0.16);
-  --grid-line: rgba(15, 23, 42, 0.038);
-  --window-shadow: rgba(15, 23, 42, 0.16);
+  --ok: #15803d;
+  --warn: #b45309;
+  --warn-soft: rgba(217, 119, 6, 0.12);
+  --err: #be123c;
+  --err-soft: rgba(225, 29, 72, 0.11);
+  --mesh-a: rgba(56, 189, 248, 0.2);
+  --mesh-b: rgba(129, 140, 248, 0.16);
+  --mesh-c: rgba(45, 212, 191, 0.12);
+  --grid-line: rgba(15, 23, 42, 0.032);
+  --window-shadow: rgba(15, 23, 42, 0.14);
 }
 
 /* ───────────────────────────── 基础 ───────────────────────────── */
@@ -72,12 +70,7 @@ body.light {
   user-select: none;
 }
 
-/* hidden 属性必须永远压得住 display: UA 样式表的 [hidden]{display:none} 会被
- * 任何作者样式 (如 #drop-overlay{display:flex}, ID 选择器) 无条件盖掉 ——
- * app.js 里的 .hidden 开关随之失效, 拖放遮罩一出现就再也不消失 (2026-12-26
- * 真机反馈: 重启仍卡死)。!important 保证盖过一切 display 声明; 一条规则
- * 覆盖全部 hidden 元素: #drop-overlay / #toast / #update-banner / .paste-row /
- * #connected-capsule / #standby-pill。新增 hidden 元素自动受保护。 */
+/* 全局 hidden 契约护栏: 必须高于任意 ID/类 display 规则 */
 [hidden] {
   display: none !important;
 }
@@ -94,23 +87,21 @@ body {
   color: var(--ink);
   font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 12px;
-  transition: background 0.35s ease, color 0.35s ease;
+  transition: background 0.3s ease, color 0.3s ease;
 }
 
-/* mesh 背景: 三团光 + 细网格, 伪造 Mac 壁纸透出的液态玻璃感 */
 body::before {
   content: "";
   position: fixed;
   inset: 0;
   pointer-events: none;
   background:
-    radial-gradient(420px 340px at 12% -6%, var(--mesh-a), transparent 70%),
-    radial-gradient(460px 380px at 96% 18%, var(--mesh-b), transparent 72%),
-    radial-gradient(520px 420px at 42% 112%, var(--mesh-c), transparent 74%),
+    radial-gradient(400px 320px at 14% -8%, var(--mesh-a), transparent 70%),
+    radial-gradient(440px 360px at 94% 16%, var(--mesh-b), transparent 72%),
+    radial-gradient(480px 380px at 42% 110%, var(--mesh-c), transparent 74%),
     repeating-linear-gradient(0deg, var(--grid-line) 0 1px, transparent 1px 34px),
     repeating-linear-gradient(90deg, var(--grid-line) 0 1px, transparent 1px 34px),
     var(--bg-tint);
-  transition: opacity 0.35s ease;
 }
 
 button {
@@ -119,6 +110,13 @@ button {
   background: none;
   border: none;
   cursor: pointer;
+}
+
+button:focus-visible,
+#orb-wrap:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 input {
@@ -131,10 +129,10 @@ input {
 .glass-card {
   background: var(--card-fill);
   border: 1px solid var(--border-soft);
-  border-radius: 16px;
-  backdrop-filter: blur(18px) saturate(1.3);
-  -webkit-backdrop-filter: blur(18px) saturate(1.3);
-  box-shadow: 0 10px 26px var(--window-shadow), inset 0 1px 0 var(--top-bevel);
+  border-radius: 14px;
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow: 0 8px 22px var(--window-shadow), inset 0 1px 0 var(--top-bevel);
 }
 
 .glass-pill {
@@ -153,17 +151,34 @@ input {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding-bottom: 16px;
+  padding-bottom: 18px;
+  overflow-y: auto;
+  overflow-x: hidden;
   z-index: 1;
+}
+
+#app::-webkit-scrollbar {
+  width: 5px;
+}
+
+#app::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
 }
 
 /* ── 顶栏 ── */
 
 #topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 14px 16px 6px;
+  padding: 10px 16px 8px;
+  background: color-mix(in srgb, var(--bg-base) 80%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   flex: none;
 }
 
@@ -171,7 +186,7 @@ input {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 11px 5px 5px;
+  padding: 4px 11px 4px 4px;
 }
 
 .brand-mark {
@@ -179,8 +194,7 @@ input {
   height: 22px;
   border-radius: 7px;
   background: linear-gradient(135deg, var(--accent), var(--accent2));
-  border: 0.75px solid rgba(255, 255, 255, 0.3);
-  box-shadow: 0 2px 6px color-mix(in srgb, var(--accent) 42%, transparent);
+  border: 0.75px solid rgba(255, 255, 255, 0.28);
   color: #fff;
   font-size: 12px;
   font-weight: 800;
@@ -190,43 +204,10 @@ input {
   flex: none;
 }
 
-.status-dot {
-  width: 6.5px;
-  height: 6.5px;
-  border-radius: 50%;
-  background: var(--muted);
-  flex: none;
-  transition: background 0.3s ease;
-}
-
-.status-dot.on {
-  background: var(--ok);
-  box-shadow: 0 0 7px color-mix(in srgb, var(--ok) 75%, transparent);
-}
-
-.status-dot.busy {
-  background: var(--accent);
-  box-shadow: 0 0 7px color-mix(in srgb, var(--accent) 75%, transparent);
-}
-
-.status-dot.warn {
-  background: var(--warn);
-  box-shadow: 0 0 7px color-mix(in srgb, var(--warn) 75%, transparent);
-}
-
-.status-dot.err {
-  background: var(--err);
-  box-shadow: 0 0 7px color-mix(in srgb, var(--err) 75%, transparent);
-}
-
-.brand-domain {
+.brand-name {
   font-size: 12.5px;
-  font-weight: 600;
-  max-width: 150px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  direction: rtl; /* 中间截断 (对齐 macOS truncationMode .middle) */
+  font-weight: 650;
+  letter-spacing: 0.2px;
 }
 
 #topbar .spacer {
@@ -234,40 +215,71 @@ input {
 }
 
 .glass-circle {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: color-mix(in srgb, var(--ink) 82%, transparent);
-  transition: color 0.2s ease, transform 0.15s ease;
+  color: var(--ink);
+  transition: color 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
   flex: none;
 }
 
-.glass-circle:hover {
+.glass-circle:hover,
+.top-chip:hover {
   color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 
-.glass-circle:active {
-  transform: scale(0.92);
+.glass-circle:active,
+.top-chip:active {
+  transform: scale(0.95);
 }
 
 .glass-circle svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
 }
 
-.lang-btn {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.4px;
+/* 主题按钮只渲染单个对应图标: 深色下显示太阳(切浅色), 浅色下显示月亮(切深色) */
+body.dark #icon-moon {
+  display: none;
 }
 
-/* ── 更新横幅 (W1: 仅提示, 应用内更新动作在 W2) ── */
+body.light #icon-sun {
+  display: none;
+}
+
+.top-chip {
+  height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+  flex: none;
+}
+
+.top-chip svg {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+.prefs-btn.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--accent);
+}
+
+/* ── 更新横幅 ── */
 
 #update-banner {
-  margin: 8px 16px 0;
+  margin: 6px 16px 0;
   padding: 8px 12px;
   display: flex;
   align-items: center;
@@ -276,7 +288,7 @@ input {
   font-weight: 600;
   color: var(--ink);
   flex: none;
-  animation: banner-in 0.3s ease;
+  animation: banner-in 0.25s ease;
 }
 
 #update-banner svg {
@@ -295,7 +307,7 @@ input {
 @keyframes banner-in {
   from {
     opacity: 0;
-    transform: translateY(-8px);
+    transform: translateY(-6px);
   }
   to {
     opacity: 1;
@@ -310,64 +322,63 @@ input {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  min-height: 0;
   transition: opacity 0.16s ease, filter 0.16s ease, transform 0.16s ease;
 }
 
-/* 语言切换的软对焦沉浸 (对齐 Mac isLangDipping) */
 #stage.lang-dip {
   opacity: 0.24;
-  filter: blur(3.5px);
-  transform: translateY(2.5px);
+  filter: blur(3px);
+  transform: translateY(2px);
 }
 
 #orb-wrap {
   align-self: center;
-  margin-top: 10px;
-  width: 232px;
-  height: 232px;
+  margin-top: 2px;
+  width: 144px;
+  height: 144px;
   flex: none;
   cursor: pointer;
   border-radius: 50%;
+  transition: transform 0.16s ease;
+}
+
+#orb-wrap:hover {
+  transform: scale(1.025);
 }
 
 #orb-wrap:active {
-  transform: scale(0.985);
+  transform: scale(0.965);
 }
 
 #orb {
-  width: 232px;
-  height: 232px;
+  width: 144px;
+  height: 144px;
   display: block;
 }
 
 #headline {
   align-self: center;
-  margin-top: 4px;
-  font-size: 19.5px;
-  font-weight: 650;
-  letter-spacing: 0.2px;
+  margin-top: 2px;
+  font-size: 18.5px;
+  font-weight: 700;
+  letter-spacing: 0.15px;
   text-align: center;
   flex: none;
 }
 
 #subtitle {
   align-self: center;
-  margin-top: 5px;
-  padding: 0 40px;
-  font-size: 12.2px;
+  margin-top: 4px;
+  padding: 0 24px;
+  font-size: 11.8px;
   color: var(--sub);
   text-align: center;
   line-height: 1.45;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
   flex: none;
 }
 
 .footer {
-  margin: 16px 16px 0;
+  margin: 14px 16px 0;
   flex: none;
 }
 
@@ -376,13 +387,13 @@ input {
 .zero-param {
   padding: 12px 14px;
   text-align: center;
-  margin-bottom: 11px;
+  margin-bottom: 10px;
 }
 
 .zero-param .zp-title {
   font-size: 12.2px;
-  font-weight: 600;
-  margin-bottom: 5px;
+  font-weight: 650;
+  margin-bottom: 4px;
 }
 
 .zero-param .zp-hint {
@@ -396,8 +407,8 @@ input {
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  margin-bottom: 11px;
-  animation: banner-in 0.25s ease;
+  margin-bottom: 10px;
+  animation: banner-in 0.22s ease;
 }
 
 .paste-row input {
@@ -417,17 +428,17 @@ input {
 }
 
 .grad-btn {
-  padding: 9.5px 12px;
-  border-radius: 14px;
+  padding: 9px 12px;
+  border-radius: 12px;
   background: linear-gradient(135deg, var(--accent), var(--accent2));
   color: #fff;
-  font-size: 12.2px;
+  font-size: 12px;
   font-weight: 600;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  box-shadow: 0 4px 10px color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 30%, transparent);
   transition: filter 0.15s ease, transform 0.12s ease;
 }
 
@@ -439,10 +450,15 @@ input {
   transform: scale(0.97);
 }
 
+.grad-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .grad-btn.small {
-  padding: 5px 12px;
+  padding: 5.5px 12px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 11.2px;
   flex: none;
 }
 
@@ -461,15 +477,13 @@ input {
 }
 
 .glass-btn {
-  padding: 9.5px 12px;
-  border-radius: 14px;
+  padding: 9px 12px;
+  border-radius: 12px;
   background: var(--card-fill);
-  border: 1px solid var(--border-soft);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  font-size: 12.2px;
+  border: 1px solid var(--border);
+  font-size: 12px;
   font-weight: 500;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -491,7 +505,7 @@ input {
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .conn-row {
@@ -505,30 +519,48 @@ input {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1;
+  text-align: left;
   padding: 2px 0;
 }
 
+.node-btn:hover .node-name {
+  color: var(--accent);
+}
+
 .node-btn svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   color: var(--ok);
   flex: none;
 }
 
 .node-btn .node-name {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 12.8px;
+  font-weight: 650;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 0.15s ease;
+}
+
+.proto-chip {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--sub);
+  background: var(--track-fill);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 1px 6px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .latency-pill {
-  margin-left: auto;
   font-family: Consolas, monospace;
   font-size: 11px;
-  font-weight: 600;
-  padding: 2.5px 7.5px;
+  font-weight: 700;
+  padding: 2.5px 8px;
   border-radius: 999px;
   flex: none;
 }
@@ -540,40 +572,74 @@ input {
 
 .latency-pill.warn {
   color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 15%, transparent);
+  background: var(--warn-soft);
 }
 
 .latency-pill.err {
   color: var(--err);
-  background: color-mix(in srgb, var(--err) 15%, transparent);
+  background: var(--err-soft);
+}
+
+.conn-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .uptime {
-  font-family: Consolas, monospace;
-  font-size: 11px;
+  font-family: Consolas, "Segoe UI", monospace;
+  font-size: 11.2px;
   font-weight: 500;
   color: var(--sub);
-  flex: none;
+}
+
+.faster-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--err-soft);
+  border: 1px solid color-mix(in srgb, var(--err) 45%, transparent);
+  color: var(--err);
+  font-size: 11px;
+  font-weight: 650;
+  transition: filter 0.15s ease, transform 0.12s ease;
+}
+
+.faster-btn:hover {
+  filter: brightness(1.1);
+}
+
+.faster-btn:active {
+  transform: scale(0.96);
+}
+
+.faster-btn svg {
+  width: 11px;
+  height: 11px;
 }
 
 .speed-row {
   display: flex;
   align-items: flex-end;
   gap: 12px;
+  padding-top: 2px;
 }
 
 .speed-col {
-  width: 98px;
+  width: 96px;
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .speed-line {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .speed-line svg {
@@ -593,7 +659,7 @@ input {
 .speed-line.down .speed-val {
   font-family: Consolas, monospace;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .speed-line.up .speed-val {
@@ -603,10 +669,29 @@ input {
   color: var(--sub);
 }
 
-#sparkline {
+.sparkline-wrap {
   flex: 1;
-  height: 30px;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sparkline-head {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.sparkline-scale {
+  font-family: Consolas, "Segoe UI", monospace;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+#sparkline {
+  width: 100%;
+  height: 28px;
+  display: block;
 }
 
 #standby-pill {
@@ -617,15 +702,15 @@ input {
 }
 
 #standby-pill svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   color: var(--accent);
   flex: none;
 }
 
 #standby-pill .standby-routing {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 650;
 }
 
 #standby-pill .dot-sep {
@@ -656,25 +741,28 @@ input {
 #drawer {
   margin: 12px 16px 0;
   flex: none;
-  animation: banner-in 0.3s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  animation: banner-in 0.22s ease;
 }
 
 .drawer-sep {
   height: 1px;
   background: var(--border-soft);
-  margin-bottom: 12px;
 }
 
 .drawer-section {
-  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .drawer-label {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.6px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.4px;
   color: var(--sub);
-  margin-bottom: 6px;
 }
 
 .seg-row {
@@ -684,79 +772,307 @@ input {
 
 .seg-btn {
   flex: 1;
-  padding: 6.5px 4px;
-  border-radius: 10px;
+  min-width: 0;
+  padding: 8px 6px;
+  border-radius: 11px;
   background: var(--track-fill);
-  border: 0.75px solid var(--border-soft);
-  font-size: 11.5px;
-  font-weight: 500;
-  color: color-mix(in srgb, var(--ink) 86%, transparent);
+  border: 1px solid var(--border-soft);
+  color: var(--ink);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  transition: background 0.15s ease, color 0.15s ease;
+  text-align: center;
+  gap: 3px;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.seg-btn:hover {
+.seg-btn:hover:not(:disabled) {
   background: var(--card-fill);
+  border-color: var(--border);
 }
 
 .seg-btn.selected {
   background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 65%, transparent);
   color: var(--accent);
+}
+
+.seg-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11.8px;
   font-weight: 600;
 }
 
-.seg-btn .seg-hint {
-  font-size: 9.8px;
+.seg-check {
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.seg-hint {
+  font-size: 10.2px;
   color: var(--sub);
-  font-weight: 400;
+  line-height: 1.3;
 }
 
 .seg-btn.selected .seg-hint {
-  color: color-mix(in srgb, var(--accent) 80%, var(--sub));
+  color: color-mix(in srgb, var(--accent) 78%, var(--ink));
 }
 
-/* 审查 MIN-2: W1 禁用的档位 (TUN) 视觉可辨 */
 .seg-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
+  opacity: 0.68;
+  cursor: not-allowed;
+  border-style: dashed;
 }
 
-.seg-btn:disabled:hover {
-  background: var(--track-fill);
+/* TUN 服务异常一键修复卡片 */
+.repair-box {
+  margin-top: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.utility-row {
+.repair-box.repairing {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.repair-main {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 10px;
 }
 
-.utility-row .spacer {
+.repair-copy {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.repair-title {
+  font-size: 11.8px;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.repair-box.repairing .repair-title {
+  color: var(--accent);
+}
+
+.repair-desc {
+  font-size: 10.8px;
+  color: var(--sub);
+  line-height: 1.4;
+}
+
+.repair-error {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--err-soft);
+  border: 1px solid color-mix(in srgb, var(--err) 38%, transparent);
+  color: var(--err);
+  font-size: 10.8px;
+  line-height: 1.45;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.drawer-note {
+  font-size: 10.5px;
+  color: var(--muted);
+  padding-left: 2px;
+}
+
+/* 常规设置卡片 (自启 Switch + 版本/检查更新) */
+.prefs-card {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pref-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pref-info {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pref-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.pref-state,
+.pref-version {
+  font-size: 11px;
+  color: var(--sub);
+  font-family: Consolas, "Segoe UI", monospace;
+}
+
+.pref-divider {
+  height: 1px;
+  background: var(--border-soft);
+}
+
+/* 真 Toggle Switch */
+.switch-ctrl {
+  width: 38px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--track-fill);
+  border: 1px solid var(--border);
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  transition: background 0.18s ease, border-color 0.18s ease;
+  flex: none;
+}
+
+.switch-ctrl[aria-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.switch-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transform: translateX(0);
+  transition: transform 0.18s ease;
+}
+
+.switch-ctrl[aria-checked="true"] .switch-thumb {
+  transform: translateX(16px);
+}
+
+.update-inline-result {
+  font-size: 11px;
+  color: var(--sub);
+  background: var(--track-fill);
+  border-radius: 8px;
+  padding: 5px 8px;
+  line-height: 1.4;
+}
+
+/* 折叠「更多与排障」 */
+.more-details {
+  border-radius: 12px;
+  background: var(--card-fill);
+  border: 1px solid var(--border-soft);
+  overflow: hidden;
+}
+
+.more-details summary {
+  list-style: none;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sub);
+  cursor: pointer;
+}
+
+.more-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.more-details summary:hover {
+  color: var(--ink);
+}
+
+.more-details .chev {
+  width: 14px;
+  height: 14px;
+  transition: transform 0.18s ease;
+}
+
+.more-details[open] .chev {
+  transform: rotate(180deg);
+}
+
+.more-body {
+  padding: 0 12px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 10px;
+}
+
+.meta-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.meta-k {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.meta-v {
+  font-family: Consolas, "Segoe UI", monospace;
+  font-size: 11px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.more-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
 }
 
 .glass-pill-btn {
-  padding: 6px 10px;
+  padding: 5.5px 10px;
   border-radius: 999px;
   background: var(--pill-fill);
   border: 1px solid var(--border);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  font-size: 11.5px;
+  font-size: 11.2px;
   font-weight: 500;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 5px;
-  transition: filter 0.15s ease;
+  transition: border-color 0.15s ease, color 0.15s ease;
 }
 
-.glass-pill-btn:hover {
-  filter: brightness(1.12);
+.glass-pill-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
 }
 
 .glass-pill-btn:disabled {
@@ -769,46 +1085,32 @@ input {
   height: 12px;
 }
 
-.glass-pill-btn.version-btn {
-  font-size: 11px;
-  color: var(--sub);
-  padding: 6px 9px;
-}
-
-.glass-pill-btn.active-pill {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
 .text-btn {
-  padding: 6px 8px;
-  font-size: 11.5px;
-  font-weight: 500;
+  margin-left: auto;
+  padding: 5.5px 10px;
+  font-size: 11.2px;
+  font-weight: 600;
   color: var(--sub);
-  border-radius: 8px;
+  border-radius: 999px;
 }
 
 .text-btn:hover {
-  color: var(--ink);
+  color: var(--err);
 }
 
 .text-btn.confirm {
   color: var(--err);
-  font-weight: 600;
-  background: color-mix(in srgb, var(--err) 14%, transparent);
-  border-radius: 999px;
-  padding: 6px 10px;
+  background: var(--err-soft);
+  border: 1px solid color-mix(in srgb, var(--err) 40%, transparent);
 }
 
 /* ───────────────────────────── toast / 拖放 / 主题扫光 ───────────────────────────── */
 
 #toast {
-  position: absolute;
+  position: fixed;
   left: 0;
   right: 0;
-  bottom: 16px;
+  bottom: 14px;
   display: flex;
   justify-content: center;
   pointer-events: none;
@@ -816,24 +1118,24 @@ input {
 }
 
 #toast .toast-capsule {
-  max-width: 86%;
+  max-width: 88%;
   padding: 8px 14px;
   border-radius: 999px;
   background: var(--card-fill-strong);
-  border: 0.85px solid var(--border);
+  border: 1px solid var(--border);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 5px 14px var(--window-shadow);
-  font-size: 12px;
+  box-shadow: 0 6px 16px var(--window-shadow);
+  font-size: 11.8px;
   font-weight: 500;
   text-align: center;
-  animation: toast-in 0.25s ease;
+  animation: toast-in 0.22s ease;
 }
 
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -841,15 +1143,15 @@ input {
   }
 }
 
-/* 拖放 .zpconnect 的高亮层 (对齐 Mac isDropTargeted 光环) */
+/* 拖放 .zpconnect 的高亮层 */
 #drop-overlay {
-  position: absolute;
+  position: fixed;
   inset: 10px;
-  border-radius: 24px;
+  border-radius: 22px;
   border: 2px dashed color-mix(in srgb, var(--accent) 85%, transparent);
   background: var(--accent-soft);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -867,12 +1169,12 @@ input {
 
 #drop-overlay .drop-hint {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 650;
 }
 
-/* 主题切换径向扫光 (对齐 Mac ZPThemeSweepOverlay, 0.82s) */
+/* 主题切换径向扫光 */
 #theme-sweep {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 50;
   pointer-events: none;
@@ -880,16 +1182,16 @@ input {
 }
 
 #theme-sweep.sweeping {
-  animation: theme-sweep 0.82s ease-out;
+  animation: theme-sweep 0.65s ease-out;
 }
 
 @keyframes theme-sweep {
   0% {
-    opacity: 0.9;
-    clip-path: circle(0% at 50% 42%);
+    opacity: 0.85;
+    clip-path: circle(0% at 50% 35%);
   }
   100% {
     opacity: 0;
-    clip-path: circle(140% at 50% 42%);
+    clip-path: circle(140% at 50% 35%);
   }
 }

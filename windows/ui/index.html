@@ -9,43 +9,40 @@
 <body class="dark">
   <div id="app">
 
-    <!-- 顶栏: Z 标 + 域名胶囊 | 主题 / 语言 / 偏好 / 隐藏 -->
+    <!-- 顶栏: 品牌胶囊 | 主题 / 语言 / 设置 -->
     <header id="topbar">
       <div class="brand-pill glass-pill">
         <div class="brand-mark">Z</div>
-        <span class="status-dot" id="status-dot"></span>
-        <span class="brand-domain" id="brand-domain">ZeroProxy</span>
+        <span class="brand-name" id="brand-name">ZeroProxy</span>
       </div>
       <div class="spacer"></div>
-      <button class="glass-circle glass-pill" id="btn-theme" aria-label="theme">
+      <button class="glass-circle glass-pill" id="btn-theme" type="button" aria-label="theme">
         <svg id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.4"/><path d="M12 2.5v2.4M12 19.1v2.4M2.5 12h2.4M19.1 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></svg>
         <svg id="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 14.2A8.6 8.6 0 0 1 9.8 3.6a8.6 8.6 0 1 0 10.6 10.6Z"/></svg>
       </button>
-      <button class="glass-circle glass-pill lang-btn" id="btn-lang" aria-label="language"></button>
-      <button class="glass-circle glass-pill" id="btn-prefs" aria-label="preferences">
+      <button class="glass-pill top-chip lang-btn" id="btn-lang" type="button" aria-label="language"></button>
+      <button class="glass-pill top-chip prefs-btn" id="btn-prefs" type="button" aria-label="settings" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h11M19 6h2M3 12h3M11 12h10M3 18h8M16 18h5"/><circle cx="16.5" cy="6" r="2.2"/><circle cx="8.5" cy="12" r="2.2"/><circle cx="13.5" cy="18" r="2.2"/></svg>
-      </button>
-      <button class="glass-circle glass-pill" id="btn-hide" aria-label="hide">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 12h14"/></svg>
+        <span id="lbl-prefs"></span>
       </button>
     </header>
 
-    <!-- 更新横幅 (支持一键下载校验并拉起更新安装程序) -->
+    <!-- 更新横幅 (发现新版本时显示) -->
     <div id="update-banner" class="glass-card" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8.5 12 13 3 8.5M12 13v8.5M3 8.5V17l9 4.5 9-4.5V8.5L12 4 3 8.5Z"/></svg>
       <span id="update-banner-text"></span>
-      <button class="grad-btn small update-action-btn" id="btn-install-update"></button>
+      <button class="grad-btn small update-action-btn" id="btn-install-update" type="button"></button>
     </div>
 
     <!-- 主舞台 -->
     <main id="stage">
       <div id="orb-wrap" role="button" tabindex="0">
-        <canvas id="orb" width="232" height="232"></canvas>
+        <canvas id="orb" width="144" height="144"></canvas>
       </div>
       <h1 id="headline"></h1>
       <p id="subtitle"></p>
 
-      <!-- 未配对页脚: 零参数说明 + 粘贴栏 + 双按钮 -->
+      <!-- 未配对页脚 -->
       <section class="footer" id="footer-unpaired" hidden>
         <div class="glass-card zero-param">
           <div class="zp-title" id="zp-title"></div>
@@ -53,31 +50,40 @@
         </div>
         <div class="glass-card paste-row" id="paste-row" hidden>
           <input id="paste-input" type="text" spellcheck="false" />
-          <button class="grad-btn small" id="paste-submit"></button>
+          <button class="grad-btn small" id="paste-submit" type="button"></button>
         </div>
         <div class="pair-actions">
-          <button class="grad-btn" id="btn-paste">
+          <button class="grad-btn" id="btn-paste" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1.2"/><path d="M16 5h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2"/></svg>
             <span id="lbl-paste"></span>
           </button>
-          <button class="glass-btn" id="btn-import">
+          <button class="glass-btn" id="btn-import" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></svg>
             <span id="lbl-import"></span>
           </button>
         </div>
       </section>
 
-      <!-- 已配对页脚: 连接遥测胶囊 / 待机胶囊 -->
+      <!-- 已配对页脚: 连接遥测卡片 / 待机卡片 -->
       <section class="footer" id="footer-paired" hidden>
         <div class="glass-card" id="connected-capsule" hidden>
           <div class="conn-row">
-            <button class="node-btn" id="btn-reprobe">
+            <button class="node-btn" id="btn-reprobe" type="button">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 4.5 5.6v5.6c0 4.8 3.2 8.3 7.5 9.9 4.3-1.6 7.5-5.1 7.5-9.9V5.6L12 2.8Z"/><path d="M12.8 8.2 10 12h4l-2.8 3.8" stroke-width="1.8"/></svg>
               <span class="node-name" id="active-node"></span>
+              <span class="proto-chip" id="active-proto" hidden></span>
             </button>
             <span class="latency-pill" id="latency-pill" hidden></span>
-            <span class="uptime" id="uptime"></span>
           </div>
+
+          <div class="conn-meta-row">
+            <span class="uptime" id="uptime"></span>
+            <button class="faster-btn" id="btn-faster-node" type="button" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8Z"/></svg>
+              <span id="lbl-faster-node"></span>
+            </button>
+          </div>
+
           <div class="speed-row">
             <div class="speed-col">
               <div class="speed-line down">
@@ -89,9 +95,15 @@
                 <span class="speed-val" id="speed-up"></span>
               </div>
             </div>
-            <canvas id="sparkline"></canvas>
+            <div class="sparkline-wrap">
+              <div class="sparkline-head">
+                <span class="sparkline-scale" id="sparkline-scale"></span>
+              </div>
+              <canvas id="sparkline"></canvas>
+            </div>
           </div>
         </div>
+
         <div class="glass-card" id="standby-pill" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 4.5 5.6v5.6c0 4.8 3.2 8.3 7.5 9.9 4.3-1.6 7.5-5.1 7.5-9.9V5.6L12 2.8Z"/></svg>
           <span class="standby-routing" id="standby-routing"></span>
@@ -101,48 +113,99 @@
         </div>
       </section>
 
-      <!-- 设置抽屉 (已配对才可展开) -->
+      <!-- 设置抽屉 (已配对时可展开) -->
       <section id="drawer" hidden>
         <div class="drawer-sep"></div>
+
         <div class="drawer-section">
           <div class="drawer-label" id="label-routing"></div>
           <div class="seg-row" id="seg-routing"></div>
         </div>
+
         <div class="drawer-section">
           <div class="drawer-label" id="label-takeover"></div>
-          <div class="seg-row" id="seg-takeover"></div>
+          <div class="seg-row takeover-row" id="seg-takeover"></div>
+
+          <!-- TUN 常驻服务未注册提示与一键修复入口 -->
+          <div class="repair-box" id="tun-repair-box" hidden>
+            <div class="repair-main">
+              <div class="repair-copy">
+                <div class="repair-title" id="tun-repair-title"></div>
+                <div class="repair-desc" id="tun-repair-desc"></div>
+              </div>
+              <button class="grad-btn small repair-btn" id="btn-repair-service" type="button"></button>
+            </div>
+            <div class="repair-error" id="tun-repair-error" hidden></div>
+          </div>
+
+          <div class="drawer-note" id="drawer-reconnect-note"></div>
         </div>
-        <div class="utility-row">
-          <button class="glass-pill-btn" id="btn-sync">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3M21 3v6h-6"/></svg>
-            <span id="lbl-sync"></span>
-          </button>
-          <button class="glass-pill-btn" id="btn-open-panel">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/></svg>
-            <span id="lbl-open-panel"></span>
-          </button>
-          <button class="glass-pill-btn version-btn" id="btn-check-update">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v9m0 0 3.5-3.5M12 16.5 8.5 13"/></svg>
-            <span id="lbl-version"></span>
-          </button>
-          <button class="glass-pill-btn" id="btn-autostart">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>
-            <span id="lbl-autostart"></span>
-          </button>
-          <button class="glass-pill-btn" id="btn-logs">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M8.5 13h7M8.5 17h4.5"/></svg>
-            <span id="lbl-logs"></span>
-          </button>
-          <span class="spacer"></span>
-          <button class="text-btn" id="btn-unbind"></button>
+
+        <!-- 常规设置卡片: 开机自启真 Switch + 版本与检查更新 -->
+        <div class="glass-card prefs-card">
+          <div class="pref-row">
+            <div class="pref-info">
+              <span class="pref-title" id="lbl-autostart"></span>
+              <span class="pref-state" id="lbl-autostart-state"></span>
+            </div>
+            <button class="switch-ctrl" id="btn-autostart" type="button" role="switch" aria-checked="false">
+              <span class="switch-thumb"></span>
+            </button>
+          </div>
+          <div class="pref-divider"></div>
+          <div class="pref-row">
+            <div class="pref-info">
+              <span class="pref-title" id="lbl-version-title"></span>
+              <span class="pref-version" id="lbl-version"></span>
+            </div>
+            <button class="glass-pill-btn" id="btn-check-update" type="button">
+              <span id="lbl-check-update"></span>
+            </button>
+          </div>
+          <div class="update-inline-result" id="update-check-result" hidden></div>
         </div>
+
+        <!-- 折叠「更多与排障」: 服务器信息 / 同步 / 面板 / 日志 / 解绑 -->
+        <details class="more-details" id="more-details">
+          <summary id="more-summary">
+            <span id="lbl-more"></span>
+            <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </summary>
+          <div class="more-body">
+            <div class="meta-grid">
+              <div class="meta-item">
+                <span class="meta-k" id="lbl-server-key"></span>
+                <span class="meta-v" id="val-server"></span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-k" id="lbl-device-key"></span>
+                <span class="meta-v" id="val-device"></span>
+              </div>
+            </div>
+            <div class="more-actions">
+              <button class="glass-pill-btn" id="btn-sync" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3M21 3v6h-6"/></svg>
+                <span id="lbl-sync"></span>
+              </button>
+              <button class="glass-pill-btn" id="btn-open-panel" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/></svg>
+                <span id="lbl-open-panel"></span>
+              </button>
+              <button class="glass-pill-btn" id="btn-logs" type="button">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M8.5 13h7M8.5 17h4.5"/></svg>
+                <span id="lbl-logs"></span>
+              </button>
+              <button class="text-btn" id="btn-unbind" type="button"></button>
+            </div>
+          </div>
+        </details>
       </section>
     </main>
 
     <!-- 浮动 toast -->
     <div id="toast" hidden></div>
 
-    <!-- 拖放 .zpconnect 高亮层 -->
+    <!-- 拖放 .zpconnect 高亮层 (保持 hidden 属性) -->
     <div id="drop-overlay" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M12 11v6m0 0 2.5-2.5M12 17l-2.5-2.5"/></svg>
       <div class="drop-hint" id="drop-hint"></div>
