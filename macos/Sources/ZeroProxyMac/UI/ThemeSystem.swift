@@ -237,6 +237,11 @@ struct ZPStrings {
     func networkRecovered() -> String { en ? "Reconnected seamlessly after network shift" : "网络切换后已自动恢复连接" }
     func coreCrashed(_ code: Int32) -> String { en ? "Core exited unexpectedly (\(code)) · auto-recovering…" : "核心异常退出 (\(code))，正在自动恢复…" }
     func engineStuck() -> String { en ? "Engine still running (authorization cancelled?) · retry disconnect" : "内核未能停止（可能取消了管理员授权），请重试断开" }
+    func modeSwitchCancelled(_ kept: TakeoverMode) -> String {
+        en
+            ? "Authorization cancelled · kept \(takeoverTitle(kept))"
+            : "已取消管理员授权，仍保持「\(takeoverTitle(kept))」"
+    }
 
     // MARK: Client-side error copy (bilingual; server messages pass through as-is)
     var errPairUnrecognized: String {
@@ -260,6 +265,16 @@ struct ZPStrings {
     }
     func errEngineConfig(_ detail: String) -> String { en ? "Config check failed: \(detail)" : "配置校验未通过：\(detail)" }
     func errEngineStart(_ detail: String) -> String { en ? "Core failed to start: \(detail)" : "核心启动失败：\(detail)" }
+    func errPortOccupied(port: Int, owner: String?) -> String {
+        if let owner, !owner.isEmpty {
+            return en
+                ? "Local proxy port \(port) is occupied by \"\(owner)\". Close it and retry."
+                : "本地代理端口（\(port)）正被「\(owner)」占用，请先关闭该程序后重试。"
+        }
+        return en
+            ? "Local proxy port \(port) is still in use. Wait a moment or close conflicting proxy apps and retry."
+            : "本地代理端口（\(port)）正被其他进程占用，请稍后重试或关闭冲突的代理软件。"
+    }
     var errPrivCancelled: String {
         en ? "Admin auth cancelled — Smart Proxy mode still works." : "已取消系统授权，可继续使用「无感智能代理」模式。"
     }

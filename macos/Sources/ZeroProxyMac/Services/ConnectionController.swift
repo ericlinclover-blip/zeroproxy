@@ -270,6 +270,10 @@ final class ConnectionController: ObservableObject {
             }
 
             let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
+            // 启停 TUN 期间可能引起系统路由/接口抖动，短暂抑制 NetworkWatcher 避免自激重连
+            if takeoverMode == .enhancedTun {
+                networkWatcher.suppressNotifications(for: 6.0)
+            }
             try await engine.start(rawServerConfig: configData, panelHost: panelHost, takeover: takeoverMode)
 
             // networksetup CLI (3 calls/service, each waitUntilExit ~50-300ms)
@@ -290,12 +294,15 @@ final class ConnectionController: ObservableObject {
             phase = .connected
             rippleGeneration &+= 1
             haptic(.levelChange)
+            networkWatcher.suppressNotifications(for: 2.5)
 
-            // Probe fastest node & report connected state immediately in the background.
+            // 稍等路由表与本地回环栈稳定后再首探测速，避免刚切出 TUN 时采到瞬态高延迟毛刺。
             Task {
-                await engine.triggerDelayProbe()
-                await refreshProxyTelemetry()
-                await sendHeartbeatTick()
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard self.phase == .connected else { return }
+                await self.engine.triggerDelayProbe()
+                await self.refreshProxyTelemetry()
+                await self.sendHeartbeatTick()
             }
         } catch {
             let engineRef = engine
@@ -318,20 +325,19 @@ final class ConnectionController: ObservableObject {
         await withOpLock {
             guard phase == .connected || phase == .reconnecting || phase == .connecting else { return }
             haptic(.generic)
-            await disconnectInternal(silent: false)
+            _ = await disconnectInternal(silent: false)
         }
     }
 
-    private func disconnectInternal(silent: Bool) async {
-        if !silent { phase = .disconnecting }
+    @discardableResult
+    private func disconnectInternal(silent: Bool, markDisconnecting: Bool = false) async -> Bool {
+        if !silent || markDisconnecting { phase = .disconnecting }
+        networkWatcher.suppressNotifications(for: 4.0)
         // Teardown is synchronous and heavy: 3 networksetup CLI calls per
         // network service (each waitUntilExit, ~50-300ms) plus sing-box's
-        // SIGTERM wait loop (up to 1.2s) — and in TUN mode an osascript
-        // admin round-trip. Run it OFF the main actor so the .disconnecting
-        // animation (orb dimming, TimelineView frames, the menu bar mini-orb)
-        // keeps ticking instead of freezing and snapping to the end state.
-        // toggleConnection ignores clicks while .disconnecting, so no
-        // concurrent engine.start() can race this teardown.
+        // SIGTERM wait loop (up to 2.0s) — and in TUN mode an osascript
+        // admin round-trip + port release wait. Run it OFF the main actor so
+        // the .disconnecting animation keeps ticking and timers cannot race.
         let engineRef = engine
         let stopped = await Task.detached(priority: .userInitiated) { () -> Bool in
             SystemProxyManager.shared.disableSystemProxy()
@@ -339,6 +345,7 @@ final class ConnectionController: ObservableObject {
         }.value
         telemetry.upBytesPerSec = 0
         telemetry.downBytesPerSec = 0
+        telemetry.latencyMs = nil
         telemetry.connectedSince = nil
         telemetry.rateHistory = Array(repeating: 0, count: 28)
         if !stopped {
@@ -349,7 +356,7 @@ final class ConnectionController: ObservableObject {
             if !silent {
                 showNotice(msg)
             }
-            return
+            return false
         }
         phase = credential == nil ? .unpaired : .disconnected
         if !silent {
@@ -361,6 +368,7 @@ final class ConnectionController: ObservableObject {
             }
             Task { await sendHeartbeatTick() }
         }
+        return true
     }
 
     func cleanupBeforeTermination() {
@@ -387,14 +395,30 @@ final class ConnectionController: ObservableObject {
     func setTakeoverMode(_ mode: TakeoverMode) {
         guard mode != takeoverMode else { return }
         guard !phase.isBusy else { return }   // 切模式要 disconnect→connect, busy 时别叠第二份
+        let previousMode = takeoverMode
         takeoverMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "zp.takeoverMode")
         haptic(.alignment)
         if phase == .connected {
+            networkWatcher.suppressNotifications(for: 6.0)
             Task {
                 await withOpLock {
                     guard phase == .connected else { return }
-                    await disconnectInternal(silent: true)
+                    // 切模式全程进入 .disconnecting，阻塞 8s proxyPollTimer / NetworkWatcher 竞态，
+                    // 并强校验旧核心停干净、2080 端口已释放后再拉起新模式。
+                    let stopped = await disconnectInternal(silent: true, markDisconnecting: true)
+                    guard stopped else {
+                        // 例如退出 TUN 时取消管理员密码：回滚选中模式，绝不强行再起新核心撞 2080 端口
+                        takeoverMode = previousMode
+                        UserDefaults.standard.set(previousMode.rawValue, forKey: "zp.takeoverMode")
+                        if engine.isRunning {
+                            phase = .connected
+                            showNotice(ZPStrings(lang: lang).modeSwitchCancelled(previousMode))
+                        }
+                        return
+                    }
+                    telemetry.activeNode = "自动优选"
+                    telemetry.latencyMs = nil
                     await connectInternal()
                 }
             }
@@ -840,9 +864,10 @@ final class ConnectionController: ObservableObject {
         if let e = error as? SingBoxEngine.EngineError {
             switch e {
             case .binaryMissing: return s.errEngineMissing
-            case .invalidConfig(let detail): return s.errEngineConfig(detail)
-            case .startFailed(let detail): return s.errEngineStart(detail)
+            case .invalidConfig(let detail): return SingBoxEngine.humanizeCoreError(detail, lang: lang)
+            case .startFailed(let detail): return SingBoxEngine.humanizeCoreError(detail, lang: lang)
             case .privilegedCancelled: return s.errPrivCancelled
+            case .portOccupied(let port, let owner): return s.errPortOccupied(port: port, owner: owner)
             }
         }
         if let e = error as? AppUpdater.UpdateError {

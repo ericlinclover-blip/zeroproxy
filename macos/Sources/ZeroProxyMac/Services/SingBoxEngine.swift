@@ -7,19 +7,30 @@ final class SingBoxEngine {
         case invalidConfig(String)
         case startFailed(String)
         case privilegedCancelled
+        case portOccupied(port: Int, owner: String?)
 
         var errorDescription: String? {
             switch self {
             case .binaryMissing:
                 return "未找到内嵌的 sing-box 代理核心，请使用打包脚本构建完整应用。"
             case .invalidConfig(let detail):
-                return "配置校验未通过：\(detail)"
+                return SingBoxEngine.humanizeCoreError(detail, lang: .zh)
             case .startFailed(let detail):
-                return "核心启动失败：\(detail)"
+                return SingBoxEngine.humanizeCoreError(detail, lang: .zh)
             case .privilegedCancelled:
                 return "已取消系统授权，可继续使用「无感智能代理」模式。"
+            case .portOccupied(let port, let owner):
+                if let owner, !owner.isEmpty {
+                    return "本地代理端口 \(port) 正被「\(owner)」占用，请先关闭该程序后重试。"
+                }
+                return "本地代理端口 \(port) 仍被其他进程占用，请稍后重试或关闭冲突的代理软件。"
             }
         }
+    }
+
+    struct TrackedProcess: Equatable {
+        let pid: Int32
+        let uid: Int32
     }
 
     let mixedPort = 2080
@@ -85,8 +96,195 @@ final class SingBoxEngine {
     static func isSingBoxCommand(_ comm: String) -> Bool {
         let trimmed = comm.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return false }
-        let base = URL(fileURLWithPath: trimmed).lastPathComponent
+        let firstToken = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? trimmed
+        let base = URL(fileURLWithPath: firstToken).lastPathComponent
         return base == "sing-box" || base.contains("sing-box")
+    }
+
+    /// 去除终端 ANSI 颜色转义序列与不可见控制字符，避免原始转义符泄露到界面报错中。
+    static func stripANSI(_ text: String) -> String {
+        let pattern = "\u{001B}\\[[0-9;?]*[ -/]*[@-~]"
+        let withoutANSI: String
+        if let regex = try? NSRegularExpression(pattern: pattern, options: []) {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            withoutANSI = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+        } else {
+            withoutANSI = text
+        }
+        let cleanedScalars = withoutANSI.unicodeScalars.filter { scalar in
+            scalar == "\n" || scalar == "\t" || (scalar.value >= 0x20 && scalar.value != 0x7F)
+        }
+        return String(String.UnicodeScalarView(cleanedScalars))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 将 sing-box 原始日志/退出信息翻译为用户可读的中英文文案（绝不把 ANSI / FATAL 原文直接甩给用户）。
+    static func humanizeCoreError(_ raw: String, lang: ZPLang = .zh) -> String {
+        let clean = stripANSI(raw)
+        let lower = clean.lowercased()
+        let en = (lang == .en)
+
+        if lower.contains("address already in use") || lower.contains("eaddrinuse") {
+            let port: String
+            if lower.contains(":2080") {
+                port = "2080"
+            } else if lower.contains(":19095") {
+                port = "19095"
+            } else {
+                port = "2080"
+            }
+            return en
+                ? "Local proxy port (\(port)) is still in use by a previous core or another proxy app. Retry in a moment or close the conflicting app."
+                : "本地代理端口（\(port)）正被旧核心残留进程或其他代理软件占用，请稍后重试；若持续出现请先关闭冲突的代理软件。"
+        }
+        if lower.contains("operation not permitted") || lower.contains("permission denied") || lower.contains("eacces") {
+            return en
+                ? "Insufficient permissions to initialize the tunnel. Retry administrator authorization or switch to Smart Proxy mode."
+                : "权限不足，无法建立网络通道。请重试管理员授权，或切回「无感智能代理」模式。"
+        }
+        if lower.contains("utun") || lower.contains("inbound/tun") || lower.contains("auto_route") || lower.contains("configure tun") {
+            return en
+                ? "System TUN virtual adapter could not finish setup. Retry in a moment or switch back to Smart Proxy mode."
+                : "系统虚拟网卡初始化未完成，请稍后重试，或暂时切回「无感智能代理」模式。"
+        }
+        if lower.contains("decode config") || lower.contains("invalid") && lower.contains("json") || lower.contains("check") && lower.contains("config") {
+            return en
+                ? "Configuration validation failed. Tap \"Sync Config\" and retry."
+                : "节点配置校验未通过，请点击「同步配置」后重试。"
+        }
+        if clean.isEmpty || lower.contains("未在预期时间内响应") {
+            return en
+                ? "Local acceleration core did not respond in time. Please retry."
+                : "本地加速核心未在预期时间内就绪，请重试连接。"
+        }
+        // 已是人话中文/英文（不含 FATAL / ERROR / 堆栈痕迹）时直接透传
+        let looksRawLog = lower.contains("fatal")
+            || lower.contains("panic:")
+            || lower.contains("inbound/")
+            || lower.contains("outbound/")
+            || lower.contains("listen tcp")
+            || lower.contains("exit status")
+        if !looksRawLog {
+            return clean
+        }
+        return en
+            ? "Acceleration core could not start cleanly. Please retry or switch takeover mode."
+            : "加速核心未能正常启动，请稍后重试连接或切换接管模式。"
+    }
+
+    /// 解析 `ps -axo pid=,uid=,args=` 输出，仅筛选属于 ZeroProxy 自身的 `sing-box` 进程
+    /// （匹配 runtime-config.json 路径或 ZeroProxy.app 内的 sing-box，绝不误杀用户其它代理核心）。
+    static func parseZeroProxySingBoxProcesses(psOutput: String, configPath: String) -> [TrackedProcess] {
+        let normalizedConfig = configPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        var results: [TrackedProcess] = []
+        var seen = Set<Int32>()
+        for line in psOutput.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let parts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count == 3,
+                  let pid = Int32(parts[0]), pid > 0,
+                  let uid = Int32(parts[1]) else { continue }
+            let args = String(parts[2])
+            guard args.lowercased().contains("sing-box") else { continue }
+            let belongsToZeroProxy = (!normalizedConfig.isEmpty && args.contains(normalizedConfig))
+                || args.contains("ZeroProxy.app/Contents/Resources/bin/sing-box")
+                || args.contains("ZeroProxyMac/runtime-config.json")
+            guard belongsToZeroProxy, !seen.contains(pid) else { continue }
+            seen.insert(pid)
+            results.append(TrackedProcess(pid: pid, uid: uid))
+        }
+        return results
+    }
+
+    /// 构造单次提权脚本：核验每个 PID 确为 sing-box → SIGTERM 优雅退让（最长 3.5s，给足 utun/路由清理时间）
+    /// → 超时才升级 SIGKILL 并等待内核回收（最长 1.5s）→ 顺带刷新 macOS DNS 缓存避免切回延迟抖动。
+    static func buildPrivilegedStopScript(pids: [Int32]) -> String {
+        let uniquePids = Array(Set(pids.filter { $0 > 0 })).sorted()
+        guard !uniquePids.isEmpty else { return "true" }
+        let pidList = uniquePids.map(String.init).joined(separator: " ")
+        return """
+        for p in \(pidList); do
+          args=$(ps -ww -p "$p" -o args= 2>/dev/null || true)
+          case "$args" in
+            *sing-box*) kill -TERM "$p" 2>/dev/null || true ;;
+          esac
+        done
+        for _ in $(seq 1 35); do
+          alive=0
+          for p in \(pidList); do
+            if kill -0 "$p" 2>/dev/null; then alive=1; break; fi
+          done
+          [ "$alive" -eq 0 ] && break
+          sleep 0.1
+        done
+        for p in \(pidList); do
+          if kill -0 "$p" 2>/dev/null; then
+            args=$(ps -ww -p "$p" -o args= 2>/dev/null || true)
+            case "$args" in
+              *sing-box*) kill -KILL "$p" 2>/dev/null || true ;;
+            esac
+          fi
+        done
+        for _ in $(seq 1 15); do
+          alive=0
+          for p in \(pidList); do
+            if kill -0 "$p" 2>/dev/null; then alive=1; break; fi
+          done
+          [ "$alive" -eq 0 ] && break
+          sleep 0.1
+        done
+        dscacheutil -flushcache 2>/dev/null || true
+        killall -HUP mDNSResponder 2>/dev/null || true
+        """
+    }
+
+    /// 解析 `lsof -nP -iTCP:<port> -sTCP:LISTEN -F pc` 输出，提取占用端口的外部进程名。
+    static func parseLsofPortOwner(_ output: String) -> String? {
+        for line in output.components(separatedBy: .newlines) {
+            if line.hasPrefix("c") {
+                let name = String(line.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { return name }
+            }
+        }
+        return nil
+    }
+
+    /// 用内核 bind(127.0.0.1:<port>, SO_REUSEADDR=1) 实测回环 TCP 端口是否可立即被 sing-box 绑定。
+    static func isLoopbackTCPPortAvailable(_ port: UInt16) -> Bool {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+
+        var reuse: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let res = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return res == 0
+    }
+
+    /// 轮询等待一组回环 TCP 端口全部释放，避免旧核心进程刚退出但监听套接字未回收导致 bind: address already in use。
+    static func waitForLoopbackPortsAvailable(_ ports: [UInt16], timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(max(0, timeout))
+        while true {
+            if ports.allSatisfy({ isLoopbackTCPPortAvailable($0) }) {
+                return true
+            }
+            if Date() >= deadline {
+                return false
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
 
     /// P1-26: 流量 WebSocket 退避序列 (1s -> 2s -> 5s), 只有收到首帧后才清零计数。
@@ -99,7 +297,7 @@ final class SingBoxEngine {
     private func processCommandName(_ pid: Int32) -> String {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/ps")
-        proc.arguments = ["-p", String(pid), "-o", "comm="]
+        proc.arguments = ["-ww", "-p", String(pid), "-o", "args="]
         let pipe = Pipe()
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
@@ -113,19 +311,82 @@ final class SingBoxEngine {
         }
     }
 
-    /// P1-22: 冷启动检查并回收异常退出遗留的 root sing-box TUN 孤儿进程。
+    private func findZeroProxySingBoxProcesses() -> [TrackedProcess] {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/ps")
+        proc.arguments = ["-axo", "pid=,uid=,args="]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            return Self.parseZeroProxySingBoxProcesses(psOutput: text, configPath: configURL.path)
+        } catch {
+            return []
+        }
+    }
+
+    private func inspectPortOwner(_ port: Int) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        proc.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "pc"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            return Self.parseLsofPortOwner(text)
+        } catch {
+            return nil
+        }
+    }
+
+    /// P1-22: 冷启动检查并回收异常退出遗留的 ZeroProxy sing-box 孤儿进程（含 root TUN 与 userspace）。
     func cleanupOrphanTunIfNeeded() {
-        guard let pid = readTunPID() else {
-            try? FileManager.default.removeItem(at: pidURL)
-            return
+        let discovered = findZeroProxySingBoxProcesses()
+        let myUid = Int32(getuid())
+        for p in discovered where p.uid == myUid {
+            terminateUserspacePID(p.pid)
         }
+        var rootPids = discovered.filter { $0.uid == 0 }.map(\.pid)
+        if let pid = readTunPID() {
+            let comm = processCommandName(pid)
+            if Self.isSingBoxCommand(comm) {
+                if !rootPids.contains(pid) { rootPids.append(pid) }
+            } else {
+                // PID 已被其它无关进程复用, 只清理陈旧 pid 文件绝不误杀
+                try? FileManager.default.removeItem(at: pidURL)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: pidURL)
+        }
+        if !rootPids.isEmpty {
+            _ = stopPrivilegedTun(extraRootPids: rootPids)
+        }
+    }
+
+    private func terminateUserspacePID(_ pid: Int32) {
+        guard pid > 0, processExists(pid) else { return }
         let comm = processCommandName(pid)
-        guard Self.isSingBoxCommand(comm) else {
-            // PID 已被其它无关进程复用, 只清理陈旧 pid 文件绝不误杀
-            try? FileManager.default.removeItem(at: pidURL)
-            return
+        guard Self.isSingBoxCommand(comm) else { return }
+        _ = kill(pid, SIGTERM)
+        let termDeadline = Date().addingTimeInterval(1.5)
+        while processExists(pid) && Date() < termDeadline {
+            Thread.sleep(forTimeInterval: 0.05)
         }
-        _ = stopPrivilegedTun()
+        if processExists(pid) {
+            _ = kill(pid, SIGKILL)
+            let killDeadline = Date().addingTimeInterval(1.0)
+            while processExists(pid) && Date() < killDeadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
     }
 
     /// 进程是否还活着。`kill(pid, 0)` 对 root 持进程会返回 EPERM —— 那也是"活着"，
@@ -162,9 +423,24 @@ final class SingBoxEngine {
         guard let binary = locateBinary() else {
             throw EngineError.binaryMissing
         }
-        guard stop() else {
-            throw EngineError.startFailed("旧内核仍在运行（可能取消了管理员授权），未启动新内核")
+
+        // 先在后台线程彻底停旧核心（含提权残留）并等待 2080 / 19095 端口完全释放，不阻塞 @MainActor。
+        let prepError: EngineError? = await Task.detached(priority: .userInitiated) { () -> EngineError? in
+            guard self.stop() else {
+                return .startFailed("旧核心仍在运行（可能取消了管理员授权），未启动新核心")
+            }
+            let ports: [UInt16] = [UInt16(self.mixedPort), UInt16(self.clashAPIPort)]
+            if !Self.waitForLoopbackPortsAvailable(ports, timeout: 2.5) {
+                let busyPort = ports.first(where: { !Self.isLoopbackTCPPortAvailable($0) }) ?? UInt16(self.mixedPort)
+                let owner = self.inspectPortOwner(Int(busyPort))
+                return .portOccupied(port: Int(busyPort), owner: owner)
+            }
+            return nil
+        }.value
+        if let prepError {
+            throw prepError
         }
+
         let freshSecret = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         withStateLock {
             intentionalStop = false
@@ -176,28 +452,35 @@ final class SingBoxEngine {
         try patched.write(to: configURL, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
 
-        try checkConfig(binary: binary, config: configURL)
+        try await Task.detached(priority: .userInitiated) {
+            try self.checkConfig(binary: binary, config: self.configURL)
+            if takeover == .enhancedTun {
+                try self.startPrivilegedTun(binary: binary)
+                self.withStateLock { self.isPrivilegedTun = true }
+            } else {
+                try self.startUserspace(binary: binary)
+                self.withStateLock { self.isPrivilegedTun = false }
+            }
+        }.value
 
-        if takeover == .enhancedTun {
-            try startPrivilegedTun(binary: binary)
-            withStateLock { isPrivilegedTun = true }
-        } else {
-            try startUserspace(binary: binary)
-            withStateLock { isPrivilegedTun = false }
-        }
-
-        let ready = await waitUntilReady(timeout: 4.5)
+        // TUN 需要建虚拟网卡与系统路由表，给足 8.5s 就绪预算；无感智能代理给 5.0s。
+        let readyTimeout: TimeInterval = takeover == .enhancedTun ? 8.5 : 5.0
+        let ready = await waitUntilReady(timeout: readyTimeout)
         if !ready {
             let tail = readLogTail(privileged: takeover == .enhancedTun)
-            stop()
-            throw EngineError.startFailed(tail.isEmpty ? "本地内核未在预期时间内响应" : tail)
+            _ = await Task.detached(priority: .userInitiated) {
+                self.stop()
+            }.value
+            throw EngineError.startFailed(tail.isEmpty ? "本地加速核心未在预期时间内就绪" : tail)
         }
         startTrafficStream()
     }
 
-    /// 停止内核。返回"是否确认已经停干净"：TUN 停止要走一次管理员授权，
-    /// 用户取消授权或 osascript 报错时内核仍在跑 —— 调用方必须据此如实上报状态
-    /// （不能把 phase 置成 .disconnected 让界面撒谎）。
+    /// 停止内核。返回"是否确认已经停干净"：
+    /// 1) 停止托管的 userspace sing-box（SIGTERM 2s → SIGKILL + 等待 1s 回收）；
+    /// 2) 扫描并清理残留的 ZeroProxy userspace sing-box（免密）；
+    /// 3) 若曾启用 TUN 或发现残留 root ZeroProxy sing-box（pid 文件 / ps 扫描），单次提权彻底回收并刷新 DNS 缓存；
+    /// 4) 等待 127.0.0.1:2080 与 127.0.0.1:19095 真正释放后再返回，根治切回无感代理报 address already in use。
     @discardableResult
     func stop() -> Bool {
         let (wasPriv, proc) = withStateLock { () -> (Bool, Process?) in
@@ -207,22 +490,19 @@ final class SingBoxEngine {
         stopTrafficStream()
 
         var stopped = true
-        if wasPriv {
-            stopped = stopPrivilegedTun()
-            if stopped {
-                withStateLock { isPrivilegedTun = false }
-            }
-        }
-
         if let proc {
             if proc.isRunning {
                 proc.terminate()
-                let deadline = Date().addingTimeInterval(1.2)
+                let deadline = Date().addingTimeInterval(2.0)
                 while proc.isRunning && Date() < deadline {
                     Thread.sleep(forTimeInterval: 0.05)
                 }
                 if proc.isRunning {
                     kill(proc.processIdentifier, SIGKILL)
+                    let killDeadline = Date().addingTimeInterval(1.0)
+                    while proc.isRunning && Date() < killDeadline {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
                 }
             }
             if proc.isRunning {
@@ -232,6 +512,38 @@ final class SingBoxEngine {
                     if process === proc {
                         process = nil
                     }
+                }
+            }
+        }
+
+        // 扫描残留的 ZeroProxy 自身 sing-box 进程（含状态漂移后遗留的 root 或普通进程）
+        let discovered = findZeroProxySingBoxProcesses()
+        let myUid = Int32(getuid())
+        for p in discovered where p.uid == myUid {
+            terminateUserspacePID(p.pid)
+            if processExists(p.pid) {
+                stopped = false
+            }
+        }
+
+        let rootPids = discovered.filter { $0.uid == 0 }.map(\.pid)
+        let tunPid = readTunPID()
+        if wasPriv || tunPid != nil || !rootPids.isEmpty {
+            let privStopped = stopPrivilegedTun(extraRootPids: rootPids)
+            if privStopped {
+                withStateLock { isPrivilegedTun = false }
+            } else {
+                stopped = false
+            }
+        }
+
+        if stopped {
+            // 等待 2080 / 19095 回环监听套接字彻底释放，避免紧随其后的模式切换撞 EADDRINUSE
+            let ports: [UInt16] = [UInt16(mixedPort), UInt16(clashAPIPort)]
+            if !Self.waitForLoopbackPortsAvailable(ports, timeout: 3.0) {
+                // 若仍有 ZeroProxy 自身 sing-box 进程存活占用端口，如实返回 false
+                if !findZeroProxySingBoxProcesses().isEmpty {
+                    stopped = false
                 }
             }
         }
@@ -598,28 +910,40 @@ final class SingBoxEngine {
         }
     }
 
-    private func stopPrivilegedTun() -> Bool {
-        guard let pid = readTunPID() else {
-            // 没有 pid 文件 / 进程已不在 —— 清掉残留文件即视为已停。
+    private func stopPrivilegedTun(extraRootPids: [Int32] = []) -> Bool {
+        var targets: [Int32] = []
+        if let pid = readTunPID() {
+            let comm = processCommandName(pid)
+            if Self.isSingBoxCommand(comm) {
+                targets.append(pid)
+            } else {
+                try? FileManager.default.removeItem(at: pidURL)
+            }
+        } else {
+            try? FileManager.default.removeItem(at: pidURL)
+        }
+        for p in extraRootPids where p > 0 && !targets.contains(p) {
+            if processExists(p), Self.isSingBoxCommand(processCommandName(p)) {
+                targets.append(p)
+            }
+        }
+        guard !targets.isEmpty else {
             try? FileManager.default.removeItem(at: pidURL)
             return true
         }
-        // P1-22: 杀进程前先核验 ps comm 含 sing-box, 杜绝 PID 复用误杀无关系统进程
-        let comm = processCommandName(pid)
-        guard Self.isSingBoxCommand(comm) else {
-            try? FileManager.default.removeItem(at: pidURL)
-            return true
-        }
-        // P1-22: 提权脚本文内二次复核 comm 含 sing-box, SIGTERM 后等 1.5s, 仍存活则升级 SIGKILL
-        let cmd = "comm=$(ps -p \(pid) -o comm= 2>/dev/null || true); case \"$comm\" in *sing-box*) kill -TERM \(pid) 2>/dev/null || true; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do kill -0 \(pid) 2>/dev/null || break; sleep 0.1; done; if kill -0 \(pid) 2>/dev/null; then kill -KILL \(pid) 2>/dev/null || true; fi ;; esac"
+
+        // 单次管理员授权回收全部目标 root sing-box 进程，优雅等待 utun/路由卸载并刷新 DNS 缓存
+        let cmd = Self.buildPrivilegedStopScript(pids: targets)
         let script = "do shell script \(appleScriptQuote(cmd)) with administrator privileges"
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         proc.arguments = ["-e", script]
+        let errPipe = Pipe()
         proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        proc.standardError = errPipe
         do {
             try proc.run()
+            _ = errPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
         } catch {
             return false
@@ -628,19 +952,19 @@ final class SingBoxEngine {
         guard proc.terminationStatus == 0 else {
             return false
         }
-        let deadline = Date().addingTimeInterval(0.6)
+        let deadline = Date().addingTimeInterval(2.0)
         while Date() < deadline {
-            if !processExists(pid) {
+            if targets.allSatisfy({ !processExists($0) }) {
                 try? FileManager.default.removeItem(at: pidURL)
                 return true
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        let gone = !processExists(pid)
-        if gone {
+        let allGone = targets.allSatisfy { !processExists($0) }
+        if allGone {
             try? FileManager.default.removeItem(at: pidURL)
         }
-        return gone
+        return allGone
     }
 
     private func readTunPID() -> Int32? {
@@ -757,7 +1081,7 @@ final class SingBoxEngine {
     private func readLogTail(privileged: Bool = false) -> String {
         let target = privileged ? tunLogURL : logURL
         guard let text = try? String(contentsOf: target, encoding: .utf8) else { return "" }
-        let lines = text.split(separator: "\n").suffix(4).map(String.init)
+        let lines = text.split(separator: "\n").suffix(4).map { Self.stripANSI(String($0)) }.filter { !$0.isEmpty }
         return lines.joined(separator: " · ")
     }
 
