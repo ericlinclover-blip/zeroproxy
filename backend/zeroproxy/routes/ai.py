@@ -20,6 +20,7 @@ class AiActionExecuteIn(BaseModel):
     source_node_id: str = ""
     prob: float | None = None
     confidence: float | None = None
+    reason: str = ""
     confirm: bool = False
 
 
@@ -84,6 +85,7 @@ def ai_action_execute(payload: AiActionExecuteIn, request: Request) -> Any:  # n
             source="user",
             prob=payload.prob,
             confidence=payload.confidence,
+            reason=payload.reason,
         )
     except ValueError as exc:
         return _err(str(exc), 400)

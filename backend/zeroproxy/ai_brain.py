@@ -93,6 +93,26 @@ def _decision_row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
         and action in ("switch_node", "refresh_subscription")
         and isinstance(snapshot, dict),
     )
+    metrics: dict[str, Any] | None = None
+    if isinstance(snapshot, dict) and any(
+        k in snapshot for k in ("before_rtt_ms", "after_rtt_ms", "before_retrans", "after_retrans", "zero_drop")
+    ):
+        b_rtt = snapshot.get("before_rtt_ms")
+        a_rtt = snapshot.get("after_rtt_ms")
+        d_rtt = (
+            round(float(a_rtt) - float(b_rtt), 1)
+            if isinstance(b_rtt, (int, float)) and isinstance(a_rtt, (int, float))
+            else None
+        )
+        metrics = {
+            "before_rtt_ms": b_rtt,
+            "after_rtt_ms": a_rtt,
+            "delta_rtt_ms": d_rtt,
+            "before_retrans": snapshot.get("before_retrans"),
+            "after_retrans": snapshot.get("after_retrans"),
+            "reason": str(snapshot.get("reason") or ""),
+            "zero_drop": bool(snapshot.get("zero_drop", False)),
+        }
     return {
         "id": int(did),
         "ts": int(ts),
@@ -115,6 +135,7 @@ def _decision_row_to_dict(row: tuple[Any, ...]) -> dict[str, Any]:
         "can_rollback": reversible,
         "outcome_label": outcome_label,
         "outcome_detail": outcome_detail or "",
+        "metrics": metrics,
     }
 
 
@@ -154,20 +175,113 @@ def _verify_node_outcome(state: dict[str, Any], node_id: str) -> tuple[int | Non
     return None, f"目标节点未完成主动探测: {detail or '环境不支持'}"
 
 
+def _proxy_display_name(state: dict[str, Any], node_id: str) -> str:
+    """将 node_id 映射为 Clash / sing-box 策略组中对应的节点显示名。."""
+    if not node_id:
+        return share_links.G_AUTO
+    if node_id in NODE_BY_ID:
+        return share_links._node_name(node_id)  # noqa: SLF001
+    for entry in (state.get("chain") or {}).get("entries") or []:
+        if isinstance(entry, dict) and f"chain-{entry.get('id', '')}" == node_id:
+            label = str(entry.get("label") or entry.get("host") or entry.get("id") or "")
+            return f"链式 · {label}" if label else share_links.G_AUTO
+    return share_links.G_AUTO
+
+
+def build_ai_hint(state: dict[str, Any]) -> dict[str, Any]:
+    """构造 /c/report 心跳下发的 ai_hint (端侧 Clash API 零断流热切指令)。.
+
+    纪律:
+    - AI 关闭 (ai.enabled=False) 或尚无切换指令 (hint_epoch=0) 时 enabled=False, 端侧不介入。
+    - 仅切换新连接目标组 (PUT /proxies/{group}), 不拉配置、不重启内核、不掐断存量长连接。
+    - fallback_order 基于真实公网遥测 (优先健康且低延迟/低重传) 排序供端侧兜底。
+    """
+    ai_cfg = state.get("ai") or {}
+    ai_on = bool(ai_cfg.get("enabled", True))
+    epoch = int(ai_cfg.get("hint_epoch") or 0)
+    pref = str(ai_cfg.get("preferred_node") or "")
+    mode = str(ai_cfg.get("hint_mode") or "")
+    reason = str(ai_cfg.get("hint_reason") or "")
+    updated_ts = int(ai_cfg.get("hint_updated_ts") or 0)
+    nodes_cfg = state.get("nodes") or {}
+
+    # 备选顺序: 结合真实遥测排序, 无遥测时按启用节点顺位
+    node_health: dict[str, dict[str, Any]] = {}
+    with contextlib.suppress(Exception):
+        conn = ai._connect()  # noqa: SLF001
+        try:
+            node_health = ai._shadow_node_health(conn, int(time.time()), {})  # noqa: SLF001
+        finally:
+            conn.close()
+
+    def _rank_key(item: tuple[int, str]) -> tuple[int, float, int]:
+        idx, nid = item
+        nh = node_health.get(nid) or {}
+        if nh.get("probe_ok") is False:
+            return (3, 99999.0, idx)
+        c_fail = nh.get("client_fail_rate")
+        retrans = nh.get("tcp_retrans_rate")
+        degraded = (
+            (isinstance(c_fail, (int, float)) and c_fail >= ai.CLIENT_FAIL_WARN)
+            or (isinstance(retrans, (int, float)) and retrans >= ai.WAN_RETRANS_WARN)
+        )
+        rtt = nh.get("real_rtt_ms")
+        rtt_val = float(rtt) if isinstance(rtt, (int, float)) else 5000.0 + idx
+        return (2 if degraded else (0 if nid == pref else 1), rtt_val, idx)
+
+    enabled_ids = [nid for nid in NODE_IDS if bool(nodes_cfg.get(nid, True))]
+    ordered_ids = [nid for _, nid in sorted(enumerate(enabled_ids), key=_rank_key)]
+    fallback_order = [_proxy_display_name(state, nid) for nid in ordered_ids]
+
+    targets: dict[str, str] = {}
+    active = ai_on and epoch > 0
+    if active:
+        if pref and pref in enabled_ids:
+            targets[share_links.G_SELECT] = _proxy_display_name(state, pref)
+        elif mode == "rollback" and not pref:
+            targets[share_links.G_SELECT] = share_links.G_AUTO
+        else:
+            active = False
+
+    return {
+        "epoch": epoch,
+        "enabled": active,
+        "mode": mode,
+        "node_id": pref,
+        "targets": targets,
+        "fallback_order": fallback_order,
+        "reason": reason,
+        "updated_ts": updated_ts,
+        "zero_drop": True,
+    }
+
+
 def _execute_switch_node(
     *,
     target_node_id: str,
     source_node_id: str,
     actor: str,
     is_auto: bool,
+    reason: str = "",
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
-    """执行白名单动作 switch_node: 置顶首选主力节点 + 刷新订阅代际 + 审计。."""
+    """执行白名单动作 switch_node: 置顶首选节点 + 递增 ai_hint epoch (零断流热切) + 审计。."""
     if target_node_id not in NODE_BY_ID:
         msg = f"目标节点不存在: {target_node_id}"
         raise ValueError(msg)
-    snapshot: dict[str, Any] = {}
+    now_ts = int(time.time())
+    src_metrics = ai.latest_real_node_metrics(source_node_id, now=now_ts) if source_node_id else {}
+    dst_metrics = ai.latest_real_node_metrics(target_node_id, now=now_ts)
+    snapshot: dict[str, Any] = {
+        "zero_drop": True,
+        "reason": reason[:160] if reason else "",
+        "before_rtt_ms": src_metrics.get("real_rtt_ms"),
+        "before_retrans": src_metrics.get("tcp_retrans_rate"),
+        "after_rtt_ms": dst_metrics.get("real_rtt_ms"),
+        "after_retrans": dst_metrics.get("tcp_retrans_rate"),
+    }
     target_name = NODE_BY_ID[target_node_id]["name"]
     audit_action = "ai_auto_action" if is_auto else "ai_switch_node"
+    mode_tag = "auto" if is_auto else "manual"
 
     def _mutate(st: dict[str, Any]) -> None:
         if not bool((st.get("nodes") or {}).get(target_node_id, True)):
@@ -175,23 +289,30 @@ def _execute_switch_node(
             raise ValueError(msg)
         ai_cfg = st.setdefault("ai", {})
         prev_pref = str(ai_cfg.get("preferred_node") or "")
-        prev_rev = int(ai_cfg.get("subscription_rev") or 0)
+        prev_epoch = int(ai_cfg.get("hint_epoch") or 0)
         snapshot["preferred_node"] = prev_pref
-        snapshot["subscription_rev"] = prev_rev
+        snapshot["subscription_rev"] = int(ai_cfg.get("subscription_rev") or 0)
+        snapshot["hint_epoch"] = prev_epoch
         ai_cfg["preferred_node"] = target_node_id
-        ai_cfg["subscription_rev"] = prev_rev + 1
+        # Phase A 零断流热切: 递增 hint_epoch 下发 ai_hint 供端侧 Clash API PUT /proxies
+        # 切换新连接; 不递增 subscription_rev, 避免迫使端侧拉配置/重启内核掐断存量长连接。
+        ai_cfg["hint_epoch"] = prev_epoch + 1
+        ai_cfg["hint_mode"] = mode_tag
         src_name = NODE_BY_ID[source_node_id]["name"] if source_node_id in NODE_BY_ID else (prev_pref or "默认")
+        hint_reason = reason.strip() or f"新连接切换至「{target_name}」(存量长连接不中断)"
+        ai_cfg["hint_reason"] = hint_reason[:160]
+        ai_cfg["hint_updated_ts"] = now_ts
         config.audit(
             st,
             audit_action,
-            f"主力节点 {src_name} → {target_name}",
+            f"主力节点 {src_name} → {target_name} (零断流热切)",
             actor=actor,
             detail_code="ai_switch_node",
             detail_params={"from_node": src_name, "to_node": target_name},
         )
 
     state = config.mutate_state(_mutate)
-    detail = f"已将主力首选节点切换为「{target_name}」, 订阅代际已刷新"
+    detail = f"已零断流切换新连接至「{target_name}」(不重启内核, 存量长连接不中断)"
     return state, snapshot, detail
 
 
@@ -264,6 +385,7 @@ def execute_action(  # noqa: PLR0913
     source: str = "user",
     prob: float | None = None,
     confidence: float | None = None,
+    reason: str = "",
 ) -> dict[str, Any]:
     """执行白名单动作 + 探测验证 + 结果回填 ai_decision。."""
     if action not in WHITELIST_SET:
@@ -282,6 +404,7 @@ def execute_action(  # noqa: PLR0913
             source_node_id=source_node_id,
             actor=actor,
             is_auto=is_auto,
+            reason=reason,
         )
         outcome_label, outcome_detail = _verify_node_outcome(state, target_node_id)
     elif action == "restart_kernel":
@@ -360,7 +483,15 @@ def rollback_decision(decision_id: int, *, actor: str = "admin") -> dict[str, An
         ai_cfg = st.setdefault("ai", {})
         if "preferred_node" in snap:
             ai_cfg["preferred_node"] = restored_pref
-        ai_cfg["subscription_rev"] = int(ai_cfg.get("subscription_rev") or 0) + 1
+        if action == "refresh_subscription":
+            ai_cfg["subscription_rev"] = int(ai_cfg.get("subscription_rev") or 0) + 1
+        else:
+            # 零断流回滚: 递增 hint_epoch 通知端侧 Clash API 切回原目标, 不重启内核
+            ai_cfg["hint_epoch"] = int(ai_cfg.get("hint_epoch") or 0) + 1
+            ai_cfg["hint_mode"] = "rollback"
+            restored_label = NODE_BY_ID[restored_pref]["name"] if restored_pref in NODE_BY_ID else "自动优选"
+            ai_cfg["hint_reason"] = f"已回滚决策 #{did}, 恢复至「{restored_label}」(存量长连接不中断)"
+            ai_cfg["hint_updated_ts"] = int(time.time())
         config.audit(
             st,
             "ai_rollback",

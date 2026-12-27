@@ -511,6 +511,26 @@ def config_rev(state: dict) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
+def config_rev_structural(state: dict) -> str:
+    """结构化配置版本 (Phase A 零断流热切): 不含 ai.preferred_node。.
+
+    当仅 AI 切换首选节点/回滚时 structural_rev 保持不变, 支持 ai_hint 的端侧
+    直接走本地 Clash API PUT /proxies/{group} 零断流热切新连接, 既不拉配置也
+    不重启内核; 仅当端口/节点/分流/凭据或显式 subscription_rev 变化时才重载。
+    """
+    payload = {key: state.get(key) for key in REV_FIELDS}
+    raw_ai = state.get("ai")
+    ai_cfg: dict = raw_ai if isinstance(raw_ai, dict) else {}
+    payload["ai_routing"] = {
+        "subscription_rev": ai_cfg.get("subscription_rev") or 0,
+    }
+    payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))
+    payload["device_credentials"] = sorted((d.get("id", ""), (d.get("dataplane") or {}).get("uuid", ""))
+                                           for d in items(state) if d.get("dataplane"))
+    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
 # ---------------------------------------------------------------- 面板视图
 
 def device_view(device: dict, *, now: int | None = None) -> dict:

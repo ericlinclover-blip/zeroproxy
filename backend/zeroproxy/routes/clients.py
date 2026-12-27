@@ -1,5 +1,6 @@
 """设备与路由器客户端路由: /api/devices/* 与 /c/*。."""  # noqa: CPY001.
 import base64
+import contextlib
 import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
 import shlex
 import time
@@ -73,6 +74,10 @@ class DeviceReportIn(BaseModel):
     diagnostic: dict | None = None
     installation: dict | None = None
     set_desired: bool | None = None
+    #: Phase A 端侧节点级聚合遥测 (仅每节点 delay_ms/fail_rate/ok/fail, 绝不含域名或源连接明细)
+    node_metrics: list[dict[str, Any]] | None = None
+    #: Phase A 端侧网络类型 (wifi / ethernet / cellular / unknown)
+    net_type: str = ""
 
 
 
@@ -1386,6 +1391,7 @@ def client_pair(payload: DeviceRegisterIn, request: Request) -> Any:  # noqa: AN
             "domain": str(state.get("domain") or ""),
             "desired": bool(device["desired"]),
             "rev": devices.config_rev(state),
+            "structural_rev": devices.config_rev_structural(state),
             # 能力位: 客户端据此判断"这台面板给不给分流数据库"。旧面板没有 /c/geo,
             # 拿到的配置却带 geo 规则 —— 路由器只能去 GitHub 拉并超时, 所以客户端
             # 需要在装机时就发现这一点并当场说清楚 (见 router-install.sh 的 install_geo)。
@@ -1568,6 +1574,29 @@ def client_install_report(payload: DeviceInstallIn, request: Request) -> Any:  #
             save_state(state)
         return {"ok": True, "installation": device_installation.view(device)}
 
+def _ingest_client_ai_and_hint(
+    state: dict[str, Any],
+    device: dict[str, Any],
+    payload: DeviceReportIn,
+) -> dict[str, Any] | None:
+    """Phase A: 写入端侧聚合遥测 (静默容错) 并生成心跳 ai_hint。."""
+    if payload.node_metrics:
+        with contextlib.suppress(Exception):
+            from .. import ai as ai_mod  # noqa: PLC0415, TID252
+
+            ai_mod.record_client_telemetry(
+                state,
+                str(device.get("id") or payload.device),
+                payload.node_metrics,
+                net_type=payload.net_type,
+            )
+    with contextlib.suppress(Exception):
+        from .. import ai_brain as ai_brain_mod  # noqa: PLC0415, TID252
+
+        return ai_brain_mod.build_ai_hint(state)
+    return None
+
+
 @router.post("/c/report")
 def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0912
     """设备心跳: 上报实际状态, 取回期望开关与配置版本。."""
@@ -1627,11 +1656,13 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
                 pass  # Malformed optional telemetry must never break the heartbeat.
         if changed:
             save_state(state)
+        ai_hint = _ingest_client_ai_and_hint(state, device, payload)
         reply: dict[str, Any] = {
             "diagnostic_request": device_diagnostics.request_id(device),
             "installation_ack": installation_ack,
             "desired": bool(device["desired"]),
             "rev": devices.config_rev(state),
+            "structural_rev": devices.config_rev_structural(state),
             "downloaded_rev": device.get("downloaded_rev", ""),
             "applied_rev": device.get("applied_rev", ""),
             "name": device["name"],
@@ -1641,6 +1672,8 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
             # 所以这个值就是本机 WAN 的出口地址。相等 = 探针没走代理 (见 README 8.86)。
             "ip": _client_ip(request),
         }
+        if ai_hint is not None:
+            reply["ai_hint"] = ai_hint
         if device.get("kind") == "desktop":
             # 按设备 os 分发更新提示: Windows 设备拿 windows_app, 其余 (macOS /
             # 未上报 os 的旧客户端) 保持 mac_app。客户端两侧的回复结构里这两个

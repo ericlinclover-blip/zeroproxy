@@ -320,6 +320,10 @@ DEFAULTS: dict = {
         "auto_cooldown_s": 900,
         "preferred_node": "",
         "subscription_rev": 0,
+        "hint_epoch": 0,
+        "hint_mode": "",
+        "hint_reason": "",
+        "hint_updated_ts": 0,
     },
     "cert": {
         "type": "none",  # none | letsencrypt | selfsigned
