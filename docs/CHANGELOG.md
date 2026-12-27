@@ -6077,3 +6077,10 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **release.py**: `step_assets` 上传资产并入 `macos/dist` 的 dmg/zip 与仓库根 `SHA256SUMS` (Windows exe 本地缺失只告警不从旧 Release 硬凑); 资产齐全后用维护者私钥 (默认 `~/.zeroproxy-signing/zp-release-2026-01.pem`) 调 `scripts/sign_release.py sign` 生成并上传 `manifest.json`; 私钥不存在时跳过签名并明确告警, 不阻断发版。
 - **测试**: 新增 `test_release_signing_shadow.py` (信任锚、签名清单通过、篡改失败但影子不拦截、无 manifest 行为不变、真实 mac 下载链路不被篡改清单阻断); `test_release_assets.py` 扩展覆盖 mac/windows/SHA256SUMS 收集、真签名 manifest 可验签、缺私钥跳过+告警、缺 Windows exe 只告警; `test_wave3.py` 的 fail-closed 用例改为 monkeypatch 空 `TRUSTED_KEYS`。
 - **版本**: 面板 5.5.1 → **5.5.2**; SHA256SUMS 重生成; Mac 1.3.14 / Windows 1.0.5 / 路由器脚本 1.4.71 / zpcore 1.4.4 均不变。5.5.1 线见 §8.229。
+
+### 8.231 v5.5.3: 桌面安装包下载竞速 + 启动预热 (2026-12-27)
+- **根因**: `/api/windows-app/download` 与 `/api/mac-app/download` 首次未命中缓存时, 服务端同步串行尝试 4 个候选 URL, 单个 `_download_archive_to` 超时 90 秒, 总耗时可超 nginx `proxy_read_timeout` 约 60 秒, 前端 fetch 被掐断报 `Failed to fetch`。
+- **竞速**: 新增 `_download_archive_race` —— 全部候选并行拉取, 先成功且魔数校验 (MZ / PK / koly) 通过者胜出, 其余线程取消; 每线程独立 tmp 文件 (pid + 索引 + uuid), 胜出者才 `replace` 落缓存; 单 URL 超时降至 30 秒, 总等待上限 50 秒。影子验签钩子改用胜出 URL, 行为不变; 鉴权不变。
+- **预热**: `main.lifespan` 启动时起守护线程 `start_desktop_prewarm`, 预拉 Windows exe 与 Mac arm64/amd64 dmg; 已有有效缓存跳过, 失败静默重试一次, 不阻断启动。`ZP_DESKTOP_PREWARM=0` 关闭 (测试默认关闭, 避免出网)。
+- **测试**: 新增 `test_desktop_prewarm_race.py` (先成功胜出且耗时为并行、全部失败返回 None、魔数错误不胜出、预热禁用跳过、失败重试一次); 旧 3 参 `_download_archive_to` 替身兼容。
+- **版本**: 面板 5.5.2 → **5.5.3**; Mac 1.3.14 / Windows 1.0.5 / 路由器脚本 1.4.71 / zpcore 1.4.4 均不变; SHA256SUMS 重生成。

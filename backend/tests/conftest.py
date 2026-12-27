@@ -29,6 +29,9 @@ os.environ.setdefault("ZP_GEODATA_AUTO", "0")
 # 同理关掉"本机公网 IP"的回显请求 (顶部出口 IP 卡片用): 测试环境不该出网
 os.environ.setdefault("ZP_PUBLIC_IP", "0")
 
+# 桌面安装包预热同样关掉: 否则 TestClient lifespan 会真去 GitHub 拉 24MB exe。
+os.environ.setdefault("ZP_DESKTOP_PREWARM", "0")
+
 # Linux CI runner 也有 systemd, is_prod() 会误判成生产 (写 /etc/nginx + systemctl,
 # 非 root 必败); 强制非生产路径, 与本文件头声明的"全程 dry-run"及 macOS 行为一致。
 os.environ.setdefault("ZP_FORCE_DEV", "1")

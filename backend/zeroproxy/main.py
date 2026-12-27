@@ -316,6 +316,10 @@ async def lifespan(app: FastAPI) -> Any:  # noqa: ANN401
     threading.Thread(
         target=services.refresh_public_ip, daemon=True, name="zp-public-ip",
     ).start()
+    # 桌面安装包后台预热: 启动即并行竞速拉 Windows exe / Mac dmg 到缓存,
+    # 首次点下载不再撞 nginx 60 秒; ZP_DESKTOP_PREWARM=0 关闭 (测试离线)。
+    from .routes import clients as _clients_route  # noqa: PLC0415
+    _clients_route.start_desktop_prewarm()
     try:
         yield
     finally:

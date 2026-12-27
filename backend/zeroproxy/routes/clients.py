@@ -2,6 +2,9 @@
 import base64
 import http.client  # HTTPException: 截断响应的 IncompleteRead 等不是 OSError 子类, 必须显式捕
 import shlex
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -254,11 +257,19 @@ def _valid_archive(path: Path, fmt: str) -> bool:
         return fh.read(4) == b"koly"
 
 
-def _download_archive_to(url: str, dest: Path, fmt: str) -> bool:
-    tmp = dest.parent / f".{dest.name}.{os.getpid()}.tmp"
+#: 单候选 URL 超时 (秒): 串行 4*90 秒会撞穿 nginx proxy_read_timeout (~60 秒)。
+_ARCHIVE_DOWNLOAD_TIMEOUT = 30
+#: 竞速总等待上限 (秒): 必须 < nginx 约 60 秒, 留出 FileResponse 余量。
+_ARCHIVE_RACE_TOTAL_TIMEOUT = 50
+
+
+def _download_archive_to(url: str, dest: Path, fmt: str, timeout: int = _ARCHIVE_DOWNLOAD_TIMEOUT,
+                         tmp_suffix: str = "") -> bool:
+    # 每线程独立 tmp: 竞速时各 URL 写各自文件, 胜出者最后才 replace(dest)。
+    tmp = dest.parent / f".{dest.name}.{os.getpid()}.{tmp_suffix or uuid.uuid4().hex}.tmp"
     try:
         req = URLRequest(url, headers={"User-Agent": f"ZeroProxy/{__version__}"})  # noqa: S310
-        with urlopen(req, timeout=90) as resp, tmp.open("wb") as fh:  # noqa: S310
+        with urlopen(req, timeout=timeout) as resp, tmp.open("wb") as fh:  # noqa: S310
             while chunk := resp.read(262144):
                 fh.write(chunk)
         if _valid_archive(tmp, fmt):
@@ -269,6 +280,43 @@ def _download_archive_to(url: str, dest: Path, fmt: str) -> bool:
     finally:
         tmp.unlink(missing_ok=True)
     return False
+
+
+def _download_archive_race(urls: list[str], dest: Path, fmt: str,
+                           timeout: int = _ARCHIVE_DOWNLOAD_TIMEOUT,
+                           total_timeout: float = _ARCHIVE_RACE_TOTAL_TIMEOUT) -> str | None:
+    """并行竞速下载: 先成功且魔数校验通过者胜出, 其余放弃; 全败返回 None。."""
+    if not urls:
+        return None
+    if len(urls) == 1:
+        try:
+            ok = _download_archive_to(urls[0], dest, fmt, timeout=timeout)
+        except TypeError:  # 旧签名替身
+            ok = _download_archive_to(urls[0], dest, fmt)  # type: ignore[call-arg]
+        return urls[0] if ok else None
+    deadline = time.monotonic() + total_timeout
+
+    def _call_one(url: str, index: int) -> bool:
+        try:
+            return _download_archive_to(url, dest, fmt, timeout=timeout, tmp_suffix=str(index))
+        except TypeError:  # 旧签名替身 (测试 monkeypatch 的 3 参 lambda)
+            return _download_archive_to(url, dest, fmt)  # type: ignore[call-arg]
+
+    pool = ThreadPoolExecutor(max_workers=len(urls), thread_name_prefix="zp-archive-race")
+    try:
+        futures = {
+            pool.submit(_call_one, url, i): url for i, url in enumerate(urls)
+        }
+        try:
+            for future in as_completed(futures, timeout=max(deadline - time.monotonic(), 0)):
+                if future.result():
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    return futures[future]
+        except TimeoutError:
+            return None
+        return None
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:
@@ -290,11 +338,11 @@ def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:
         if _valid_archive(cached, safe_fmt):
             return cached
         cache_dir.mkdir(parents=True, exist_ok=True)
-        for url in _mac_app_candidate_urls(filename):
-            if _download_archive_to(url, cached, safe_fmt):
-                # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截下载
-                update.shadow_check_release_manifest(url)
-                return cached
+        winner = _download_archive_race(_mac_app_candidate_urls(filename), cached, safe_fmt)
+        if winner is not None:
+            # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截下载
+            update.shadow_check_release_manifest(winner)
+            return cached
     return None
 
 
@@ -491,12 +539,45 @@ def _resolve_windows_app_archive() -> Path | None:
         if _valid_archive(cached, "exe"):
             return cached
         cache_dir.mkdir(parents=True, exist_ok=True)
-        for url in _windows_app_candidate_urls():
-            if _download_archive_to(url, cached, "exe"):
-                # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截下载
-                update.shadow_check_release_manifest(url)
-                return cached
+        winner = _download_archive_race(_windows_app_candidate_urls(), cached, "exe")
+        if winner is not None:
+            # 影子期 (Wave A): 同目录 manifest.json 有则验签记日志, 失败不拦截下载
+            update.shadow_check_release_manifest(winner)
+            return cached
     return None
+
+
+def _desktop_prewarm_enabled() -> bool:
+    return os.environ.get("ZP_DESKTOP_PREWARM", "1").strip().lower() not in {"0", "false", "no", ""}
+
+
+def _warm_desktop_archives() -> None:
+    """后台预热 Windows exe 与 Mac dmg 缓存; 已有缓存跳过, 失败静默重试一次。."""
+    if not _desktop_prewarm_enabled():
+        return
+    specs = [
+        (_resolve_windows_app_archive, ()),
+        (_resolve_mac_app_archive, ("arm64", "dmg")),
+        (_resolve_mac_app_archive, ("amd64", "dmg")),
+    ]
+    for attempt in range(2):
+        pending = []
+        for resolve, args in specs:
+            try:
+                pending.append(resolve(*args) is None)
+            except Exception:  # noqa: BLE001, PERF203  # 预热绝不阻断启动
+                pending.append(True)
+        if not any(pending) or attempt == 1:
+            return
+
+
+def start_desktop_prewarm() -> threading.Thread | None:
+    """起守护线程预拉桌面安装包; ZP_DESKTOP_PREWARM=0 时返回 None (测试离线)。."""
+    if not _desktop_prewarm_enabled():
+        return None
+    thread = threading.Thread(target=_warm_desktop_archives, daemon=True, name="zp-desktop-prewarm")
+    thread.start()
+    return thread
 
 
 @router.get("/api/windows-app/download")
