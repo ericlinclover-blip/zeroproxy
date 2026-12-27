@@ -6105,3 +6105,15 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - macOS 新增 `ReleaseSigning.swift`（`CryptoKit` `Curve25519.Signing` 内置 `zp-release-2026-01` 公钥），Windows 引入纯 Rust `ed25519-dalek` v2 并新增 `core/release_signing.rs`；双端在下载前与下载后双重校验 Ed25519 签名清单与安装包 SHA-256/大小，失败立即清理临时文件并人话报错，保留本地 `signing-mode.json` 应急 `shadow` 逃生开关。
 - **测试**: 新增 `test_release_signing_enforce.py`、`ReleaseSigningTests.swift`、`core::release_signing::tests` 与 `upgrade_sim.sh` `[2e]`，覆盖合法签名（含实发 `v5.6.0` 清单 Python/Swift/Rust 三语言字节级交叉验签）、篡改资产、清单缺失、未知公钥及逃生降级全部 5 类场景。
 - **版本**: 面板 5.6.0 → **5.6.1**；Mac 客户端 1.3.15 → **1.3.16**；Windows 客户端 1.0.6 → **1.0.7**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
+
+### 8.234 v5.6.2: 修复 Mac 客户端自更新回退循环、服务端缓存投毒与未就绪提示 (Mac v1.3.17 / Windows v1.0.8) (2026-12-27)
+- **服务端更新分发与版本强校验 (`release_signing.py`, `update.py`, `upgrade.sh`, `routes/clients.py`)**:
+  - 彻底移除 `_mac_app_candidate_urls()` 与 `_windows_app_candidate_urls()` 中的 `/releases/latest/download/` 回退，仅允许严格绑定 `v{__version__}` Tag 的官方与镜像地址，杜绝新版面板抢跑拉回旧版 Release 安装包投毒缓存。
+  - `release_signing.verify_manifest_detailed` / `verify_asset_detailed` / CLI `verify-file` 与 `update.verify_release_asset` 新增 `expected_version` 强校验（旧版清单直接报 `version_mismatch` 拒绝）；`upgrade.sh` 同步传入 `--expected-version "$TO_VERSION"`。
+  - 服务端读取 Mac ZIP 内 `ZeroProxy.app/Contents/Info.plist` 的 `CFBundleShortVersionString`，发现旧版或与签名清单摘要不符的污染缓存（ZIP / manifest）自动清理自愈并拒收；启动预热补齐 Mac `arm64.zip` 与 60 秒节流后台补预热。
+  - 新增 `_desktop_update_ready()` 就绪门禁：安装包（含版本一致校验）与同版本签名清单均就绪前，`/c/report` 心跳不下发 `mac_app`/`windows_app`，`/c/*/app/latest` 返回 `ready: false, version: ""` 及人话原因（兼容旧版客户端不弹窗）。
+- **Mac (`v1.3.17`) 与 Windows (`v1.0.8`) 客户端自更新防回退与日志落盘**:
+  - macOS `AppUpdater` 新增 `validateStagedBundle` 强制校验解压后 `Info.plist` 版本号等于期望新版本且高于当前版本，不匹配直接删除暂存并给出人话报错；新增持久化日志 `~/Library/Application Support/ZeroProxyMac/updater.log`（1 MiB 自动轮转）；`swap.sh` 输出全程重定向至 `updater.log`，记录替换前后版本号并增加跨卷 `ditto` 兜底与失败回滚。
+  - Mac / Windows 双端消费 `ready`/`reason` 门禁，资产未就绪不触发更新提示。
+- **测试**: 新增 `test_mac_self_update_fix.py`（5 项后端回归）与 `AppUpdaterFixTests.swift`（4 项 Swift 回归，含 `bash -n` 校验），同步更新 `test_mac_client.py` / `test_windows_client.py` / `test_release_signing_enforce.py`。
+- **版本**: 面板 5.6.1 → **5.6.2**；Mac 客户端 1.3.16 → **1.3.17**；Windows 客户端 1.0.7 → **1.0.8**；路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
