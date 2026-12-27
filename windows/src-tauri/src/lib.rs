@@ -177,15 +177,19 @@ async fn set_autostart(app: AppHandle, enabled: bool) -> Result<state::StateView
     Ok(state::snapshot_of(&app))
 }
 
-/// 打开日志与运行数据目录 (方便用户排障 / 导出 singbox.log 与应用日志)。
+/// 打开常驻服务日志与运行数据目录 (Windows 直达 C:\ProgramData\ZeroProxy, 即 service.log 所在目录)。
 #[tauri::command]
 async fn open_log_dir(app: AppHandle) -> Result<(), String> {
-    let log_dir = app
+    let fallback = app
         .path()
         .app_log_dir()
         .ok()
         .filter(|p| p.is_dir())
         .unwrap_or_else(platform::credential_store::app_dir);
+    let log_dir = services::service_host::resolve_log_dir(
+        &services::service_host::service_work_dir(),
+        &fallback,
+    );
     let _ = std::fs::create_dir_all(&log_dir);
     platform::opener::open_dir(&log_dir)
 }
