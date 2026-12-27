@@ -164,6 +164,19 @@ function resolveNodeHealth(nid) {
   if (p?.ok === false || nh?.probe_ok === false || n.service_state === "failed") {
     return { health: "failed", act: 0.94 };
   }
+  // Phase A: 优先用服务端 ss -Htin TCP 重传与端侧 E2E 延迟/失败率驱动神经元健康色
+  const retrans = typeof nh?.tcp_retrans_rate === "number" ? nh.tcp_retrans_rate : null;
+  const cFail = typeof nh?.client_fail_rate === "number" ? nh.client_fail_rate : null;
+  const realRtt = typeof nh?.real_rtt_ms === "number" ? nh.real_rtt_ms : null;
+  if ((cFail != null && cFail >= 0.6) || (retrans != null && retrans >= 0.10)) {
+    return { health: "alert", act: 0.95 };
+  }
+  if ((cFail != null && cFail >= 0.30) || (retrans != null && retrans >= 0.035) || (realRtt != null && realRtt >= 350)) {
+    return { health: "warn", act: 0.78 };
+  }
+  if (realRtt != null && realRtt > 0) {
+    return { health: "healthy", act: 0.84 };
+  }
   const nProb = typeof nh?.prob === "number" ? nh.prob : (nid === shadowNode ? prob : null);
   if (aiEnabled && qualified && typeof nProb === "number") {
     if (nProb >= 0.85) return { health: "alert", act: 0.96 };
@@ -518,7 +531,19 @@ function renderRateLabel() {
     : "速率 0 B/s · 粒子静止";
 }
 
-/* ---------------- AI 面板 (F7 严格降噪) ---------------- */
+function fmtRetrans(rate) {
+  if (typeof rate !== "number") return "—";
+  return `${(rate * 100).toFixed(1)}%`;
+}
+
+function wanSourceLabel(src, ssCovered) {
+  if (src === "client+server") return "内核+端侧";
+  if (src === "client_e2e") return ssCovered === false ? "端侧补齐" : "端侧实测";
+  if (src === "server_tcp_ss") return "TCP 内核";
+  return ssCovered === false ? "待端侧上报" : "待公网流量";
+}
+
+/* ---------------- AI 面板 (Phase A: 真实公网感知 + 人话战报; AUC 下沉诊断展开层) ---------------- */
 function renderAiPanel() {
   const panel = $("#field-ai-panel");
   if (!panel) return;
@@ -527,13 +552,22 @@ function renderAiPanel() {
   if (!on) return;
 
   const s = shadow || {};
-  const hasSamples = (s.samples || 0) > 0;
-  const c = colorFor(prob, qualified);
+  const nh = (shadowNode && s.node_health && s.node_health[shadowNode])
+    || (s.wan_telemetry && s.wan_telemetry.selected_node)
+    || null;
+  const realRtt = typeof nh?.real_rtt_ms === "number" ? nh.real_rtt_ms : null;
+  const retrans = typeof nh?.tcp_retrans_rate === "number" ? nh.tcp_retrans_rate : null;
+  const cFail = typeof nh?.client_fail_rate === "number" ? nh.client_fail_rate : null;
+  const ssCovered = nh ? nh.ss_covered !== false : shadowNode !== "hysteria2";
+  const wanWarn = (retrans != null && retrans >= 0.035) || (cFail != null && cFail >= 0.30) || (realRtt != null && realRtt >= 350);
+  const wanBad = (cFail != null && cFail >= 0.60) || (retrans != null && retrans >= 0.10);
+  const c = wanBad ? COL.alert : wanWarn ? COL.warn : (realRtt != null ? COL.healthy : colorFor(prob, qualified));
   const css = rgba(c, 1);
 
   const labelEl = $("#field-ai-label");
   const pulseTextEl = $("#field-ai-pulse-text");
   const probEl = $("#field-ai-prob");
+  const wanGridEl = $("#field-ai-wan-metrics");
   const barWrap = $("#field-ai-bar");
   const barEl = $("#field-ai-bar-fill");
   const adviceEl = $("#field-ai-advice");
@@ -541,20 +575,39 @@ function renderAiPanel() {
   const shadowEl = $("#field-ai-shadow");
 
   if (labelEl) {
-    labelEl.textContent = qualified ? "AI 故障概率 · 未来 15 分钟" : "AI 影子评估 · 校准中";
+    labelEl.textContent = realRtt != null || retrans != null ? "AI 真实公网感知" : "AI 公网观测 · 待采样";
   }
   if (pulseTextEl) {
     pulseTextEl.textContent = fmtInferAge(s.latest_infer_ts);
   }
   if (probEl) {
-    probEl.classList.toggle("is-shadow", !qualified);
-    if (qualified && prob != null) {
-      probEl.textContent = `${Math.round(prob * 100)}%`;
+    if (realRtt != null) {
+      probEl.classList.remove("is-shadow");
+      probEl.textContent = `${Math.round(realRtt)} ms`;
+      probEl.style.color = css;
+    } else if (retrans != null) {
+      probEl.classList.remove("is-shadow");
+      probEl.textContent = `重传 ${fmtRetrans(retrans)}`;
       probEl.style.color = css;
     } else {
-      probEl.textContent = hasSamples ? "影子评估中" : "攒数据中";
+      probEl.classList.add("is-shadow");
+      probEl.textContent = ssCovered ? "等待公网采样" : "QUIC · 待端侧上报";
       probEl.style.color = "";
     }
+  }
+  if (wanGridEl) {
+    const secondLabel = ssCovered ? "TCP 重传" : "端侧失败率";
+    const secondVal = ssCovered ? fmtRetrans(retrans) : (cFail != null ? `${Math.round(cFail * 100)}%` : "—");
+    const secondCls = wanBad ? "bad" : wanWarn ? "warn" : (ssCovered ? (retrans != null ? "ok" : "") : (cFail != null ? "ok" : ""));
+    const jitterVal = typeof nh?.wan_jitter_ms === "number"
+      ? `${Math.round(nh.wan_jitter_ms)} ms`
+      : (typeof nh?.client_samples === "number" && nh.client_samples > 0 ? `${nh.client_samples} 次` : "—");
+    const jitterLabel = typeof nh?.wan_jitter_ms === "number" ? "TCP 抖动" : "端侧样本";
+    const srcText = wanSourceLabel(nh?.telemetry_source, ssCovered);
+    wanGridEl.innerHTML =
+      `<div class="field-ai-wan-cell"><span class="field-ai-wan-k">${esc(secondLabel)}</span><span class="field-ai-wan-v ${esc(secondCls)}">${esc(secondVal)}</span></div>` +
+      `<div class="field-ai-wan-cell"><span class="field-ai-wan-k">${esc(jitterLabel)}</span><span class="field-ai-wan-v">${esc(jitterVal)}</span></div>` +
+      `<div class="field-ai-wan-cell"><span class="field-ai-wan-k">观测来源</span><span class="field-ai-wan-v">${esc(srcText)}</span></div>`;
   }
   if (barWrap) barWrap.classList.toggle("hidden", !qualified || prob == null);
   if (barEl && qualified && prob != null) {
@@ -562,36 +615,51 @@ function renderAiPanel() {
     barEl.style.background = css;
     barEl.style.color = css;
   }
-  const sug = qualified && prob != null && prob > 0.85 && s.suggestion ? s.suggestion : null;
+
+  const wanSug = s.wan_suggestion || null;
+  const modelSug = qualified && prob != null && prob > 0.85 && s.suggestion ? s.suggestion : null;
+  const activeSug = wanSug || modelSug;
+  const br = s.battle_report || {};
+  const lastEv = br.last_event || null;
+
   if (adviceEl) {
-    if (!qualified) {
-      adviceEl.className = "field-ai-advice";
-      adviceEl.textContent = hasSamples
-        ? "影子模式仅记录不介入 · 待 AUC 超越规则基线后启用预测展示"
-        : "神经核心攒数据中 · 仅观察不介入";
-    } else if (sug) {
+    if (wanSug) {
       adviceEl.className = "field-ai-advice warn";
-      adviceEl.textContent = `AI 建议切换到「${sug.name}」· 备用节点故障概率更低`;
-    } else if (prob != null && prob > 0.3) {
+      const tgtRtt = typeof wanSug.target_rtt_ms === "number" ? `（备选 ${Math.round(wanSug.target_rtt_ms)}ms）` : "";
+      adviceEl.textContent = `${wanSug.reason} → 建议零断流切至「${wanSug.name}」${tgtRtt}`;
+    } else if (modelSug) {
       adviceEl.className = "field-ai-advice warn";
-      adviceEl.textContent = "AI 预警：故障概率爬升，请留意备用路线";
-    } else if (prob == null) {
+      adviceEl.textContent = `AI 建议零断流切至「${modelSug.name}」· 备用节点风险更低`;
+    } else if (lastEv) {
       adviceEl.className = "field-ai-advice";
-      adviceEl.textContent = "神经核心攒数据中 · 暂无预测";
+      let deltaTxt = "";
+      if (typeof lastEv.before_rtt_ms === "number" && typeof lastEv.after_rtt_ms === "number") {
+        const sign = lastEv.delta_rtt_ms > 0 ? "+" : "";
+        deltaTxt = ` · 延迟 ${Math.round(lastEv.before_rtt_ms)}ms → ${Math.round(lastEv.after_rtt_ms)}ms (${sign}${Math.round(lastEv.delta_rtt_ms)}ms)`;
+      } else if (typeof lastEv.after_rtt_ms === "number") {
+        deltaTxt = ` · 当前实测 ${Math.round(lastEv.after_rtt_ms)}ms`;
+      }
+      const fromTxt = lastEv.source_node_name ? `${lastEv.source_node_name} → ` : "";
+      adviceEl.textContent = `最近热切：${fromTxt}${lastEv.target_node_name || lastEv.target_node_id}${deltaTxt}`;
+    } else if (realRtt != null || retrans != null) {
+      adviceEl.className = "field-ai-advice";
+      adviceEl.textContent = "真实公网监测中 · 当前链路平稳，本周期尚无切换事件";
     } else {
       adviceEl.className = "field-ai-advice";
-      adviceEl.textContent = "神经核心巡检中 · 当前节点风险较低";
+      adviceEl.textContent = ssCovered
+        ? "等待真实流量或端侧心跳上报以建立公网观测"
+        : "Hysteria 2 为 QUIC/UDP 协议，由端侧心跳上报补齐实测延迟";
     }
   }
   if (execBtn) {
-    execBtn.classList.toggle("hidden", !sug);
-    if (sug) {
-      execBtn.textContent = `确认切换到「${sug.name}」`;
+    execBtn.classList.toggle("hidden", !activeSug);
+    if (activeSug) {
+      execBtn.textContent = `零断流切至「${activeSug.name}」`;
       execBtn.onclick = () => {
         openConfirm({
-          title: "确认执行 AI 切换建议",
-          okLabel: "确认并切换",
-          html: `将订阅主力首选节点切换为「${esc(sug.name)}」（不动防火墙、端口、凭据与设备；支持在诊断页一键回滚），执行后立即探测验证并回填结果标签。`,
+          title: "确认执行 AI 零断流热切",
+          okLabel: "确认并热切",
+          html: `通过端侧 Clash API 将新连接热切至「${esc(activeSug.name)}」（不拉配置、不重启内核，存量长连接默认不中断；不动防火墙、端口、凭据与设备；支持在诊断页一键回滚）。`,
           onOk: async () => {
             execBtn.disabled = true;
             try {
@@ -600,10 +668,11 @@ function renderAiPanel() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   action: "switch_node",
-                  target_node_id: sug.node_id,
-                  source_node_id: shadowNode || "",
+                  target_node_id: activeSug.node_id,
+                  source_node_id: activeSug.source_node_id || shadowNode || "",
                   prob,
                   confidence: prob,
+                  reason: activeSug.reason || "",
                   confirm: true,
                 }),
               });
@@ -622,14 +691,11 @@ function renderAiPanel() {
     }
   }
   if (shadowEl) {
-    const ver = s.model_version ? `HealthNet ${s.model_version}` : "HealthNet";
-    if (hasSamples && typeof s.baseline_auc === "number") {
-      shadowEl.textContent = `影子评估 · AUC ${fmtNum(s.auc)} · 基线 ${fmtNum(s.baseline_auc)} · 样本 ${s.samples} · ${ver}`;
-    } else if (hasSamples) {
-      shadowEl.textContent = `影子评估 · AUC ${fmtNum(s.auc)} · 样本 ${s.samples} · ${ver}`;
-    } else {
-      shadowEl.textContent = `影子模式攒数据中 · ${ver}`;
-    }
+    const swCnt = Number(br.hot_switches || br.total_switches || 0);
+    const rbCnt = Number(br.rollbacks || 0);
+    shadowEl.textContent = swCnt > 0 || rbCnt > 0
+      ? `零断流热切仅切新连接，存量长连接不中断 · 近 7 天热切 ${swCnt} 次 / 回滚 ${rbCnt} 次`
+      : "零断流热切仅切新连接，存量长连接不中断 · 算法指标见诊断页展开层";
   }
   renderRateLabel();
   renderTrendSparkline();

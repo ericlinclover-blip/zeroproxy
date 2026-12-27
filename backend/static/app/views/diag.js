@@ -160,6 +160,23 @@ async function fetchAiShadow(force = false) {
   }
 }
 
+function renderAiWanSummary(body) {
+  const wanEl = $("#diag-ai-wan");
+  if (!wanEl) return;
+  if (!body || body.ok === false) {
+    wanEl.textContent = "真实公网感知数据暂时不可用。";
+    return;
+  }
+  const wt = body.wan_telemetry || {};
+  const br = body.battle_report || {};
+  const tcpCnt = (wt.tcp_ss_nodes || []).length;
+  const cliCnt = (wt.client_e2e_nodes || []).length;
+  const hyTxt = wt.hysteria2_client_covered ? "Hysteria 2 已有端侧实测" : "Hysteria 2 待端侧上报";
+  const swCnt = Number(br.hot_switches || br.total_switches || 0);
+  const rbCnt = Number(br.rollbacks || 0);
+  wanEl.textContent = `服务端 TCP 内核感知 ${tcpCnt} 节点 · 端侧 E2E 上报 ${cliCnt} 节点（${hyTxt}） · 近 7 天零断流热切 ${swCnt} 次 / 回滚 ${rbCnt} 次`;
+}
+
 export async function renderAiShadow(force = false) {
   const el = $("#diag-ai-shadow");
   if (!el) return;
@@ -169,6 +186,8 @@ export async function renderAiShadow(force = false) {
   renderAiRouteNet();
   renderAiDecisions();
   if (!aiOn) {
+    const wanEl = $("#diag-ai-wan");
+    if (wanEl) wanEl.textContent = "AI 小核心未开启。到「服务器连接设置 → AI 小核心」开启后开始真实公网感知。";
     el.textContent = "AI 小核心未开启。到「服务器连接设置 → AI 小核心」开启后开始攒数据。";
     renderAiAutoBox({
       qualified: false,
@@ -181,6 +200,7 @@ export async function renderAiShadow(force = false) {
   const body = await fetchAiShadow(force);
   if (!el.isConnected) return;   // 等待期间 DOM 被重绘掉
   if (!body || body.ok === false) {
+    renderAiWanSummary(null);
     el.textContent = "AI 影子数据暂时读不到（接口失败或库未就绪）。稍后刷新重试。";
     renderAiAutoBox({
       qualified: false,
@@ -189,6 +209,7 @@ export async function renderAiShadow(force = false) {
     });
     return;
   }
+  renderAiWanSummary(body);
   const fmtNum = (v) => (typeof v === "number" ? v.toFixed(3) : "—");
   const fmtPct = (v) => (typeof v === "number" ? `${Math.round(v * 100)}%` : "—");
   if ((body.samples || 0) > 0) {
@@ -315,6 +336,17 @@ async function renderAiDecisions() {
       const st = AI_STATUS_LABELS[d.status] || d.status;
       const outBadge = d.outcome_label === 1 ? "有效" : d.outcome_label === 0 ? "未改善" : "待验证";
       const outCls = d.outcome_label === 1 ? "ok" : d.outcome_label === 0 ? "bad" : "warn";
+      const m = d.metrics || null;
+      const metricBits = [];
+      if (m && m.zero_drop) metricBits.push("零断流");
+      if (m && typeof m.before_rtt_ms === "number" && typeof m.after_rtt_ms === "number") {
+        const sign = m.delta_rtt_ms > 0 ? "+" : "";
+        metricBits.push(`延迟 ${Math.round(m.before_rtt_ms)}→${Math.round(m.after_rtt_ms)}ms (${sign}${Math.round(m.delta_rtt_ms)}ms)`);
+      }
+      if (m && typeof m.before_retrans === "number") {
+        metricBits.push(`切前重传 ${(m.before_retrans * 100).toFixed(1)}%`);
+      }
+      const metricLine = metricBits.length ? ` · ${metricBits.join(" · ")}` : "";
       const rb = d.can_rollback
         ? `<button type="button" class="btn ghost small" data-ai-rollback="${escAttr(String(d.id))}">回滚</button>`
         : "";
@@ -325,7 +357,7 @@ async function renderAiDecisions() {
         `<strong>${esc(act)}</strong>` +
         `<span class="muted fs-xs">${esc(st)} · ${esc(checkedAt(d.ts))}</span>` +
         `</div>` +
-        `<div class="muted fs-xs">${esc(d.detail)}${d.outcome_detail ? " · " + esc(d.outcome_detail) : ""}</div>` +
+        `<div class="muted fs-xs">${esc(d.detail)}${d.outcome_detail ? " · " + esc(d.outcome_detail) : ""}${esc(metricLine)}</div>` +
         `</div>${rb}</div>`;
     }).join("");
     box.querySelectorAll("[data-ai-rollback]").forEach((btn) => {

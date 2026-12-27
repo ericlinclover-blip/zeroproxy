@@ -254,12 +254,13 @@
         <p id="field-evidence" class="field-evidence" role="status"></p>
         <div class="field-ai-panel hidden" id="field-ai-panel" aria-label="AI 神经核心">
           <div class="field-ai-head">
-            <div class="field-ai-label" id="field-ai-label">AI 影子评估 · 校准中</div>
+            <div class="field-ai-label" id="field-ai-label">AI 真实公网感知</div>
             <span class="field-ai-pulse" id="field-ai-pulse"><i class="ai-pulse-dot" aria-hidden="true"></i><span id="field-ai-pulse-text">等待首次推理</span></span>
           </div>
-          <div class="field-ai-prob is-shadow" id="field-ai-prob">攒数据中</div>
+          <div class="field-ai-prob is-shadow" id="field-ai-prob">等待公网采样</div>
+          <div class="field-ai-wan-grid" id="field-ai-wan-metrics"></div>
           <div class="field-ai-bar hidden" id="field-ai-bar"><i id="field-ai-bar-fill"></i></div>
-          <div class="field-ai-advice" id="field-ai-advice">神经核心攒数据中 · 仅观察不介入</div>
+          <div class="field-ai-advice" id="field-ai-advice">等待真实流量或端侧心跳上报以建立公网观测</div>
           <button type="button" class="btn small hidden" id="field-ai-exec-btn">一键切换建议节点</button>
           <div class="field-ai-trend-wrap">
             <div class="field-ai-subhead"><span>近 60 分钟影子趋势</span><span id="field-ai-rate">速率 0 B/s · 粒子静止</span></div>
@@ -270,7 +271,7 @@
             <div class="field-ai-subhead"><span>特征贡献</span><span id="field-ai-contrib-note">基于真实遥测</span></div>
             <div class="field-ai-contrib" id="field-ai-contrib"></div>
           </div>
-          <div class="field-ai-shadow" id="field-ai-shadow">影子模式攒数据中</div>
+          <div class="field-ai-shadow" id="field-ai-shadow">热切仅作用于新连接，存量长连接保持不中断</div>
         </div>
         <div class="field-inspector-actions"><button class="btn primary" id="field-verify">验证连接</button><button class="btn hidden" id="field-apply-route">设为默认出口</button><button class="btn ghost" id="field-manage">管理此对象 ↗</button><a class="btn ghost" href="#diag-card" id="field-diagnose">定位异常 ↗</a></div>
         <p class="field-disclaimer">查看路线不会改变流量。设备端连接需在设备上确认；更改默认出口须确认应用。</p>
@@ -670,15 +671,19 @@
     <section class="card reveal" id="ai-brain-card">
       <div class="tile-head">
         <h2>AI 中央大脑</h2>
-        <span class="hint">HealthNet 影子评估 · 自动动作门禁 · RouteNet · 决策账本</span>
+        <span class="hint">真实公网感知 · 零断流热切 · RouteNet · 决策账本</span>
       </div>
-      <div class="tile-head mt-2"><h3>AI 影子评估</h3><span class="hint">HealthNet 神经核心 · 只读巡检</span></div>
-      <div id="diag-ai-shadow" class="note" aria-live="polite">AI 小核心未开启或正在攒数据。</div>
+      <div class="tile-head mt-2"><h3>真实公网感知与战报</h3><span class="hint">服务端 TCP 内核聚合 + 端侧 E2E 上报</span></div>
+      <div id="diag-ai-wan" class="note" aria-live="polite">正在读取真实公网感知状态…</div>
       <div id="diag-ai-auto" class="ai-brain-box mt-2" aria-live="polite"></div>
       <div class="tile-head mt-3"><h3>RouteNet 分流建议</h3><span class="hint">影子骨架 · 只读参考</span></div>
       <div id="diag-ai-routenet" class="ai-brain-box" aria-live="polite">等待读取分流建议…</div>
-      <div class="tile-head mt-3"><h3>AI 决策记录</h3><span class="hint">来自 ai.db · 支持一键回滚</span><span class="grow"></span><button type="button" class="btn ghost small" id="btn-ai-decisions-refresh">刷新记录</button></div>
+      <div class="tile-head mt-3"><h3>AI 决策记录</h3><span class="hint">来自 ai.db · 支持零断流回滚</span><span class="grow"></span><button type="button" class="btn ghost small" id="btn-ai-decisions-refresh">刷新记录</button></div>
       <div id="diag-ai-decisions" class="ai-brain-box" aria-live="polite">暂无决策记录。</div>
+      <details class="ai-algo-details mt-3" id="diag-ai-algo-details">
+        <summary>HealthNet 算法与影子校准指标</summary>
+        <div id="diag-ai-shadow" class="note mt-2" aria-live="polite">AI 小核心未开启或正在攒数据。</div>
+      </details>
     </section>
 
     <section class="card reveal" id="sec-sys">
