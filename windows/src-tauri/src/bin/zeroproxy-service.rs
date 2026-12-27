@@ -18,17 +18,20 @@ fn main() {
     service_host::init_service_logger();
     let args: Vec<String> = std::env::args().collect();
     let arg = args.get(1).map(String::as_str).unwrap_or("");
-    let user_sid = args
-        .windows(2)
-        .find(|w| w[0] == "--user-sid")
-        .map(|w| w[1].as_str());
+    let (user_sid, result_file) = service_host::parse_install_cli_args(&args);
     let result = match arg {
-        "install" => service_host::install_current_for_sid(user_sid),
+        "install" => {
+            service_host::install_current_with_options(user_sid.as_deref(), result_file.as_deref())
+        }
         "uninstall" => service_host::uninstall_current(),
         "status" => service_host::print_status(),
         "" | "service" => service_host::run_service_main(),
         other => {
-            eprintln!("zeroproxy-service: 未知子命令 '{other}' (可用: install / uninstall / status / service)");
+            let msg = format!(
+                "zeroproxy-service: 未知子命令 '{other}' (可用: install / uninstall / status / service)"
+            );
+            log::error!("{msg}");
+            eprintln!("{msg}");
             Err("unknown-subcommand".to_string())
         }
     };
@@ -37,6 +40,7 @@ fn main() {
         Err(e) => {
             // status 的「未安装」不是错误形态, 但不影响 exit code 语义 (非 0)。
             if e != NOT_INSTALLED {
+                log::error!("zeroproxy-service ({arg}) 失败: {e}");
                 eprintln!("zeroproxy-service: {e}");
             }
             std::process::exit(1);

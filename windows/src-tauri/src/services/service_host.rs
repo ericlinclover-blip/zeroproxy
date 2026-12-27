@@ -392,20 +392,327 @@ pub fn repair_service_from_client(resource_dir: Option<&Path>) -> Result<(), Str
     }
 }
 
+/// 安装与提权结果错误码 (覆盖全部失败分支, 供结果文件与人话文案统一分派)。
+pub mod install_err {
+    pub const OK: &str = "ok";
+    pub const SCM_OPEN: &str = "scm_open";
+    pub const STAGE_DIR: &str = "stage_dir";
+    pub const STAGE_MISSING: &str = "stage_missing";
+    pub const STAGE_COPY: &str = "stage_copy";
+    pub const STAGE_ACL: &str = "stage_acl";
+    pub const RPC_KEY: &str = "rpc_key";
+    pub const CREATE_SERVICE: &str = "create_service";
+    pub const OPEN_SERVICE: &str = "open_service";
+    pub const CONFIG_SERVICE: &str = "config_service";
+    pub const DESCRIPTION: &str = "description";
+    pub const START_SERVICE: &str = "start_service";
+    pub const UAC_CANCELLED: &str = "uac_cancelled";
+    pub const TIMEOUT: &str = "timeout";
+    pub const ELEVATE_LAUNCH: &str = "elevate_launch";
+    pub const BINARY_MISSING: &str = "binary_missing";
+    pub const UNKNOWN: &str = "unknown";
+}
+
+/// 跨 UAC 边界的结果回传载体 (写入非管理员预创建的 JSON 文件, 严禁只报裸退出码)。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InstallOutcome {
+    pub ok: bool,
+    pub code: String,
+    #[serde(default)]
+    pub win32_err: Option<u32>,
+    pub message: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+impl InstallOutcome {
+    pub fn success(detail: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            code: install_err::OK.to_string(),
+            win32_err: None,
+            message: "常驻服务已安装并启动就绪。".to_string(),
+            detail: detail.into(),
+        }
+    }
+
+    pub fn failure(code: &str, win32_err: Option<u32>, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        let message = format_install_error(code, win32_err, &detail);
+        Self {
+            ok: false,
+            code: code.to_string(),
+            win32_err,
+            message,
+            detail,
+        }
+    }
+}
+
+/// 按错误码与 Win32 err 生成人话失败文案 + 下一步建议 (每类失败分支独立清晰)。
+pub fn format_install_error(code: &str, win32_err: Option<u32>, detail: &str) -> String {
+    let err_tag = win32_err
+        .map(|e| format!(" (err {e})"))
+        .unwrap_or_default();
+    let extra = if detail.trim().is_empty() {
+        String::new()
+    } else {
+        format!("：{}", detail.trim())
+    };
+    match code {
+        install_err::SCM_OPEN => format!(
+            "打开 Windows 服务控制管理器失败{err_tag}{extra}。请确认以管理员身份授权，并检查系统安全软件是否拦截。"
+        ),
+        install_err::STAGE_DIR => format!(
+            "创建受保护服务目录失败{err_tag}{extra}。请检查 C:\\Program Files\\ZeroProxy\\service 权限与磁盘空间后重试。"
+        ),
+        install_err::STAGE_MISSING => format!(
+            "缺少必需的服务组件文件{extra}。请重新运行 ZeroProxy 安装包以修复完整安装目录。"
+        ),
+        install_err::STAGE_COPY => format!(
+            "复制服务组件到受保护目录失败{err_tag}{extra}。请先关闭占用 zeroproxy-service/sing-box 的进程或杀毒软件拦截后重试。"
+        ),
+        install_err::STAGE_ACL => format!(
+            "加固受保护目录安全权限 (ACL) 失败{err_tag}{extra}。请以管理员身份重试并检查系统安全策略。"
+        ),
+        install_err::RPC_KEY => format!(
+            "写入常驻服务 RPC 鉴权密钥失败{err_tag}{extra}。请检查 C:\\ProgramData\\ZeroProxy\\rpc-auth 目录权限后重试。"
+        ),
+        install_err::CREATE_SERVICE => format!(
+            "注册常驻服务失败{err_tag}{extra}。请点「日志目录」查看 C:\\ProgramData\\ZeroProxy\\service.log，或以管理员执行 sc.exe delete ZeroProxyService 后重试。"
+        ),
+        install_err::OPEN_SERVICE => format!(
+            "常驻服务已存在但无法打开{err_tag}{extra}。请在管理员终端运行 sc.exe delete ZeroProxyService 清理残留后重试。"
+        ),
+        install_err::CONFIG_SERVICE => format!(
+            "更新常驻服务配置失败{err_tag}{extra}。自动重建未完成，请先在管理员终端运行 sc.exe delete ZeroProxyService 后重试。"
+        ),
+        install_err::DESCRIPTION => format!(
+            "写入常驻服务描述失败{err_tag}{extra}。请稍后重试或查看 C:\\ProgramData\\ZeroProxy\\service.log。"
+        ),
+        install_err::START_SERVICE => format!(
+            "常驻服务已注册但启动失败{err_tag}{extra}。请打开日志目录检查 service.log，确认 sing-box.exe 未被安全软件隔离。"
+        ),
+        install_err::UAC_CANCELLED => {
+            "已取消管理员授权（UAC）。如需使用全系统透明接管，请重新点击「一键修复」并在系统弹窗中点「是」。"
+                .to_string()
+        }
+        install_err::TIMEOUT => {
+            "等待常驻服务安装超时。请确认是否已响应系统授权弹窗，或稍后重试。".to_string()
+        }
+        install_err::ELEVATE_LAUNCH => format!(
+            "无法拉起管理员授权{err_tag}{extra}。请尝试右键以管理员身份运行 ZeroProxy 后再点「一键修复」。"
+        ),
+        install_err::BINARY_MISSING => {
+            "未找到常驻服务组件（zeroproxy-service.exe）。请重新运行 ZeroProxy 安装包修复安装目录。"
+                .to_string()
+        }
+        _ => format!(
+            "常驻服务注册未完成{err_tag}{extra}。请点击「日志目录」查看 C:\\ProgramData\\ZeroProxy\\service.log 获取详情。"
+        ),
+    }
+}
+
+/// 将安装结果 JSON 写入调用方预创建的结果文件 (使用 truncate 就地覆写, 保留非管理员 DACL)。
+pub fn write_install_outcome(path: &Path, outcome: &InstallOutcome) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let payload =
+        serde_json::to_vec_pretty(outcome).map_err(|e| format!("序列化安装结果失败: {e}"))?;
+    let mut fh = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| format!("打开安装结果文件失败: {e}"))?;
+    use std::io::Write;
+    fh.write_all(&payload)
+        .and_then(|()| fh.flush())
+        .map_err(|e| format!("写入安装结果文件失败: {e}"))
+}
+
+/// 读取提权子进程回写的安装结果文件。
+pub fn read_install_outcome(path: &Path) -> Option<InstallOutcome> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<InstallOutcome>(trimmed).ok()
+}
+
+/// 从 service.log 末尾提取最近一条 `[ERROR]` 记录 (结果文件缺失时的兜底诊断)。
+pub fn last_error_line_from_log(log_path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(log_path).ok()?;
+    text.lines()
+        .rev()
+        .find(|line| line.contains("[ERROR]"))
+        .map(|line| {
+            line.split_once("[ERROR]")
+                .map(|(_, rest)| rest.trim())
+                .unwrap_or_else(|| line.trim())
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+}
+
+/// UAC 提权子进程非零退出时解析真实错误原因: 优先结果文件 JSON → 次选 service.log 末条 ERROR → 带日志指引的结构化文案。
+pub fn resolve_elevated_failure(
+    exit_code: u32,
+    result_file: Option<&Path>,
+    log_file: Option<&Path>,
+) -> String {
+    if let Some(path) = result_file {
+        if let Some(outcome) = read_install_outcome(path) {
+            if !outcome.ok && !outcome.message.trim().is_empty() {
+                return outcome.message;
+            }
+        }
+    }
+    if let Some(log_path) = log_file {
+        if let Some(last_err) = last_error_line_from_log(log_path) {
+            return format_install_error(install_err::UNKNOWN, Some(exit_code), &last_err);
+        }
+    }
+    format_install_error(
+        install_err::UNKNOWN,
+        Some(exit_code),
+        "提权安装进程提前中止且未写入详细结果",
+    )
+}
+
+/// 解析 `zeroproxy-service.exe install` 的 `--user-sid` 与 `--result-file` 参数。
+pub fn parse_install_cli_args(args: &[String]) -> (Option<String>, Option<PathBuf>) {
+    let mut user_sid: Option<String> = None;
+    let mut result_file: Option<PathBuf> = None;
+    let mut idx = 2usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--user-sid" => {
+                if let Some(val) = args.get(idx + 1) {
+                    if !val.trim().is_empty() {
+                        user_sid = Some(val.trim().to_string());
+                    }
+                    idx += 2;
+                    continue;
+                }
+            }
+            "--result-file" => {
+                if let Some(val) = args.get(idx + 1) {
+                    if !val.trim().is_empty() && !val.contains('\0') {
+                        result_file = Some(PathBuf::from(val));
+                    }
+                    idx += 2;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    (user_sid, result_file)
+}
+
+/// 构造传给 ShellExecuteExW 的 `install` 参数串 (对包含空格的 result_file 路径正确加引号)。
+pub fn build_elevated_install_args(user_sid: Option<&str>, result_file: Option<&Path>) -> String {
+    let mut parts = vec!["install".to_string()];
+    if let Some(sid) = user_sid.filter(|s| rpc::is_valid_sid(s)) {
+        parts.push("--user-sid".to_string());
+        parts.push(sid.to_string());
+    }
+    if let Some(path) = result_file {
+        let escaped = path.to_string_lossy().replace('"', "");
+        if !escaped.is_empty() {
+            parts.push("--result-file".to_string());
+            parts.push(format!("\"{escaped}\""));
+        }
+    }
+    parts.join(" ")
+}
+
+/// 构造传给 SCM 的 binPath 字符串 (去除 `\\?\` 扩展前缀并加双引号, 防空格路径截断)。
+pub fn format_service_bin_path(exe: &Path) -> String {
+    let raw = exe.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    format!("\"{stripped}\"")
+}
+
+/// 比较 SCM 查询返回的 binPath 与期望 binPath 是否等价 (忽略首尾引号/空白、斜杠方向与大小写)。
+pub fn bin_paths_equivalent(actual: &str, expected: &str) -> bool {
+    let norm = |s: &str| {
+        s.trim()
+            .trim_matches('"')
+            .strip_prefix(r"\\?\")
+            .unwrap_or_else(|| s.trim().trim_matches('"'))
+            .replace('/', "\\")
+            .to_ascii_lowercase()
+    };
+    let a = norm(actual);
+    let e = norm(expected);
+    !a.is_empty() && a == e
+}
+
+/// 解析「打开日志目录」目标路径: 优先返回服务工作目录 (`C:\ProgramData\ZeroProxy`, 即 `service.log` 真实目录)。
+pub fn resolve_log_dir(service_dir: &Path, fallback_dir: &Path) -> PathBuf {
+    if service_dir.is_dir() || std::fs::create_dir_all(service_dir).is_ok() {
+        return service_dir.to_path_buf();
+    }
+    fallback_dir.to_path_buf()
+}
+
+/// 直接向指定日志文件追加一条结构化日志 (供客户端侧与单测共用, 立即 flush)。
+pub fn append_log_line(path: &Path, level: &str, message: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建日志目录失败: {e}"))?;
+        }
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() > 2 * 1024 * 1024 {
+            let rotated = path.with_extension("log.1");
+            let _ = std::fs::rename(path, rotated);
+        }
+    }
+    let mut fh = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("打开日志文件失败: {e}"))?;
+    use std::io::Write;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    writeln!(fh, "[{ts}] [{level}] {message}")
+        .and_then(|()| fh.flush())
+        .map_err(|e| format!("写入日志文件失败: {e}"))
+}
+
 /// 安装并启动服务 (以当前用户 SID 生成/加固 RPC 密钥)。
 pub fn install_current() -> Result<(), String> {
-    install_current_for_sid(None)
+    install_current_with_options(None, None)
 }
 
 /// 安装并启动服务 (支持 UAC 提权前透传原登录用户 SID)。
 pub fn install_current_for_sid(target_user_sid: Option<&str>) -> Result<(), String> {
+    install_current_with_options(target_user_sid, None)
+}
+
+/// 安装并启动服务 (支持透传原用户 SID 与跨 UAC 结果回传文件)。
+pub fn install_current_with_options(
+    target_user_sid: Option<&str>,
+    result_file: Option<&Path>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
-        windows::install_current_for_sid(target_user_sid)
+        windows::install_current_with_options(target_user_sid, result_file)
     }
     #[cfg(not(windows))]
     {
-        let _ = target_user_sid;
+        let _ = (target_user_sid, result_file);
         Err("常驻服务仅 Windows 支持。".to_string())
     }
 }
@@ -510,27 +817,7 @@ impl log::Log for ServiceFileLogger {
             return;
         }
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(parent) = self.path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(meta) = std::fs::metadata(&self.path) {
-            if meta.len() > 2 * 1024 * 1024 {
-                let rotated = self.path.with_extension("log.1");
-                let _ = std::fs::rename(&self.path, rotated);
-            }
-        }
-        if let Ok(mut fh) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            use std::io::Write;
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let _ = writeln!(fh, "[{ts}] [{}] {}", record.level(), record.args());
-        }
+        let _ = append_log_line(&self.path, record.level().as_str(), &record.args().to_string());
     }
 
     fn flush(&self) {}
@@ -567,9 +854,11 @@ pub fn generate_random_rpc_key() -> Result<[u8; rpc::RPC_KEY_LEN], String> {
 #[cfg(windows)]
 mod windows {
     use super::{
-        is_existing_binary_in_protected_dir, load_rpc_key_for_sid, protected_service_dir,
-        rpc_auth_key_path, service_work_dir, NOT_INSTALLED, SERVICE_DESCRIPTION,
-        SERVICE_DISPLAY_NAME, SERVICE_NAME,
+        append_log_line, bin_paths_equivalent, build_elevated_install_args, format_install_error,
+        format_service_bin_path, install_err, is_existing_binary_in_protected_dir,
+        load_rpc_key_for_sid, protected_service_dir, resolve_elevated_failure, rpc_auth_key_path,
+        service_work_dir, write_install_outcome, InstallOutcome, NOT_INSTALLED,
+        SERVICE_DESCRIPTION, SERVICE_DISPLAY_NAME, SERVICE_NAME,
     };
     use crate::services::engine_runner::{locate_service_binary, EngineRunner};
     use crate::services::rpc::{self, win_pipe, HmacSha256Alias};
@@ -601,6 +890,7 @@ mod windows {
     const SERVICE_CONFIG_FAILURE_ACTIONS: u32 = 0x00000002;
     const SC_ACTION_RESTART: u32 = 0x00000001;
     const ERROR_SERVICE_DOES_NOT_EXIST: u32 = 0x00000424;
+    const ERROR_SERVICE_MARKED_FOR_DELETE: u32 = 0x00000430;
     const ERROR_SERVICE_EXISTS: u32 = 0x00000431;
     const ERROR_SERVICE_ALREADY_RUNNING: u32 = 0x00000420;
     const ERROR_FAILED_SERVICE_CONTROLLER_CONNECT: u32 = 0x00000427;
@@ -628,10 +918,10 @@ mod windows {
     /// P0-02 SDDL: `%ProgramData%\ZeroProxy\rpc-auth\` 目录仅 SYSTEM/Administrators 可列举与写入。
     const RPC_AUTH_DIR_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
 
-    /// 服务运行所需的核心二进制与 DLL 清单 (P0-01)。
+    /// 服务运行所需的核心二进制与 DLL 清单 (P0-01): zeroproxy-service.exe 与 sing-box.exe 均必需。
     const SERVICE_BINARIES: &[(&str, bool)] = &[
         ("zeroproxy-service.exe", true),
-        ("sing-box.exe", false),
+        ("sing-box.exe", true),
         ("wintun.dll", false),
         ("libcronet.dll", false),
     ];
@@ -703,6 +993,19 @@ mod windows {
     #[repr(C)]
     struct ServiceDescriptionW {
         lp_description: *mut u16,
+    }
+
+    #[repr(C)]
+    struct QueryServiceConfigWStruct {
+        dw_service_type: u32,
+        dw_start_type: u32,
+        dw_error_control: u32,
+        lp_binary_path_name: *mut u16,
+        lp_load_order_group: *mut u16,
+        dw_tag_id: u32,
+        lp_dependencies: *mut u16,
+        lp_service_start_name: *mut u16,
+        lp_display_name: *mut u16,
     }
 
     struct ScHandle(isize);
@@ -804,6 +1107,12 @@ mod windows {
             h_service: isize,
             info_class: u32,
             lp_buffer: *mut u8,
+            cb_buf_size: u32,
+            pcb_bytes_needed: *mut u32,
+        ) -> i32;
+        fn QueryServiceConfigW(
+            h_service: isize,
+            lp_service_config: *mut u8,
             cb_buf_size: u32,
             pcb_bytes_needed: *mut u32,
         ) -> i32;
@@ -1101,7 +1410,94 @@ mod windows {
         unsafe { IsUserAnAdmin() != 0 }
     }
 
-    fn run_elevated_and_wait(exe: &Path, arg: &str, timeout_ms: u32) -> Result<(), String> {
+    fn wide_ptr_to_string(ptr: *const u16) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        unsafe {
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+        }
+    }
+
+    /// 查询已注册服务的实际 lpBinaryPathName, 用于迁移校验与损坏残留自愈。
+    fn query_service_bin_path(svc: isize) -> Result<String, u32> {
+        let mut needed = 0u32;
+        unsafe {
+            QueryServiceConfigW(svc, core::ptr::null_mut(), 0, &mut needed);
+        }
+        if needed == 0 {
+            return Err(unsafe { GetLastError() });
+        }
+        let words = (needed as usize).div_ceil(8);
+        let mut aligned_buf = vec![0u64; words.max(1)];
+        let ok = unsafe {
+            QueryServiceConfigW(
+                svc,
+                aligned_buf.as_mut_ptr() as *mut u8,
+                (aligned_buf.len() * 8) as u32,
+                &mut needed,
+            )
+        };
+        if ok == 0 {
+            return Err(unsafe { GetLastError() });
+        }
+        let cfg = unsafe { &*(aligned_buf.as_ptr() as *const QueryServiceConfigWStruct) };
+        Ok(wide_ptr_to_string(cfg.lp_binary_path_name))
+    }
+
+    fn wait_service_deleted(scm: isize, name_w: &[u16], timeout_ms: u64) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        while std::time::Instant::now() < deadline {
+            let probe = unsafe { OpenServiceW(scm, name_w.as_ptr(), SERVICE_QUERY_STATUS) };
+            if probe == 0 {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_SERVICE_DOES_NOT_EXIST {
+                    return true;
+                }
+            } else {
+                unsafe { CloseServiceHandle(probe) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        false
+    }
+
+    fn create_temp_result_file() -> Option<PathBuf> {
+        let pid = std::process::id();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("zeroproxy-service-install-{pid}-{ts}.json"));
+        // 非管理员先创建空文件, 让文件继承当前用户可读 DACL; 提权进程就地 truncate 写入保证双方可读。
+        if std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .is_ok()
+        {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    fn log_client_repair_note(level: &str, msg: &str) {
+        let log_path = service_work_dir().join("service.log");
+        let _ = append_log_line(&log_path, level, msg);
+    }
+
+    fn run_elevated_and_wait(
+        exe: &Path,
+        arg: &str,
+        timeout_ms: u32,
+        result_file: Option<&Path>,
+    ) -> Result<(), String> {
         let verb_w = wide("runas");
         let exe_w = wide(&exe.to_string_lossy());
         let arg_w = wide(arg);
@@ -1128,15 +1524,13 @@ mod windows {
         let ok = unsafe { ShellExecuteExW(&mut sei) };
         if ok == 0 {
             let err = unsafe { GetLastError() };
-            if err == ERROR_CANCELLED {
-                return Err(
-                    "已取消管理员授权（UAC）。如需使用全系统透明接管，请重新点击「一键修复」并在系统弹窗中点「是」。"
-                        .to_string(),
-                );
-            }
-            return Err(format!(
-                "无法拉起管理员授权（Win32 错误码 {err}），请尝试右键以管理员身份运行安装程序。"
-            ));
+            let msg = if err == ERROR_CANCELLED {
+                format_install_error(install_err::UAC_CANCELLED, Some(err), "")
+            } else {
+                format_install_error(install_err::ELEVATE_LAUNCH, Some(err), "ShellExecuteExW 失败")
+            };
+            log_client_repair_note("ERROR", &format!("[repair] {msg}"));
+            return Err(msg);
         }
         if sei.h_process == 0 {
             return Ok(());
@@ -1150,24 +1544,31 @@ mod windows {
         };
         unsafe { CloseHandle(sei.h_process) };
         if wait_res == WAIT_TIMEOUT {
-            return Err(
-                "等待常驻服务安装超时，请确认是否已响应系统授权弹窗，或稍后重试。".to_string(),
-            );
+            let msg = format_install_error(install_err::TIMEOUT, None, "");
+            log_client_repair_note("ERROR", &format!("[repair] {msg}"));
+            return Err(msg);
         }
         if wait_res != WAIT_OBJECT_0 {
-            return Err(format!("等待服务安装进程异常 (wait={wait_res})，请稍后重试。"));
+            let msg = format_install_error(
+                install_err::UNKNOWN,
+                Some(wait_res),
+                "等待提权安装进程返回异常状态",
+            );
+            log_client_repair_note("ERROR", &format!("[repair] {msg}"));
+            return Err(msg);
         }
         if got_exit && exit_code != 0 {
-            return Err(format!(
-                "常驻服务注册失败（退出码 {exit_code}），可打开日志目录查看 service.log。"
-            ));
+            let log_path = service_work_dir().join("service.log");
+            let msg = resolve_elevated_failure(exit_code, result_file, Some(&log_path));
+            log_client_repair_note("ERROR", &format!("[repair] 提权安装失败: {msg}"));
+            return Err(msg);
         }
         Ok(())
     }
 
-    fn relaunch_elevated(arg: &str) -> Result<(), String> {
+    fn relaunch_elevated(arg: &str, result_file: Option<&Path>) -> Result<(), String> {
         let exe = current_exe_path()?;
-        run_elevated_and_wait(&exe, arg, 40_000)
+        run_elevated_and_wait(&exe, arg, 40_000, result_file)
     }
 
     pub fn repair_service_from_client(resource_dir: Option<&Path>) -> Result<(), String> {
@@ -1177,55 +1578,102 @@ mod windows {
         let Some(svc_exe) =
             super::locate_service_host_binary(resource_dir, exe_dir.as_deref())
         else {
-            return Err(
-                "未找到常驻服务组件（zeroproxy-service.exe），请重新运行 ZeroProxy 安装包修复安装目录。"
-                    .to_string(),
-            );
+            let msg = format_install_error(install_err::BINARY_MISSING, None, "");
+            log_client_repair_note("ERROR", &format!("[repair] {msg}"));
+            return Err(msg);
         };
         let sid = current_process_sid_string().filter(|s| rpc::is_valid_sid(s));
-        let arg = match sid.as_deref() {
-            Some(s) => format!("install --user-sid {s}"),
-            None => "install".to_string(),
-        };
-        if is_admin() {
+        let result_file = create_temp_result_file();
+        let outcome = if is_admin() {
             use std::os::windows::process::CommandExt;
             let mut cmd = std::process::Command::new(&svc_exe);
             cmd.arg("install");
             if let Some(s) = sid.as_deref() {
                 cmd.arg("--user-sid").arg(s);
             }
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            let output = cmd
-                .output()
-                .map_err(|e| format!("执行常驻服务安装程序失败: {e}"))?;
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                let detail = if !stderr.is_empty() {
-                    stderr
-                } else if !stdout.is_empty() {
-                    stdout
-                } else {
-                    format!("退出码 {:?}", output.status.code())
-                };
-                return Err(format!("常驻服务注册失败：{detail}"));
+            if let Some(rf) = result_file.as_deref() {
+                cmd.arg("--result-file").arg(rf);
             }
-            Ok(())
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            match cmd.output() {
+                Ok(output) if output.status.success() => Ok(()),
+                Ok(output) => {
+                    let exit_code = output.status.code().unwrap_or(1) as u32;
+                    let log_path = service_work_dir().join("service.log");
+                    if let Some(rf) = result_file.as_deref() {
+                        if let Some(parsed) = super::read_install_outcome(rf) {
+                            if !parsed.ok && !parsed.message.trim().is_empty() {
+                                Err(parsed.message)
+                            } else {
+                                Err(resolve_elevated_failure(exit_code, Some(rf), Some(&log_path)))
+                            }
+                        } else {
+                            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                            let detail = if !stderr.is_empty() {
+                                stderr
+                            } else {
+                                resolve_elevated_failure(exit_code, None, Some(&log_path))
+                            };
+                            Err(detail)
+                        }
+                    } else {
+                        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                        if !stderr.is_empty() {
+                            Err(stderr)
+                        } else {
+                            Err(resolve_elevated_failure(exit_code, None, Some(&log_path)))
+                        }
+                    }
+                }
+                Err(e) => Err(format_install_error(
+                    install_err::ELEVATE_LAUNCH,
+                    None,
+                    &format!("执行常驻服务安装程序失败: {e}"),
+                )),
+            }
         } else {
-            run_elevated_and_wait(&svc_exe, &arg, 40_000)
+            let arg = build_elevated_install_args(sid.as_deref(), result_file.as_deref());
+            run_elevated_and_wait(&svc_exe, &arg, 40_000, result_file.as_deref())
+        };
+        if let Some(rf) = result_file.as_deref() {
+            let _ = std::fs::remove_file(rf);
         }
+        outcome
     }
 
     /// P0-01: 复制服务二进制与运行库到管理员保护目录 `%ProgramFiles%\ZeroProxy\service\` 并加固 ACL。
-    fn stage_protected_binaries(src_exe: &Path, protected_dir: &Path) -> Result<PathBuf, String> {
-        std::fs::create_dir_all(protected_dir)
-            .map_err(|e| format!("创建受保护服务目录失败: {e}"))?;
-        apply_protected_sddl(protected_dir, SERVICE_DIR_SDDL)?;
+    fn stage_protected_binaries(
+        src_exe: &Path,
+        protected_dir: &Path,
+    ) -> Result<PathBuf, InstallOutcome> {
+        log::info!(
+            "[install] stage_protected_binaries: src={} dst={}",
+            src_exe.display(),
+            protected_dir.display()
+        );
+        std::fs::create_dir_all(protected_dir).map_err(|e| {
+            log::error!("[install] 创建受保护服务目录失败: {e}");
+            InstallOutcome::failure(
+                install_err::STAGE_DIR,
+                e.raw_os_error().map(|v| v as u32),
+                format!("{} ({e})", protected_dir.display()),
+            )
+        })?;
+        apply_protected_sddl(protected_dir, SERVICE_DIR_SDDL).map_err(|e| {
+            log::error!("[install] 设置受保护目录 ACL 失败: {e}");
+            InstallOutcome::failure(install_err::STAGE_ACL, None, e)
+        })?;
 
-        let src_dir = src_exe
-            .parent()
-            .ok_or_else(|| "无法定位源二进制目录".to_string())?;
-        let candidate_dirs = [src_dir.to_path_buf(), src_dir.join("binaries")];
+        let src_dir = src_exe.parent().ok_or_else(|| {
+            log::error!("[install] 无法定位源二进制目录: {}", src_exe.display());
+            InstallOutcome::failure(install_err::STAGE_MISSING, None, "无法定位源二进制目录")
+        })?;
+        let mut candidate_dirs = vec![src_dir.to_path_buf(), src_dir.join("binaries")];
+        if let Some(parent) = src_dir.parent() {
+            candidate_dirs.push(parent.to_path_buf());
+            candidate_dirs.push(parent.join("binaries"));
+            candidate_dirs.push(parent.join("resources").join("binaries"));
+        }
 
         for (file_name, required) in SERVICE_BINARIES {
             let src = if *file_name == "zeroproxy-service.exe" {
@@ -1238,84 +1686,63 @@ mod windows {
             };
             let Some(src_path) = src else {
                 if *required {
-                    return Err(format!("缺少必需的服务文件: {file_name}"));
+                    log::error!("[install] 缺少必需服务文件: {file_name}");
+                    return Err(InstallOutcome::failure(
+                        install_err::STAGE_MISSING,
+                        None,
+                        format!("缺少 {file_name}"),
+                    ));
                 }
+                log::warn!("[install] 可选/伴随文件未在源目录发现: {file_name}");
                 continue;
             };
             let dst_path = protected_dir.join(file_name);
-            let same_file = match (std::fs::canonicalize(&src_path), std::fs::canonicalize(&dst_path)) {
-                (Ok(a), Ok(b)) => a == b,
-                _ => false,
-            };
+            let same_file =
+                match (std::fs::canonicalize(&src_path), std::fs::canonicalize(&dst_path)) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                };
             if !same_file {
-                std::fs::copy(&src_path, &dst_path)
-                    .map_err(|e| format!("复制 {file_name} 到受保护目录失败: {e}"))?;
+                std::fs::copy(&src_path, &dst_path).map_err(|e| {
+                    log::error!(
+                        "[install] 复制 {file_name} 失败 ({} -> {}): {e}",
+                        src_path.display(),
+                        dst_path.display()
+                    );
+                    InstallOutcome::failure(
+                        install_err::STAGE_COPY,
+                        e.raw_os_error().map(|v| v as u32),
+                        format!("{file_name} ({e})"),
+                    )
+                })?;
+                log::info!(
+                    "[install] 已复制 {file_name} -> {}",
+                    dst_path.display()
+                );
             }
-            apply_protected_sddl(&dst_path, SERVICE_DIR_SDDL)?;
+            apply_protected_sddl(&dst_path, SERVICE_DIR_SDDL).map_err(|e| {
+                log::error!("[install] 加固 {file_name} ACL 失败: {e}");
+                InstallOutcome::failure(install_err::STAGE_ACL, None, format!("{file_name}: {e}"))
+            })?;
         }
-        apply_protected_sddl(protected_dir, SERVICE_DIR_SDDL)?;
+        apply_protected_sddl(protected_dir, SERVICE_DIR_SDDL).map_err(|e| {
+            log::error!("[install] 复固受保护目录 ACL 失败: {e}");
+            InstallOutcome::failure(install_err::STAGE_ACL, None, e)
+        })?;
         Ok(protected_dir.join("zeroproxy-service.exe"))
     }
 
-    pub fn install_current_for_sid(target_user_sid: Option<&str>) -> Result<(), String> {
-        if !is_admin() {
-            let arg = match current_process_sid_string() {
-                Some(sid) if rpc::is_valid_sid(&sid) => format!("install --user-sid {sid}"),
-                _ => "install".to_string(),
-            };
-            relaunch_elevated(&arg)?;
-            return Ok(());
-        }
-
-        let src_exe = current_exe_path()?;
-        let protected_dir = protected_service_dir();
-
-        // 若旧服务 (含存量 %LOCALAPPDATA% 注册) 正在运行, 先停服再覆盖受保护目录文件, 避免占用锁。
-        let scm_raw =
-            unsafe { OpenSCManagerW(core::ptr::null(), core::ptr::null(), SC_MANAGER_CREATE_SERVICE) };
-        if scm_raw == 0 {
-            return Err(format!("打开服务控制管理器失败 (err {})", unsafe {
-                GetLastError()
-            }));
-        }
-        let scm = ScHandle(scm_raw);
-        let name_w = wide(SERVICE_NAME);
-
-        let existing_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), 0x000F01FF) };
-        if existing_raw != 0 {
-            let existing = ScHandle(existing_raw);
-            let mut status = ServiceStatus::default();
-            unsafe { ControlService(existing.raw(), SERVICE_CONTROL_STOP, &mut status) };
-            wait_service_stopped(existing.raw(), 8_000);
-        }
-
-        // P0-01: 复制二进制到 %ProgramFiles%\ZeroProxy\service\ 并设置严格 ACL
-        let staged_exe = stage_protected_binaries(&src_exe, &protected_dir)?;
-        let bin_path = format!("\"{}\"", staged_exe.to_string_lossy());
-        let bin_path_w = wide(&bin_path);
-
-        // P0-02: 为目标用户 SID 生成 32B 随机 RPC 密钥落盘 %ProgramData%\ZeroProxy\rpc-auth\<SID>.key
-        let work_dir = service_work_dir();
-        let sid_owned = target_user_sid
-            .filter(|s| rpc::is_valid_sid(s))
-            .map(str::to_string)
-            .or_else(current_process_sid_string);
-        if let Some(sid) = sid_owned.as_deref() {
-            ensure_user_rpc_key(&work_dir, sid)?;
-        }
-        // 若提权管理员与原用户不同, 同时为当前管理员 SID 补发一份密钥方便调试
-        if let Some(admin_sid) = current_process_sid_string() {
-            if sid_owned.as_deref() != Some(admin_sid.as_str()) {
-                let _ = ensure_user_rpc_key(&work_dir, &admin_sid);
-            }
-        }
-
-        let display_w = wide(SERVICE_DISPLAY_NAME);
-        let mut desc_w = wide(SERVICE_DESCRIPTION);
-        let mut tag_id = 0u32;
-        let svc_raw = unsafe {
+    fn create_service_handle(
+        scm: isize,
+        name_w: &[u16],
+        display_w: &[u16],
+        bin_path_w: &[u16],
+    ) -> Result<ScHandle, u32> {
+        // 关键修复: lpLoadOrderGroup 为 NULL 且启动类型为 SERVICE_AUTO_START 时,
+        // lpdwTagId 必须为 NULL (core::ptr::null_mut()), 传非空指针会必返 ERROR_INVALID_PARAMETER (87)。
+        let raw = unsafe {
             CreateServiceW(
-                scm.raw(),
+                scm,
                 name_w.as_ptr(),
                 display_w.as_ptr(),
                 0x000F01FF,
@@ -1324,50 +1751,215 @@ mod windows {
                 0x00000001,
                 bin_path_w.as_ptr(),
                 core::ptr::null(),
-                &mut tag_id,
+                core::ptr::null_mut(),
                 core::ptr::null(),
                 core::ptr::null(),
                 core::ptr::null(),
             )
         };
-
-        let svc = if svc_raw == 0 {
-            let err = unsafe { GetLastError() };
-            if err != ERROR_SERVICE_EXISTS {
-                return Err(format!("创建服务失败 (err {err})"));
-            }
-            // 存量用户升级迁移: 更新 binPath 指向 %ProgramFiles%\ZeroProxy\service\zeroproxy-service.exe
-            let open_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), 0x000F01FF) };
-            if open_raw == 0 {
-                return Err(format!("服务已存在但打开失败 (err {})", unsafe {
-                    GetLastError()
-                }));
-            }
-            let existing = ScHandle(open_raw);
-            if unsafe {
-                ChangeServiceConfigW(
-                    existing.raw(),
-                    SERVICE_WIN32_OWN_PROCESS,
-                    SERVICE_AUTO_START,
-                    0x00000001,
-                    bin_path_w.as_ptr(),
-                    core::ptr::null(),
-                    core::ptr::null_mut(),
-                    core::ptr::null(),
-                    core::ptr::null(),
-                    core::ptr::null(),
-                    display_w.as_ptr(),
-                )
-            } == 0
-            {
-                return Err(format!("更新服务配置失败 (err {})", unsafe {
-                    GetLastError()
-                }));
-            }
-            existing
+        if raw == 0 {
+            Err(unsafe { GetLastError() })
         } else {
-            ScHandle(svc_raw)
+            Ok(ScHandle(raw))
+        }
+    }
+
+    fn install_inner(target_user_sid: Option<&str>) -> Result<InstallOutcome, InstallOutcome> {
+        let src_exe = current_exe_path().map_err(|e| {
+            log::error!("[install] 获取当前进程路径失败: {e}");
+            InstallOutcome::failure(install_err::BINARY_MISSING, None, e)
+        })?;
+        let protected_dir = protected_service_dir();
+        log::info!(
+            "[install] 开始安装常驻服务: src_exe={} protected_dir={} target_sid={}",
+            src_exe.display(),
+            protected_dir.display(),
+            target_user_sid.unwrap_or("(current)")
+        );
+
+        let scm_raw = unsafe {
+            OpenSCManagerW(
+                core::ptr::null(),
+                core::ptr::null(),
+                SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE,
+            )
         };
+        if scm_raw == 0 {
+            let err = unsafe { GetLastError() };
+            log::error!("[install] OpenSCManagerW 失败 (err {err})");
+            return Err(InstallOutcome::failure(
+                install_err::SCM_OPEN,
+                Some(err),
+                "OpenSCManagerW",
+            ));
+        }
+        let scm = ScHandle(scm_raw);
+        let name_w = wide(SERVICE_NAME);
+
+        // 若旧服务 (含存量 %LOCALAPPDATA% 注册) 正在运行, 先停服再覆盖受保护目录文件, 避免占用锁。
+        let existing_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), 0x000F01FF) };
+        if existing_raw != 0 {
+            let existing = ScHandle(existing_raw);
+            let old_bin = query_service_bin_path(existing.raw()).unwrap_or_default();
+            log::info!("[install] 检测到已存在服务, 先停服再迁移: old_binPath={old_bin}");
+            let mut status = ServiceStatus::default();
+            unsafe { ControlService(existing.raw(), SERVICE_CONTROL_STOP, &mut status) };
+            wait_service_stopped(existing.raw(), 8_000);
+        }
+
+        // P0-01: 复制二进制到 %ProgramFiles%\ZeroProxy\service\ 并设置严格 ACL
+        let staged_exe = stage_protected_binaries(&src_exe, &protected_dir)?;
+        let bin_path = format_service_bin_path(&staged_exe);
+        let bin_path_w = wide(&bin_path);
+        log::info!("[install] 目标服务 binPath={bin_path}");
+
+        // P0-02: 为目标用户 SID 生成 32B 随机 RPC 密钥落盘 %ProgramData%\ZeroProxy\rpc-auth\<SID>.key
+        let work_dir = service_work_dir();
+        let sid_owned = target_user_sid
+            .filter(|s| rpc::is_valid_sid(s))
+            .map(str::to_string)
+            .or_else(current_process_sid_string);
+        if let Some(sid) = sid_owned.as_deref() {
+            ensure_user_rpc_key(&work_dir, sid).map_err(|e| {
+                log::error!("[install] ensure_user_rpc_key({sid}) 失败: {e}");
+                InstallOutcome::failure(install_err::RPC_KEY, None, e)
+            })?;
+            log::info!("[install] 已写入并加固 RPC 鉴权密钥 (sid={sid})");
+        }
+        if let Some(admin_sid) = current_process_sid_string() {
+            if sid_owned.as_deref() != Some(admin_sid.as_str()) {
+                let _ = ensure_user_rpc_key(&work_dir, &admin_sid);
+            }
+        }
+
+        let display_w = wide(SERVICE_DISPLAY_NAME);
+        let mut desc_w = wide(SERVICE_DESCRIPTION);
+
+        let mut create_res = create_service_handle(scm.raw(), &name_w, &display_w, &bin_path_w);
+        if let Err(ERROR_SERVICE_MARKED_FOR_DELETE) = create_res {
+            log::warn!("[install] CreateServiceW 返回 ERROR_SERVICE_MARKED_FOR_DELETE (1072), 等待 SCM 清理后重试");
+            let _ = wait_service_deleted(scm.raw(), &name_w, 6_000);
+            create_res = create_service_handle(scm.raw(), &name_w, &display_w, &bin_path_w);
+        }
+
+        let svc = match create_res {
+            Ok(handle) => {
+                log::info!("[install] CreateServiceW 成功注册新服务");
+                handle
+            }
+            Err(ERROR_SERVICE_EXISTS) => {
+                log::info!("[install] 服务已存在 (err 1073), 校验并更新现有服务配置");
+                let open_raw = unsafe { OpenServiceW(scm.raw(), name_w.as_ptr(), 0x000F01FF) };
+                if open_raw == 0 {
+                    let err = unsafe { GetLastError() };
+                    log::error!("[install] OpenServiceW 失败 (err {err})");
+                    return Err(InstallOutcome::failure(
+                        install_err::OPEN_SERVICE,
+                        Some(err),
+                        "OpenServiceW",
+                    ));
+                }
+                let existing = ScHandle(open_raw);
+                let before_bin = query_service_bin_path(existing.raw()).unwrap_or_default();
+                log::info!("[install] 现有服务 binPath={before_bin}");
+                let cfg_ok = unsafe {
+                    ChangeServiceConfigW(
+                        existing.raw(),
+                        SERVICE_WIN32_OWN_PROCESS,
+                        SERVICE_AUTO_START,
+                        0x00000001,
+                        bin_path_w.as_ptr(),
+                        core::ptr::null(),
+                        core::ptr::null_mut(),
+                        core::ptr::null(),
+                        core::ptr::null(),
+                        core::ptr::null(),
+                        display_w.as_ptr(),
+                    ) != 0
+                };
+                let after_bin = query_service_bin_path(existing.raw()).ok();
+                let verified = cfg_ok
+                    && after_bin
+                        .as_deref()
+                        .is_some_and(|got| bin_paths_equivalent(got, &bin_path));
+                if verified {
+                    log::info!(
+                        "[install] ChangeServiceConfigW 更新并校验 binPath 成功: {}",
+                        after_bin.unwrap_or_default()
+                    );
+                    existing
+                } else {
+                    let cfg_err = unsafe { GetLastError() };
+                    log::warn!(
+                        "[install] 现有服务配置异常或 binPath 不匹配 (cfg_ok={cfg_ok}, err={cfg_err}, after_bin={after_bin:?}), 执行 DeleteService 自愈重建"
+                    );
+                    let mut status = ServiceStatus::default();
+                    unsafe { ControlService(existing.raw(), SERVICE_CONTROL_STOP, &mut status) };
+                    wait_service_stopped(existing.raw(), 6_000);
+                    let del_ok = unsafe { DeleteService(existing.raw()) != 0 };
+                    let del_err = unsafe { GetLastError() };
+                    drop(existing);
+                    if !del_ok && del_err != ERROR_SERVICE_MARKED_FOR_DELETE {
+                        log::error!("[install] DeleteService 自愈失败 (err {del_err})");
+                        return Err(InstallOutcome::failure(
+                            install_err::CONFIG_SERVICE,
+                            Some(del_err),
+                            "删除损坏残留服务失败",
+                        ));
+                    }
+                    let _ = wait_service_deleted(scm.raw(), &name_w, 6_000);
+                    create_service_handle(scm.raw(), &name_w, &display_w, &bin_path_w).map_err(
+                        |recreate_err| {
+                            log::error!("[install] DeleteService 后重建服务失败 (err {recreate_err})");
+                            InstallOutcome::failure(
+                                install_err::CREATE_SERVICE,
+                                Some(recreate_err),
+                                "删除旧服务后重建 CreateServiceW 失败",
+                            )
+                        },
+                    )?
+                }
+            }
+            Err(err) => {
+                log::error!("[install] CreateServiceW 失败 (err {err}, binPath={bin_path})");
+                return Err(InstallOutcome::failure(
+                    install_err::CREATE_SERVICE,
+                    Some(err),
+                    format!("CreateServiceW (binPath={bin_path})"),
+                ));
+            }
+        };
+
+        // 启动前再次强校验 SCM 中的实际 binPath 与落盘文件
+        if !staged_exe.is_file() {
+            log::error!(
+                "[install] 启动前校验失败: staged_exe 不存在 ({})",
+                staged_exe.display()
+            );
+            return Err(InstallOutcome::failure(
+                install_err::STAGE_MISSING,
+                None,
+                format!("{} 不存在", staged_exe.display()),
+            ));
+        }
+        match query_service_bin_path(svc.raw()) {
+            Ok(actual_bin) if bin_paths_equivalent(&actual_bin, &bin_path) => {
+                log::info!("[install] 启动前 binPath 校验通过: {actual_bin}");
+            }
+            Ok(actual_bin) => {
+                log::error!(
+                    "[install] 启动前 binPath 校验不匹配: actual={actual_bin} expected={bin_path}"
+                );
+                return Err(InstallOutcome::failure(
+                    install_err::CONFIG_SERVICE,
+                    None,
+                    format!("服务路径校验不匹配 (actual={actual_bin})"),
+                ));
+            }
+            Err(err) => {
+                log::warn!("[install] 启动前 QueryServiceConfigW 失败 (err {err}), 继续尝试配置并启动");
+            }
+        }
 
         let mut desc = ServiceDescriptionW {
             lp_description: desc_w.as_mut_ptr(),
@@ -1380,9 +1972,13 @@ mod windows {
             )
         } == 0
         {
-            return Err(format!("写入服务描述失败 (err {})", unsafe {
-                GetLastError()
-            }));
+            let err = unsafe { GetLastError() };
+            log::error!("[install] ChangeServiceConfig2W(DESCRIPTION) 失败 (err {err})");
+            return Err(InstallOutcome::failure(
+                install_err::DESCRIPTION,
+                Some(err),
+                "ChangeServiceConfig2W(DESCRIPTION)",
+            ));
         }
 
         let action = ScAction {
@@ -1403,25 +1999,91 @@ mod windows {
                 &mut failures as *mut ServiceFailureActions as *mut c_void,
             )
         } != 0;
+        if !failure_actions_ok {
+            log::warn!(
+                "[install] ChangeServiceConfig2W(FAILURE_ACTIONS) 失败 (err {}), 继续启动服务",
+                unsafe { GetLastError() }
+            );
+        }
 
         let started = unsafe { StartServiceW(svc.raw(), 0, core::ptr::null_mut()) };
         if started == 0 {
             let err = unsafe { GetLastError() };
             if err != ERROR_SERVICE_ALREADY_RUNNING {
-                return Err(format!("服务启动失败 (err {err})"));
+                log::error!("[install] StartServiceW 失败 (err {err}, binPath={bin_path})");
+                return Err(InstallOutcome::failure(
+                    install_err::START_SERVICE,
+                    Some(err),
+                    "StartServiceW",
+                ));
+            }
+            log::info!("[install] 服务已在运行中 (ERROR_SERVICE_ALREADY_RUNNING)");
+        } else {
+            log::info!("[install] StartServiceW 已成功拉起常驻服务");
+        }
+        let detail = if failure_actions_ok {
+            format!("binPath={bin_path} (受保护目录 / SYSTEM / 自动重启)")
+        } else {
+            format!("binPath={bin_path} (受保护目录 / SYSTEM)")
+        };
+        log::info!("[install] 常驻服务安装与启动全部完成: {detail}");
+        println!("ZeroProxy 常驻服务已安装并启动 ({detail})。");
+        Ok(InstallOutcome::success(detail))
+    }
+
+    pub fn install_current_with_options(
+        target_user_sid: Option<&str>,
+        result_file: Option<&Path>,
+    ) -> Result<(), String> {
+        if !is_admin() {
+            let owned_rf = if result_file.is_none() {
+                create_temp_result_file()
+            } else {
+                None
+            };
+            let rf = result_file.or(owned_rf.as_deref());
+            let sid = target_user_sid
+                .filter(|s| rpc::is_valid_sid(s))
+                .map(str::to_string)
+                .or_else(current_process_sid_string);
+            let arg = build_elevated_install_args(sid.as_deref(), rf);
+            let res = relaunch_elevated(&arg, rf);
+            if let Some(tmp) = owned_rf.as_deref() {
+                let _ = std::fs::remove_file(tmp);
+            }
+            return res;
+        }
+
+        match install_inner(target_user_sid) {
+            Ok(outcome) => {
+                if let Some(rf) = result_file {
+                    if let Err(e) = write_install_outcome(rf, &outcome) {
+                        log::warn!("[install] 写入成功结果文件失败: {e}");
+                    }
+                }
+                Ok(())
+            }
+            Err(outcome) => {
+                log::error!(
+                    "[install] 安装中止: code={} win32_err={:?} detail={} msg={}",
+                    outcome.code,
+                    outcome.win32_err,
+                    outcome.detail,
+                    outcome.message
+                );
+                if let Some(rf) = result_file {
+                    if let Err(e) = write_install_outcome(rf, &outcome) {
+                        log::warn!("[install] 写入失败结果文件失败: {e}");
+                    }
+                }
+                Err(outcome.message)
             }
         }
-        if failure_actions_ok {
-            println!("ZeroProxy 常驻服务已安装并启动 (受保护目录 / SYSTEM / 自动重启)。");
-        } else {
-            println!("ZeroProxy 常驻服务已安装并启动 (受保护目录 / SYSTEM)。");
-        }
-        Ok(())
     }
 
     pub fn uninstall_current() -> Result<(), String> {
         if !is_admin() {
-            relaunch_elevated("uninstall")?;
+            relaunch_elevated("uninstall", None)?;
             return Ok(());
         }
         let scm_raw =
@@ -2232,6 +2894,138 @@ mod tests {
         assert_eq!(
             locate_service_host_binary(Some(&res), Some(&exe)),
             Some(primary)
+        );
+    }
+
+    #[test]
+    fn install_error_messages_cover_all_failure_codes_without_bare_exit_code() {
+        let cases: &[(&str, Option<u32>, &str, &str)] = &[
+            (install_err::SCM_OPEN, Some(5), "OpenSCManagerW", "服务控制管理器"),
+            (install_err::STAGE_DIR, Some(5), "C:\\Program Files\\ZeroProxy\\service", "创建受保护服务目录"),
+            (install_err::STAGE_MISSING, None, "缺少 sing-box.exe", "缺少必需的服务组件"),
+            (install_err::STAGE_COPY, Some(32), "sing-box.exe", "复制服务组件"),
+            (install_err::STAGE_ACL, None, "ACL", "安全权限"),
+            (install_err::RPC_KEY, None, "rpc-auth", "RPC 鉴权密钥"),
+            (install_err::CREATE_SERVICE, Some(87), "CreateServiceW", "注册常驻服务失败"),
+            (install_err::OPEN_SERVICE, Some(5), "OpenServiceW", "已存在但无法打开"),
+            (install_err::CONFIG_SERVICE, Some(1072), "ChangeServiceConfigW", "更新常驻服务配置"),
+            (install_err::DESCRIPTION, Some(5), "ChangeServiceConfig2W", "写入常驻服务描述"),
+            (install_err::START_SERVICE, Some(1053), "StartServiceW", "启动失败"),
+            (install_err::UAC_CANCELLED, Some(1223), "", "已取消管理员授权"),
+            (install_err::TIMEOUT, None, "", "超时"),
+            (install_err::ELEVATE_LAUNCH, Some(1155), "ShellExecuteExW", "无法拉起管理员授权"),
+            (install_err::BINARY_MISSING, None, "", "未找到常驻服务组件"),
+        ];
+        for (code, err, detail, expected_substr) in cases {
+            let msg = format_install_error(code, *err, detail);
+            assert!(
+                msg.contains(expected_substr),
+                "code={code} msg={msg} 应包含 {expected_substr}"
+            );
+            if let Some(e) = err {
+                if !matches!(*code, install_err::UAC_CANCELLED | install_err::BINARY_MISSING | install_err::TIMEOUT) {
+                    assert!(msg.contains(&format!("err {e}")), "code={code} 应含 Win32 err {e}: {msg}");
+                }
+            }
+            assert!(
+                !msg.contains("退出码 1"),
+                "code={code} 不得退化为裸退出码 1: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn elevated_result_file_roundtrip_and_failure_resolution_priority() {
+        let dir = tempfile::tempdir().unwrap();
+        let rf = dir.path().join("install-result.json");
+        let log_file = dir.path().join("service.log");
+
+        // 1) 提权结果文件存在时优先返回精确中文原因 (含 Win32 err 码)
+        let outcome = InstallOutcome::failure(
+            install_err::CREATE_SERVICE,
+            Some(87),
+            "CreateServiceW",
+        );
+        write_install_outcome(&rf, &outcome).unwrap();
+        let loaded = read_install_outcome(&rf).unwrap();
+        assert_eq!(loaded, outcome);
+
+        append_log_line(&log_file, "ERROR", "[install] 旧日志行").unwrap();
+        let resolved = resolve_elevated_failure(1, Some(&rf), Some(&log_file));
+        assert!(resolved.contains("注册常驻服务失败 (err 87)"), "{resolved}");
+        assert!(resolved.contains("CreateServiceW"), "{resolved}");
+
+        // 2) 结果文件为空时回退提取 service.log 最近一条 [ERROR]
+        std::fs::write(&rf, "").unwrap();
+        append_log_line(&log_file, "INFO", "[install] 开始安装").unwrap();
+        append_log_line(&log_file, "ERROR", "[install] StartServiceW 失败 (err 1053)").unwrap();
+        let fallback_log = resolve_elevated_failure(1, Some(&rf), Some(&log_file));
+        assert!(fallback_log.contains("StartServiceW 失败 (err 1053)"), "{fallback_log}");
+        assert!(fallback_log.contains("service.log"), "{fallback_log}");
+
+        // 3) 两者皆空时仍返回带 service.log 路径指引的结构化文案, 绝不报裸 "退出码 1"
+        let missing_rf = dir.path().join("missing.json");
+        let missing_log = dir.path().join("missing.log");
+        let fallback_default = resolve_elevated_failure(1, Some(&missing_rf), Some(&missing_log));
+        assert!(fallback_default.contains("C:\\ProgramData\\ZeroProxy\\service.log"), "{fallback_default}");
+        assert!(!fallback_default.contains("退出码 1"), "{fallback_default}");
+    }
+
+    #[test]
+    fn install_cli_args_and_elevated_quoting_handle_spaces_in_paths() {
+        let sid = "S-1-5-21-1000-2000-3000-1001";
+        let rf = PathBuf::from(r"C:\Users\Eric Lin\AppData\Local\Temp\zp install.json");
+        let cmdline = build_elevated_install_args(Some(sid), Some(&rf));
+        assert_eq!(
+            cmdline,
+            format!("install --user-sid {sid} --result-file \"{}\"", rf.display())
+        );
+
+        let argv = vec![
+            "zeroproxy-service.exe".to_string(),
+            "install".to_string(),
+            "--user-sid".to_string(),
+            sid.to_string(),
+            "--result-file".to_string(),
+            rf.to_string_lossy().into_owned(),
+        ];
+        let (parsed_sid, parsed_rf) = parse_install_cli_args(&argv);
+        assert_eq!(parsed_sid.as_deref(), Some(sid));
+        assert_eq!(parsed_rf.as_deref(), Some(rf.as_path()));
+    }
+
+    #[test]
+    fn service_bin_path_formatting_equivalence_and_log_dir_resolution() {
+        let raw = Path::new(r"\\?\C:\Program Files\ZeroProxy\service\zeroproxy-service.exe");
+        let formatted = format_service_bin_path(raw);
+        assert_eq!(
+            formatted,
+            r#""C:\Program Files\ZeroProxy\service\zeroproxy-service.exe""#
+        );
+        assert!(bin_paths_equivalent(
+            r#""c:/program files/zeroproxy/service/zeroproxy-service.exe""#,
+            &formatted
+        ));
+        assert!(!bin_paths_equivalent(
+            r#""C:\Users\Eric\AppData\Local\ZeroProxy\zeroproxy-service.exe""#,
+            &formatted
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let svc_dir = dir.path().join("ProgramDataZeroProxy");
+        let fallback_dir = dir.path().join("AppLocal");
+        std::fs::create_dir_all(&fallback_dir).unwrap();
+        let picked = resolve_log_dir(&svc_dir, &fallback_dir);
+        assert_eq!(picked, svc_dir);
+        assert!(svc_dir.is_dir());
+
+        // append_log_line 写入日志并可被 last_error_line_from_log 检索
+        let log_path = svc_dir.join("service.log");
+        append_log_line(&log_path, "INFO", "[install] stage ok").unwrap();
+        append_log_line(&log_path, "ERROR", "[install] CreateServiceW 失败 (err 87)").unwrap();
+        assert_eq!(
+            last_error_line_from_log(&log_path).as_deref(),
+            Some("[install] CreateServiceW 失败 (err 87)")
         );
     }
 }
