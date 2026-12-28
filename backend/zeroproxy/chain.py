@@ -104,6 +104,49 @@ def is_host(value: str) -> bool:
         return bool(_DOMAIN_RE.fullmatch(value))
 
 
+def local_hosts(state: dict) -> set[str]:
+    """本机可能出现在配对码里的地址: 面板域名、回环、缓存的公网 IP。."""
+    hosts = {
+        str(state.get("domain") or "").strip().lower().rstrip("."),
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }
+    try:
+        snapshot = services.public_ip()
+        ip = str((snapshot or {}).get("ip") or "").strip().lower()
+        if ip:
+            hosts.add(ip)
+    except Exception:  # noqa: BLE001, S110 — 公网 IP 读失败不能挡住配对校验
+        pass
+    return {h for h in hosts if h}
+
+
+def points_at_self(state: dict, target: dict) -> bool:
+    """配对码是否指向本机自己的端口 (域名 / 公网 IP / DNS 解析到本机三种写法都拦)。."""
+    host = str(target.get("host") or "").strip().lower().rstrip(".")
+    try:
+        port = int(target.get("port") or 0)
+    except (TypeError, ValueError):
+        return False
+    if port not in used_ports(state):
+        return False
+    mine = local_hosts(state)
+    if host in mine:
+        return True
+    # 域名别名指向本机公网 IP 时也拦住 (跳过纯 IP 字面量, 避免无谓 DNS 查询)
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            resolved = {str(ip).strip().lower() for ip in services.resolve_host(host)}
+            if resolved & mine:
+                return True
+        except Exception:  # noqa: BLE001, S110
+            pass
+    return False
+
+
 def exit_host_error(state: dict) -> str:
     """本机地址能不能当"落地地址"写进配对码 —— 不能就返回给用户看的原因。.
 
@@ -337,22 +380,34 @@ def parse_code(text: str) -> dict:  # noqa: C901, PLR0912, PLR0915
     return target
 
 
-def exit_code(state: dict) -> str:
-    """本机作为落地端时给对方的配对码 (关闭 / 没生成过凭据就返回空串)。."""
+def exit_code(state: dict, grant: dict | None = None) -> str:
+    """本机作为落地端时给对方的配对码 (关闭 / 没生成过凭据就返回空串)。.
+
+    传入 `grant` 时为该独立入口授权生成专属配对码 (独立 UUID + 独立 QUIC 密码),
+    方便多入口机共享同一落地端时按入口单独吊销/轮换，互不影响。
+    QUIC SNI 始终实时取 `chain_quic.exit_sni(state)`，避免换域名或改 Reality SNI 后
+    导出陈旧 SNI 导致 TLS 握手失败。.
+    """
     exit_cfg = (state.get("chain") or {}).get("exit") or {}
-    uid = str(exit_cfg.get("uuid") or "")
-    if not uid or not exit_cfg.get("enabled"):
+    if not exit_cfg.get("enabled"):
+        return ""
+    uid = str((grant or exit_cfg).get("uuid") or "")
+    if not uid:
         return ""
     reality = state.get("reality") or {}
     # 开了 QUIC 内层就把那组参数一并写进 v3 配对码。证书读不出来时退回 v1,
     # 不生成看似支持 QUIC、实际却无法固定对端身份的 v2 码。
-    hy_requested = bool(exit_cfg.get("hy_enabled")) and bool(exit_cfg.get("hy_password"))
+    hy_pw = str((grant or exit_cfg).get("hy_password") or "")
+    hy_requested = bool(exit_cfg.get("hy_enabled")) and bool(hy_pw)
     hy_pin = ""
+    hy_sni = ""
     if hy_requested:
         from . import chain_quic  # noqa: PLC0415
 
         hy_pin = chain_quic.cert_sha256()
+        hy_sni = chain_quic.exit_sni(state)
     hy_on = hy_requested and bool(hy_pin)
+    label = str(exit_cfg.get("label") or "") or (state.get("domain") or "")
     return make_code(
         host=state.get("domain") or "",
         port=int(exit_cfg.get("port") or DEFAULT_EXIT_PORT),
@@ -361,10 +416,10 @@ def exit_code(state: dict) -> str:
         sid=str(reality.get("short_id") or ""),
         sni=str(reality.get("server_name") or ""),
         flow="",
-        label=str(exit_cfg.get("label") or "") or (state.get("domain") or ""),
+        label=label,
         hy_port=int(exit_cfg.get("hy_port") or 0) if hy_on else None,
-        hy_password=str(exit_cfg.get("hy_password") or "") if hy_on else "",
-        hy_sni=str(exit_cfg.get("hy_sni") or "") if hy_on else "",
+        hy_password=hy_pw if hy_on else "",
+        hy_sni=hy_sni if hy_on else "",
         hy_cert_sha256=hy_pin,
     )
 
@@ -528,8 +583,12 @@ def used_ports(state: dict) -> set[int]:
     exit_cfg = chain.get("exit") or {}
     if exit_cfg.get("port"):
         used.add(int(exit_cfg["port"]))
-    if exit_cfg.get("hy_port"):
-        used.add(int(exit_cfg["hy_port"]))   # QUIC 内层的 UDP 端口, 别让别的节点撞上
+    # QUIC 关掉时不再预留 hy_port, 多落地时把 8448 还给入口入站用。
+    if exit_cfg.get("hy_enabled") and exit_cfg.get("hy_port"):
+        used.add(int(exit_cfg["hy_port"]))
+    from . import xray_config  # noqa: PLC0415
+
+    used.add(int(xray_config.CHAIN_HY_BRIDGE_PORT))
     for entry in chain.get("entries") or []:
         if entry.get("local_port"):
             used.add(int(entry["local_port"]))
@@ -851,8 +910,24 @@ def as_target(entry: dict, state: dict | None = None) -> dict:
 # ---------------------------------------------------------------- 重启后预热
 
 #: 预热的总预算。够把 3 个入口各穿一次 (第一个要吃掉那 ~5 秒冷启动), 又不会让
-#: 后台线程长时间挂着。
+#: 后台线程长时间挂着。多落地时按入口数加预算, 上限 60 秒。
 WARMUP_BUDGET = 20.0
+WARMUP_SCALE_FLOOR = 20.0
+
+
+def warmup_budget(state: dict | None = None) -> float:
+    """按启用中的链式入口数放大预热预算。."""
+    if not state:
+        return WARMUP_BUDGET
+    n = sum(
+        1
+        for entry in (state.get("chain") or {}).get("entries") or []
+        if isinstance(entry, dict) and entry.get("enabled", True)
+    )
+    # 测试夹具会把 WARMUP_BUDGET 封到 1 秒; 这时不要再按入口数放大。
+    if WARMUP_BUDGET < WARMUP_SCALE_FLOOR:
+        return WARMUP_BUDGET
+    return min(60.0, WARMUP_BUDGET + 8.0 * max(0, n - 1))
 
 
 def warmup_targets(state: dict) -> list[dict]:
@@ -971,11 +1046,11 @@ def warmup(state: dict, timeout: float | None = None) -> tuple[bool, str]:
     返回 (是否全部走通, 面板/操作记录里显示的一句话)。**永不抛异常** —— 预热是
     锦上添花, 任何失败都不该影响刚落地的那次配置变更。.
 
-    `timeout=None` 时取 `WARMUP_BUDGET` —— 在调用时读模块全局 (而不是 def 时绑
-    定), 测试夹具才能把预算封顶, 让后台预热线程快速收尾。
+    `timeout=None` 时取 `warmup_budget(state)` —— 在调用时读模块全局 (而不是
+    def 时绑定), 测试夹具才能把预算封顶, 让后台预热线程快速收尾。
     .
     """
-    budget = WARMUP_BUDGET if timeout is None else float(timeout)
+    budget = warmup_budget(state) if timeout is None else float(timeout)
     targets = warmup_targets(state)
     if not targets:
         return True, "无需预热 (本机没有开着的 Reality 入口)"
@@ -1072,3 +1147,171 @@ def warmup_in_background(state: dict) -> None:
     with _BG_LOCK:
         _BG_WARMUPS.add(thread)
     thread.start()
+
+
+def exit_peers(state: dict) -> list[dict]:  # noqa: C901
+    """当前连到本机落地端口的入口地址 (同时覆盖 Reality/TCP 与 QUIC/UDP 入口)。.
+
+    落地端以前看不见谁在用这份凭据，且只查 TCP 套接字表会漏掉所有 QUIC 内层入口。
+    现在同时汇总 TCP 套接字表与 Hysteria 2 QUIC 活跃连接，轮换/关闭前都能准确告知。.
+    """
+    exit_cfg = (state.get("chain") or {}).get("exit") or {}
+    if not exit_cfg.get("enabled") or not exit_cfg.get("port"):
+        return []
+    port = int(exit_cfg["port"])
+    peers: dict[tuple[str, str], dict] = {}
+    commands = (
+        ["ss", "-tnH", "state", "established", f"( sport = :{port} )"],
+        ["netstat", "-tn"],
+    )
+    text = ""
+    for cmd in commands:
+        try:
+            proc = subprocess.run(  # noqa: S603
+                cmd, capture_output=True, text=True, timeout=2, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode == 0 and proc.stdout:
+            text = proc.stdout
+            break
+    if text:
+        port_s = str(port)
+        for line in text.splitlines():
+            host = _peer_host_from_socket_line(line, port_s)
+            if host:
+                peers[(host, "reality")] = {"host": host, "port": port, "transport": "reality"}
+    if exit_cfg.get("hy_enabled"):
+        from . import chain_quic  # noqa: PLC0415
+
+        for qpeer in chain_quic.exit_quic_peers(state):
+            host = str(qpeer.get("host") or "")
+            if host:
+                peers[(host, "hysteria2")] = qpeer
+    return list(peers.values())
+
+
+def _peer_host_from_socket_line(line: str, port_s: str) -> str:
+    """从 ss / netstat 一行里取出连到本机落地端口的对端地址。."""
+    parts = line.split()
+    addrs = [p for p in parts if ":" in p or p.count(".") >= 4]  # noqa: PLR2004
+    if len(addrs) < 2:  # noqa: PLR2004
+        return ""
+    local, remote = addrs[-2], addrs[-1]
+    local_port = local.rsplit(":", 1)[-1] if ":" in local else local.rsplit(".", 1)[-1]
+    if local_port != port_s:
+        return ""
+    if remote.startswith("["):
+        host = remote[1:].split("]", 1)[0]
+    elif remote.count(":") == 1:
+        host = remote.rsplit(":", 1)[0]
+    elif remote.count(".") >= 4:  # noqa: PLR2004
+        host = remote.rsplit(".", 1)[0]
+    else:
+        host = remote.rsplit(":", 1)[0]
+    host = host.strip("[]").lower()
+    if not host or host in {"0.0.0.0", "*", "127.0.0.1", "::", "::1", "localhost"}:  # noqa: S104
+        return ""
+    return host
+
+
+FALLBACK_INTERVAL = 60.0
+#: 后台轮询触发故障转移所需的连续失败次数 (防单次外网回显毛刺导致无谓重启断流)
+FALLBACK_FAIL_THRESHOLD = 2
+_FALLBACK_STREAKS: dict[str, int] = {}
+
+
+def fallback_tick(*, min_failures: int = 1) -> str:  # noqa: C901, PLR0911, PLR0912
+    """默认出口故障时切到另一条已启用的链。只在 failover=fallback 时动手。.
+
+    不在 leastPing 模式下跑: 那一档由 Xray observatory 自己选最低延迟。
+    有待确认的网络变更时不动, 避免和 90 秒回滚打架。
+    `min_failures` 允许后台循环设置连续失败防抖阈值 (默认 1 保持单次调用确定性)。
+    调用 apply.reapply 前获取 `_APPLY_RUN_LOCK`, 避免与面板手动落地并发踩踏。.
+    """
+    from . import apply, change_guard, config, xray_config  # noqa: PLC0415
+    from .routes import common as routes_common  # noqa: PLC0415
+
+    with config.locked():
+        state = config.load_state()
+        if change_guard.active(state):
+            return ""
+        if xray_config.chain_failover_mode(state) != "fallback":
+            _FALLBACK_STREAKS.clear()
+            return ""
+        entries = [e for e in (state.get("chain") or {}).get("entries") or [] if e.get("enabled", True)]
+        default = next((e for e in entries if e.get("default_out")), None)
+        if default is None or len(entries) < 2:  # noqa: PLR2004
+            _FALLBACK_STREAKS.clear()
+            return ""
+        target = as_target(default, state=state)
+        default_id = str(default.get("id") or "")
+        others = [as_target(e, state=state) | {"id": e.get("id")} for e in entries if e.get("id") != default_id]
+
+    probe = probe_target(target, state=state)
+    if probe.get("ok") or probe.get("probe_ok") is False:
+        _FALLBACK_STREAKS.pop(default_id, None)
+        return ""
+
+    streak = _FALLBACK_STREAKS.get(default_id, 0) + 1
+    _FALLBACK_STREAKS[default_id] = streak
+    if streak < max(1, int(min_failures)):
+        return ""
+
+    replacement = None
+    replacement_probe: dict = {}
+    for other in others:
+        candidate = probe_target(other, state=state)
+        if candidate.get("ok"):
+            replacement = other
+            replacement_probe = candidate
+            break
+    if replacement is None:
+        return ""
+
+    with routes_common._APPLY_RUN_LOCK:  # noqa: SLF001
+        with config.locked():
+            state = config.load_state()
+            if change_guard.active(state) or xray_config.chain_failover_mode(state) != "fallback":
+                return ""
+            current = None
+            for entry in (state.get("chain") or {}).get("entries") or []:
+                entry["default_out"] = entry.get("id") == replacement.get("id")
+                if entry.get("default_out"):
+                    current = entry
+                    entry["last_probe"] = {
+                        "config_fingerprint": probe_fingerprint(entry),
+                        "ts": int(time.time()),
+                        "ok": True,
+                        "probe_ok": True,
+                        "ms": replacement_probe.get("ms"),
+                        "tcp_ms": replacement_probe.get("tcp_ms"),
+                        "exit_ip": replacement_probe.get("exit_ip") or "",
+                        "detail": replacement_probe.get("detail") or "",
+                    }
+            if current is None:
+                return ""
+            if not state["chain"].get("failover_from"):
+                state["chain"]["failover_from"] = default_id
+            _FALLBACK_STREAKS.pop(default_id, None)
+            label = current.get("label") or current.get("host")
+            config.audit(
+                state, "chain_fallback",
+                f"默认出口故障, 已切到 {label}",
+                actor="system",
+                detail_code="chain_fallback",
+                detail_params={"label": str(label or "")},
+            )
+            config.save_state(state)
+            snapshot = state
+        apply.reapply(snapshot)
+    return str(label or "")
+
+
+def fallback_loop(stop: threading.Event) -> None:
+    """后台故障转移: 每分钟看一次默认出口, 连续失败 2 次才切换。."""
+    if os.environ.get("ZP_CHAIN_FALLBACK_AUTO", "1") == "0":
+        return
+    while not stop.wait(FALLBACK_INTERVAL):
+        with contextlib.suppress(Exception):
+            fallback_tick(min_failures=FALLBACK_FAIL_THRESHOLD)

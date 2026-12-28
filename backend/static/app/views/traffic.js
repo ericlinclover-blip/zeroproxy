@@ -930,6 +930,7 @@ async function saveAdvanced() {
       <p>${payload.ports ? `端口调整：${Object.entries(payload.ports).map(([key, value]) => `${esc(key)} → ${esc(value)}`).join("；")}` : "未调整节点端口。"}</p>
       ${payload.hysteria_congestion ? `<p>Hysteria 2 拥塞控制将切换为「${esc(congestion.selectedOptions[0].textContent)}」。</p>` : ""}
       ${payload.hysteria_obfs_enabled !== undefined ? `<p>Hysteria 2 Salamander 混淆将${payload.hysteria_obfs_enabled ? "开启（客户端需刷新订阅）" : "关闭"}。</p>` : ""}
+      ${payload.reality_sni && S.dash?.chain?.exit?.enabled ? `<p>本机已开启链式落地端，修改伪装 SNI 后需到各入口服务器重新配对。</p>` : ""}
       ${payload.chain_failover ? `<p>链式多落地策略将切换为「${esc(chainFo.selectedOptions[0].textContent)}」。</p>` : ""}
       ${payload.xhttp_mode ? `<p>XHTTP 传输模式将切换为「${esc(xMode.selectedOptions[0].textContent)}」。</p>` : ""}
       ${payload.xhttp_xmux ? `<p>XHTTP XMUX 连接池将切换为「${esc(xXmux.selectedOptions[0].textContent)}」。</p>` : ""}

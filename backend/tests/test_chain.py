@@ -21,7 +21,7 @@ from urllib.parse import unquote
 import pytest
 from conftest import DOMAIN
 
-from zeroproxy import chain, config, share_links, xray_config
+from zeroproxy import chain, config, hysteria_config, share_links, xray_config
 
 # ---------------------------------------------------------------- 工具
 
@@ -298,6 +298,8 @@ def test_entry_add_lands_in_config_and_subscription(client: Any, configured: Any
     link = share_links.share_links(state)[nid]
     assert link.startswith(f"vless://{state['uuid']}@{DOMAIN}:{entry['local_port']}")  # noqa: S101
     assert "security=reality" in link and "type=tcp" in link  # noqa: PT018, S101
+    assert "flow=" in link and "flow=xtls-rprx-vision" not in link  # noqa: PT018, S101
+    assert "packetEncoding=xudp" in link  # noqa: S101
 
     b64 = unquote(base64.b64decode(_sub(client, configured).text).decode())
     assert f"@{DOMAIN}:{entry['local_port']}" in b64 and "ZeroProxy 链式 · 美国落地" in b64  # noqa: PT018, S101
@@ -489,7 +491,10 @@ def test_entry_toggle_default_and_delete(client: Any, configured: Any, monkeypat
     assert next(e for e in body["chain"]["entries"] if e["id"] == id1)["default_out"] is True  # noqa: S101
     cfg = xray_config.build_xray_config(config.load_state())
     reroute = [r for r in cfg["routing"]["rules"] if r.get("outboundTag") == f"chain-out-{id1}"]
-    assert any(set(r["inboundTag"]) >= {"vless-reality", "vless-xhttp"} for r in reroute)  # noqa: S101
+    assert any(set(r["inboundTag"]) >= {"vless-reality", "vless-xhttp", "chain-hy-in"} for r in reroute)  # noqa: S101
+    assert any(i.get("tag") == "chain-hy-in" for i in cfg["inbounds"])  # noqa: S101
+    hy = hysteria_config.build_hysteria_config(config.load_state())
+    assert "127.0.0.1:39880" in hy  # noqa: S101
     assert next(n for n in body["nodes"] if n["id"] == node1)["default_out"] is True  # noqa: S101
 
     # 同时只能有一个默认出口
@@ -1521,3 +1526,97 @@ def test_diagnose_endpoint_reports_an_unpinned_legacy_quic_entry(client: Any, co
     view = client.get("/api/dashboard").json()["chain"]
     entry = next(e for e in view["entries"] if e["host"] == "203.0.113.77")
     assert entry["pin_ok"] is False and entry["needs_repair"] is True  # noqa: PT018, S101
+
+
+def test_used_ports_reserve_hy_bridge_and_skip_disabled_quic(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """QUIC 关掉时不再占 hy_port; 默认出口给 Hy2 的回环口始终预留。."""
+    state = config.load_state()
+    state["chain"]["exit"].update(enabled=True, port=8666, hy_enabled=False, hy_port=8667)
+    used = chain.used_ports(state)
+    assert 8666 in used  # noqa: PLR2004, S101
+    assert 8667 not in used  # noqa: PLR2004, S101
+    assert xray_config.CHAIN_HY_BRIDGE_PORT in used  # noqa: S101
+    state["chain"]["exit"]["hy_enabled"] = True
+    assert 8667 in chain.used_ports(state)  # noqa: PLR2004, S101
+
+
+def test_points_at_self_covers_public_ip(home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """配对码写成公网 IP 时也要拦住自连。."""
+    from zeroproxy import services  # noqa: PLC0415
+
+    state = config.load_state()
+    state["domain"] = DOMAIN
+    state["chain"]["exit"].update(enabled=True, port=8666)
+    monkeypatch.setattr(services, "public_ip", lambda: {"ip": "198.51.100.20", "at": 1})
+    assert chain.points_at_self(state, {"host": "198.51.100.20", "port": 8666})  # noqa: S101
+    assert not chain.points_at_self(state, {"host": "198.51.100.21", "port": 8666})  # noqa: S101
+
+
+def test_landing_names_pin_default_exit(home: Any) -> Any:  # noqa: ANN401, ARG001
+    """落地组成员把默认出口排到第一位。."""
+    state = config.load_state()
+    state["chain"]["entries"] = [
+        {"id": "hk", "label": "香港", "enabled": True, "default_out": False},
+        {"id": "us", "label": "美国", "enabled": True, "default_out": True},
+    ]
+    names = ["ZeroProxy 链式 · 香港", "ZeroProxy 链式 · 美国", "ZeroProxy VLESS Reality"]
+    assert share_links.landing_names_for(state, names) == [  # noqa: S101
+        "ZeroProxy 链式 · 美国",
+        "ZeroProxy 链式 · 香港",
+    ]
+
+
+def test_exit_peers_parses_ss_and_netstat_lines() -> Any:  # noqa: ANN401
+    """套接字表两种写法都能抽出入口地址。."""
+    assert chain._peer_host_from_socket_line(  # noqa: SLF001, S101
+        "0 0 10.0.0.8:8447 203.0.113.9:54321", "8447",
+    ) == "203.0.113.9"
+    assert chain._peer_host_from_socket_line(  # noqa: SLF001, S101
+        "tcp4  0  0  192.168.1.2.8447  198.51.100.8.54321  ESTABLISHED", "8447",
+    ) == "198.51.100.8"
+    assert chain._peer_host_from_socket_line(  # noqa: SLF001, S101
+        "0 0 10.0.0.8:8447 127.0.0.1:9", "8447",
+    ) == ""
+
+
+def test_fallback_tick_switches_default_when_probe_fails(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
+    """Fallback 只在默认出口探测失败时改道。."""
+    first = _add_entry(client, monkeypatch, label="美国")
+    second = _add_entry(client, monkeypatch, label="日本")
+    client.post(f"/api/chain/entries/{first['id']}", json={"default_out": True})
+    with config.locked():
+        state = config.load_state()
+        state["chain"]["failover"] = "fallback"
+        config.save_state(state)
+
+    def fake_probe(target: dict, timeout: float = 10.0, state: dict | None = None) -> dict:  # noqa: ARG001
+        if target.get("host") == first["host"]:
+            return {"ok": False, "probe_ok": True, "ms": None, "exit_ip": "", "detail": "down"}
+        return {
+            "ok": True, "probe_ok": True, "ms": 12.0, "tcp_ms": 8.0,
+            "exit_ip": second["host"], "detail": "ok",
+        }
+
+    monkeypatch.setattr(chain, "probe_target", fake_probe)
+    from zeroproxy import apply, change_guard  # noqa: PLC0415
+
+    monkeypatch.setattr(change_guard, "active", lambda state: False)  # noqa: ARG005
+    monkeypatch.setattr(apply, "reapply", lambda *_a, **_k: [])
+    switched = chain.fallback_tick()
+    assert switched  # noqa: S101
+    entries = config.load_state()["chain"]["entries"]
+    assert next(e for e in entries if e["id"] == first["id"])["default_out"] is False  # noqa: S101
+    assert next(e for e in entries if e["id"] == second["id"])["default_out"] is True  # noqa: S101
+
+
+def test_clash_landing_group_defaults_to_pinned_exit(client: Any, configured: Any, monkeypatch: Any) -> Any:  # noqa: ANN401
+    """Clash 落地组默认成员是默认出口, 不再 fallback 自动换 IP。."""
+    first = _add_entry(client, monkeypatch, label="香港")
+    second = _add_entry(client, monkeypatch, label="美国")
+    client.post(f"/api/chain/entries/{second['id']}", json={"default_out": True})
+    clash = _sub(client, configured, "clash").text
+    landing = clash.split("name: 🌍 落地节点")[1].split("name:")[0]
+    assert "type: select" in landing  # noqa: S101
+    us = f"ZeroProxy 链式 · {second['label']}"
+    hk = f"ZeroProxy 链式 · {first['label']}"
+    assert landing.find(us) < landing.find(hk)  # noqa: S101

@@ -494,9 +494,40 @@ REV_FIELDS = (
 )
 
 
+def _chain_subscription_view(state: dict) -> list[dict]:
+    """只提取真正影响客户端订阅内容的链式字段。.
+
+    `last_probe` 测速记录、`chain.exit` 落地端凭据、`chain.failover` 服务端策略、
+    以及入口↔落地内层参数变动都不改变客户端订阅字节 —— 排除它们避免测速或管理
+    落地端时触发全网路由器/桌面端无故断流重载。.
+    """
+    entries = (state.get("chain") or {}).get("entries") or []
+    return [
+        {
+            "id": str(e.get("id") or ""),
+            "enabled": bool(e.get("enabled", True)),
+            "default_out": bool(e.get("default_out")),
+            "label": str(e.get("label") or ""),
+            "host": str(e.get("host") or ""),
+            "local_port": int(e.get("local_port") or 0),
+        }
+        for e in entries
+        if isinstance(e, dict)
+    ]
+
+
+def _rev_payload(state: dict) -> dict:
+    payload = {key: state.get(key) for key in REV_FIELDS if key != "chain"}
+    payload["chain"] = _chain_subscription_view(state)
+    payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))
+    payload["device_credentials"] = sorted((d.get("id", ""), (d.get("dataplane") or {}).get("uuid", ""))
+                                           for d in items(state) if d.get("dataplane"))
+    return payload
+
+
 def config_rev(state: dict) -> str:
     """config_rev。."""
-    payload = {key: state.get(key) for key in REV_FIELDS}
+    payload = _rev_payload(state)
     # P1-10: 纳入 AI 主节点切换与订阅刷新版本, 确保路由器/桌面端心跳立即感知 AI 选路变更
     raw_ai = state.get("ai")
     ai_cfg: dict = raw_ai if isinstance(raw_ai, dict) else {}
@@ -504,9 +535,6 @@ def config_rev(state: dict) -> str:
         "preferred_node": ai_cfg.get("preferred_node") or "",
         "subscription_rev": ai_cfg.get("subscription_rev") or 0,
     }
-    payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))
-    payload["device_credentials"] = sorted((d.get("id", ""), (d.get("dataplane") or {}).get("uuid", ""))
-                                           for d in items(state) if d.get("dataplane"))
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
@@ -518,15 +546,12 @@ def config_rev_structural(state: dict) -> str:
     直接走本地 Clash API PUT /proxies/{group} 零断流热切新连接, 既不拉配置也
     不重启内核; 仅当端口/节点/分流/凭据或显式 subscription_rev 变化时才重载。
     """
-    payload = {key: state.get(key) for key in REV_FIELDS}
+    payload = _rev_payload(state)
     raw_ai = state.get("ai")
     ai_cfg: dict = raw_ai if isinstance(raw_ai, dict) else {}
     payload["ai_routing"] = {
         "subscription_rev": ai_cfg.get("subscription_rev") or 0,
     }
-    payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))
-    payload["device_credentials"] = sorted((d.get("id", ""), (d.get("dataplane") or {}).get("uuid", ""))
-                                           for d in items(state) if d.get("dataplane"))
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 

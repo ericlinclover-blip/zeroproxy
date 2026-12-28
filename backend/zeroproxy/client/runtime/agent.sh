@@ -200,6 +200,24 @@ ipv6_flag() {
     esac
 }
 
+# 检查已落盘的 provider 快照中是否包含至少一条链式节点 (含 "链式")。
+# 若存在, 多服务器模式在 🌍 落地节点 之前生成只含 provider 链式节点的 🌐 链式落地池,
+# 并将其置为 🌍 落地节点 的首位成员 —— 这样 mihomo 默认永远选中链式落地节点,
+# 同时仍保留 🚀 节点选择 作为手动兜底; 若全集群无链式节点则保持仅含 🚀 节点选择, 避免空组报错。
+providers_have_chain() {
+    for _lp_file in $(server_files); do
+        _lp_base="$(field_of "$_lp_file" base)"
+        _lp_key="$(key_of "$_lp_base")"
+        _lp_rev="$(revision_read "$_lp_base" desired)"
+        _lp_path="$ZP_DIR/providers/$_lp_key-$_lp_rev.yaml"
+        [ -s "$_lp_path" ] || continue
+        if grep -q '链式' "$_lp_path" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 build_config() {
     migrate_servers
     _first="$(first_server)"
@@ -230,12 +248,41 @@ build_config() {
     # 直接报 "newline in string", busybox awk 的转义处理也不一致 (本机演练抓到的)。
     # `getline < file` 是 POSIX, 各版本 awk 都按字面读。
     _block="$ZP_DIR/.providers.$$.block"
-    providers_yaml > "$_block" || return 1
-    printf '%s\n' "$_skel" | awk -v keys="$(provider_keys)" -v blockfile="$_block" '
+    providers_yaml > "$_block" || { rm -f "$_block"; return 1; }
+    _has_chain=0
+    providers_have_chain && _has_chain=1
+    printf '%s\n' "$_skel" | awk -v keys="$(provider_keys)" -v blockfile="$_block" -v has_chain="$_has_chain" '
+        BEGIN { in_landing = 0 }
         /^proxy-providers: \{\}[[:space:]]*$/ {
             print "proxy-providers:"
             while ((getline line < blockfile) > 0) print line
             close(blockfile)
+            next
+        }
+        /^[[:space:]]*-[[:space:]]+name:/ {
+            in_landing = (index($0, "落地节点") > 0)
+            if (in_landing && has_chain == 1) {
+                match($0, /^[[:space:]]*/)
+                ind = substr($0, 1, RLENGTH)
+                print ind "- name: 🌐 链式落地池"
+                print ind "  type: select"
+                print ind "  use: [" keys "]"
+                print ind "  filter: (?i)链式"
+            }
+            print
+            next
+        }
+        in_landing && has_chain == 1 && /^[[:space:]]*use:[[:space:]]*\[\][[:space:]]*$/ {
+            next
+        }
+        in_landing && has_chain == 1 && /^[[:space:]]*filter:/ {
+            next
+        }
+        in_landing && has_chain == 1 && /^[[:space:]]*proxies:[[:space:]]*$/ {
+            match($0, /^[[:space:]]*/)
+            pind = substr($0, 1, RLENGTH)
+            print
+            print pind "- 🌐 链式落地池"
             next
         }
         /use: \[\]/ { sub(/use: \[\]/, "use: [" keys "]"); print; next }

@@ -62,11 +62,14 @@ def chain_entry(state: dict, node_id: str) -> dict | None:
 
 
 def traffic_tags(state: dict) -> tuple[str, ...]:
-    """参与流量统计的 Xray 入站 tag: 4 个主力节点 + 启用中的链式入口节点。."""
-    extra = tuple(
+    """参与流量统计的 Xray 入站 tag: 4 个主力节点 + 启用中的链式入口节点 + 落地端入站。."""
+    extra = [
         f"chain-{e['id']}" for e in chain_entries(state) if e.get("id") and e.get("enabled", True)
-    )
-    return TRAFFIC_TAGS + extra
+    ]
+    exit_cfg = (state.get("chain") or {}).get("exit") or {}
+    if exit_cfg.get("enabled") and exit_cfg.get("uuid"):
+        extra.append("chain-exit")
+    return TRAFFIC_TAGS + tuple(extra)
 
 
 def bin_path(name: str) -> str | None:

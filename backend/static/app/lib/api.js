@@ -14,9 +14,23 @@ export async function api(path, opts = {}) {
     options.body = JSON.stringify({ expected_revision: S.dash.configuration_revision, expected_settings_revision: S.dash.settings_revision, ...payload });
   }
   let operation;
-  if (options.method && ["POST", "DELETE"].includes(options.method.toUpperCase()) &&
+  const methodUpper = options.method ? options.method.toUpperCase() : "";
+  const isAdditiveExitEnable = (() => {
+    if (methodUpper !== "POST") return false;
+    if (path === "/api/chain/exit/grants") return true;
+    if (path !== "/api/chain/exit" || typeof options.body !== "string") return false;
+    try {
+      const body = JSON.parse(options.body);
+      const action = String(body.action || "generate").toLowerCase();
+      return action === "generate" && !S.dash?.chain?.exit?.enabled;
+    } catch {
+      return false;
+    }
+  })();
+  if (["POST", "DELETE"].includes(methodUpper) && !isAdditiveExitEnable &&
       (path === "/api/settings" || /^\/api\/nodes\/[^/]+\/(enabled|toggle)$/.test(path) || path === "/api/hysteria/hopping" ||
-       path === "/api/chain/exit" || /^\/api\/chain\/entries(?:\/[^/]+(?:\/pair)?)?$/.test(path) ||
+       path === "/api/chain/exit" || /^\/api\/chain\/exit\/grants\/[^/]+(?:\/rotate)?$/.test(path) ||
+       /^\/api\/chain\/entries(?:\/[^/]+(?:\/pair)?)?$/.test(path) ||
        path === "/api/wireguard/settings" || /^\/api\/wireguard\/peers(?:\/[^/]+(?:\/rotate)?)?$/.test(path))) {
     options.headers = new Headers(options.headers || {});
     options.headers.set("X-ZP-Confirm", "90");

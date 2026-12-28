@@ -169,6 +169,7 @@ def test_xray_chain_multi_exit_failover_observatory_and_balancer(client: Any, co
 
     lp_cfg = xray_config.build_xray_config(config.load_state())
     assert lp_cfg["observatory"]["subjectSelector"] == ["chain-out-"]  # noqa: S101
+    assert lp_cfg["observatory"]["probeURL"] == xray_config.CHAIN_OBSERVATORY_URL  # noqa: S101
     assert lp_cfg["observatory"]["enableConcurrency"] is True  # noqa: S101
     assert lp_cfg["routing"]["balancers"] == [  # noqa: S101
         {
@@ -180,10 +181,17 @@ def test_xray_chain_multi_exit_failover_observatory_and_balancer(client: Any, co
     ]
     assert any(r.get("balancerTag") == "chain-balancer" for r in lp_cfg["routing"]["rules"])  # noqa: S101
 
-    # Rollback restores failover=off
+    # fallback is accepted and does not emit an observatory balancer
     rb = client.post(f"/api/changes/{body['pending_change']['id']}/rollback")
     assert rb.status_code == 200  # noqa: PLR2004, S101
     assert rb.json()["chain"]["failover"] == "off"  # noqa: S101
+    fb = client.post("/api/settings", json={"chain_failover": "fallback"})
+    assert fb.status_code == 200, fb.text  # noqa: PLR2004, S101
+    assert fb.json()["chain"]["failover"] == "fallback"  # noqa: S101
+    fb_cfg = xray_config.build_xray_config(config.load_state())
+    assert "observatory" not in fb_cfg  # noqa: S101
+    assert "balancers" not in fb_cfg["routing"]  # noqa: S101
+    client.post(f"/api/changes/{fb.json()['pending_change']['id']}/rollback")
 
     # With only 1 enabled entry, even leastLoad does not emit empty/useless balancer
     st = config.load_state()
@@ -223,6 +231,7 @@ def test_dae_config_multi_group_landing_routing_with_chain_exits(client: Any, co
     with_chain_body, _ = dae_config.render(state, "https://panel.example.com", geo=True)
     assert "landing {" in with_chain_body  # noqa: S101
     assert "filter: name(chain-jp01)" in with_chain_body  # noqa: S101
+    assert "policy: fixed(0)" in with_chain_body  # noqa: S101
     assert "domain(suffix: 'custom-ai.example.com') -> landing" in with_chain_body  # noqa: S101
     assert "domain(suffix: 'ip-check.example.com') -> landing" in with_chain_body  # noqa: S101
     assert "domain(suffix: 'openai.com') -> landing" in with_chain_body  # noqa: S101

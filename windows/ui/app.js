@@ -631,6 +631,7 @@ function formatNodeDisplay(rawNode, domain, s) {
 
   let proto = "";
   const protoPatterns = [
+    [/链式/i, "链式中转"],
     [/vless[\s-]*reality/i, "VLESS Reality"],
     [/hysteria[\s-]*2|\bhy2\b/i, "Hysteria 2"],
     [/\btuic\b/i, "TUIC"],

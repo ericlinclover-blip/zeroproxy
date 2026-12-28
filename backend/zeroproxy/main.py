@@ -25,7 +25,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, ai, chain_quic, change_guard, config, geodata, routes, services, wireguard
+from . import __version__, ai, chain, chain_quic, change_guard, config, geodata, routes, services, wireguard
 
 #: GeoIP 数据自动更新的检查间隔 (6 小时检查一次; 是否真的下载由 TTL 决定)
 GEODATA_CHECK_INTERVAL = 6 * 3600
@@ -304,6 +304,9 @@ async def lifespan(app: FastAPI) -> Any:  # noqa: ANN401
         target=chain_quic.supervisor_loop, args=(stop,), daemon=True, name="zp-chain-quic",
     )
     keeper.start()
+    threading.Thread(
+        target=chain.fallback_loop, args=(stop,), daemon=True, name="zp-chain-fallback",
+    ).start()
     # WireGuard 到期回收 (每 60 秒看一次; 没有启用或没有到期 peer 时什么也不做)
     threading.Thread(
         target=_wireguard_loop, args=(stop,), daemon=True, name="zp-wireguard",

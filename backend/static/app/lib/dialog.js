@@ -23,21 +23,32 @@ export function closeDialog(sel) {
 
 /* 通用确认弹窗: 代替浏览器原生 confirm(), 好把"会做什么 / 不动什么"写清楚 */
 let confirmAction = null;
-export function openConfirm({ title, html, okLabel, onOk }) {
+let confirmCancel = null;
+export function openConfirm({ title, html, okLabel, onOk, onCancel }) {
   $("#confirm-title").textContent = title;
   $("#confirm-body").innerHTML = html;
   $("#confirm-ok").textContent = okLabel || "确定";
   confirmAction = onOk;
+  confirmCancel = onCancel || null;
   openDialog("#confirm-mask");
 }
 export function closeConfirm() {
-  closeDialog("#confirm-mask");
+  const cancel = confirmCancel;
   confirmAction = null;
+  confirmCancel = null;
+  closeDialog("#confirm-mask");
+  if (cancel) cancel();
 }
 $("#confirm-cancel").onclick = closeConfirm;
+$("#confirm-mask")?.addEventListener("cancel", (ev) => {
+  ev.preventDefault();
+  closeConfirm();
+});
 $("#confirm-ok").onclick = async () => {
   const fn = confirmAction;
-  closeConfirm();
+  confirmCancel = null;
+  confirmAction = null;
+  closeDialog("#confirm-mask");
   if (fn) await fn();
 };
 

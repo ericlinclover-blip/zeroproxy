@@ -194,8 +194,7 @@ def _proxy_display_name(state: dict[str, Any], node_id: str) -> str:
         return share_links._node_name(node_id)  # noqa: SLF001
     for entry in (state.get("chain") or {}).get("entries") or []:
         if isinstance(entry, dict) and f"chain-{entry.get('id', '')}" == node_id:
-            label = str(entry.get("label") or entry.get("host") or entry.get("id") or "")
-            return f"链式 · {label}" if label else share_links.G_AUTO
+            return share_links.chain_node_name(entry)
     return share_links.G_AUTO
 
 
@@ -868,23 +867,26 @@ def routenet_shadow(state: dict[str, Any], *, target: str = "") -> dict[str, Any
     hy_ok = bool(nodes_cfg.get("hysteria2", True)) and (node_health.get("hysteria2") or {}).get("probe_ok") is not False
     stream_node = ("hysteria2", 0.78, "QUIC 弱网与大流媒体吞吐优先") if hy_ok else primary
 
-    # 落地组看是否存在已验证的链式落地端
+    # 落地组看是否存在已启用的链式落地端, 优先取默认出口以与面板订阅保持一致
     chain_entries = [
         e for e in ((state.get("chain") or {}).get("entries") or [])
         if isinstance(e, dict) and e.get("enabled", True)
     ]
+    preferred_chain = next((e for e in chain_entries if e.get("default_out")), None) or (
+        chain_entries[0] if chain_entries else None
+    )
     landing_hint = (
         {
             "group": "landing",
             "group_label": "落地出口",
-            "recommended_node": f"chain-{chain_entries[0].get('id', '')}",
-            "node_name": str(chain_entries[0].get("label") or chain_entries[0].get("host") or "链式落地"),
+            "recommended_node": f"chain-{preferred_chain.get('id', '')}",
+            "node_name": str(preferred_chain.get("label") or preferred_chain.get("host") or "链式落地"),
             "rule_score": 0.80,
             "confidence": None,
             "score_kind": "rule_rank",
             "reason": "已启用链式落地, 适合高风控与固定出口业务",
         }
-        if chain_entries
+        if preferred_chain is not None
         else {
             "group": "landing",
             "group_label": "落地出口",

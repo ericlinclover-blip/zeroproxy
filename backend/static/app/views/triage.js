@@ -61,7 +61,7 @@ function buildTriageItems() {
     items.push({
       level: "warn",
       title: `已启用 ${enabledChains.length} 条链式落地，未开启自动切流`,
-      desc: "开启 leastPing 故障转移后，主落地波动时 Xray 将自动无感切换。",
+      desc: "建议开启 fallback：默认出口故障时再切换，平时出口 IP 保持不变。",
       actions: [{ kind: "href", href: "#sec-adv", label: "开启故障转移" }],
     });
   }

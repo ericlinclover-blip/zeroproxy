@@ -162,6 +162,14 @@ def render(  # noqa: C901, PLR0912, PLR0915
         used.add(key)
         node_entries.append((node_id, key, link))
     chain_keys = [key for node_id, key, _ in node_entries if node_id.startswith("chain-")]
+    default_id = ""
+    for entry in (state.get("chain") or {}).get("entries") or []:
+        if entry.get("enabled", True) and entry.get("default_out"):
+            default_id = f"chain-{entry.get('id')}"
+            break
+    if default_id:
+        preferred = [key for node_id, key, _ in node_entries if node_id == default_id]
+        chain_keys = preferred + [key for key in chain_keys if key not in preferred]
     has_landing = bool(chain_keys)
 
     if has_landing:
@@ -197,9 +205,16 @@ def render(  # noqa: C901, PLR0912, PLR0915
     add("        policy: min_moving_avg")
     add("    }")
     if has_landing:
+        failover = str((state.get("chain") or {}).get("failover") or "off").strip()
+        landing_policy = (
+            "min_moving_avg"
+            if len(chain_keys) >= 2 and failover in ("leastPing", "leastLoad")  # noqa: PLR2004
+            else "fixed(0)"
+        )
         add("    landing {")
         add(f"        filter: name({', '.join(chain_keys)})")
-        add("        policy: min_moving_avg")
+        # off/fallback 钉住默认出口 (filter 列表第一项); leastPing/leastLoad 多落地走移动平均延迟优选
+        add(f"        policy: {landing_policy}")
         add("    }")
     add("}")
     add("")
@@ -286,10 +301,12 @@ def render(  # noqa: C901, PLR0912, PLR0915
         add(f"    {QUIC_BLOCK}   # 关 h3: 省下 UDP 443 的用户态开销, 浏览器会自动回落 TCP/2")
         if tpl in ("smart", "precision"):
             if has_landing:
-                add("    # AI 与国际流媒体专线 -> 链式落地组 (与 Clash/sing-box 同口径)")
+                add("    # AI / 国际流媒体 / 纯净度风控专线 -> 链式落地组 (与 Clash/sing-box 同口径)")
                 for d in share_links.AI_DOMAINS:
                     add(f"    domain(suffix: {_quote(d)}) -> landing")
                 for d in share_links.STREAMING_DOMAINS:
+                    add(f"    domain(suffix: {_quote(d)}) -> landing")
+                for d in share_links.PURITY_LANDING_DOMAINS:
                     add(f"    domain(suffix: {_quote(d)}) -> landing")
             for d in share_links.CN_DIRECT_DOMAINS:
                 add(f"    domain(suffix: {_quote(d)}) -> direct")
@@ -297,6 +314,14 @@ def render(  # noqa: C901, PLR0912, PLR0915
                 add("    # 国内直连 —— 与 mihomo smart 模板同一档")
                 add("    dip(geoip:cn) -> direct")
                 add("    domain(geosite:cn) -> direct")
+        elif tpl == "global" and has_landing:
+            add("    # 全局模式下 AI / 流媒体 / 风控域名依然走链式落地组")
+            for d in share_links.AI_DOMAINS:
+                add(f"    domain(suffix: {_quote(d)}) -> landing")
+            for d in share_links.STREAMING_DOMAINS:
+                add(f"    domain(suffix: {_quote(d)}) -> landing")
+            for d in share_links.PURITY_LANDING_DOMAINS:
+                add(f"    domain(suffix: {_quote(d)}) -> landing")
         add("    fallback: proxy")
     add("}")
     add("")

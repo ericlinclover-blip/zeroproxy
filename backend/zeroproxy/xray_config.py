@@ -304,7 +304,7 @@ def _reality_stream(state: dict) -> dict:
 
 
 def _chain_exit_inbound(state: dict) -> dict:
-    """落地端入站: 给中转服务器用的专用凭据 (独立 UUID / 独立端口)。.
+    """落地端入站: 给中转服务器用的专用凭据 (独立 UUID + 多入口授权 grants)。.
 
     两端对齐 flow: "" (标准 VLESS + Reality 隧道):
     链式中转场景为二级代理转发, 绝不能开启 Vision 流控, 否则内核态 splice
@@ -312,13 +312,21 @@ def _chain_exit_inbound(state: dict) -> dict:
     .
     """
     exit_cfg = state["chain"]["exit"]
+    clients: list[dict[str, str]] = [
+        {"id": exit_cfg["uuid"], "flow": "", "email": "chain-exit-primary"},
+        *(
+            {"id": str(grant["uuid"]), "flow": "", "email": f"grant-{grant['id']}"}
+            for grant in exit_cfg.get("grants") or []
+            if isinstance(grant, dict) and grant.get("uuid") and grant.get("id")
+        ),
+    ]
     return {
         "tag": "chain-exit",
         "listen": "0.0.0.0",  # noqa: S104
         "port": int(exit_cfg["port"]),
         "protocol": "vless",
         "settings": {
-            "clients": [{"id": exit_cfg["uuid"], "flow": ""}],
+            "clients": clients,
             "decryption": "none",
         },
         "streamSettings": _reality_stream(state),
@@ -346,6 +354,18 @@ def _chain_entry_inbound(state: dict, entry: dict) -> dict:
             "decryption": "none",
         },
         "streamSettings": _reality_stream(state),
+        "sniffing": _sniffing(),
+    }
+
+
+def chain_hy_bridge_inbound() -> dict:
+    """给本机 Hysteria 2 用的回环 SOCKS: Hy2 客户端流量从这里进 Xray, 再走默认出口。."""
+    return {
+        "tag": "chain-hy-in",
+        "listen": "127.0.0.1",
+        "port": CHAIN_HY_BRIDGE_PORT,
+        "protocol": "socks",
+        "settings": {"udp": True, "auth": "noauth"},
         "sniffing": _sniffing(),
     }
 
@@ -412,7 +432,11 @@ def local_inbound_tags(state: dict) -> list[str]:
     return tags
 
 
-CHAIN_FAILOVER_MODES = ("off", "leastPing", "leastLoad")
+CHAIN_FAILOVER_MODES = ("off", "fallback", "leastPing", "leastLoad")
+#: Hysteria 2 默认出口改道用的本机 SOCKS 口。只绑 127.0.0.1, 不进订阅、不对公网开放。
+CHAIN_HY_BRIDGE_PORT = 39880
+#: 多落地探测地址。gstatic 在部分入口网络不可达, Cloudflare 的 generate_204 更稳。
+CHAIN_OBSERVATORY_URL = "https://cp.cloudflare.com/generate_204"
 
 
 def chain_failover_mode(state: dict) -> str:
@@ -523,10 +547,13 @@ def build_xray_config(state: dict) -> dict:  # noqa: C901, PLR0912, PLR0915
         and failover in ("leastPing", "leastLoad")
         and len(entries) >= 2  # noqa: PLR2004
     )
+    hy_enabled = bool(nodes.get("hysteria2", True))
+    if default_entry is not None and hy_enabled:
+        cfg["inbounds"].append(chain_hy_bridge_inbound())
     if use_balancer:
         cfg["observatory"] = {
             "subjectSelector": ["chain-out-"],
-            "probeURL": "https://www.gstatic.com/generate_204",
+            "probeURL": CHAIN_OBSERVATORY_URL,
             "probeInterval": "30s",
             "enableConcurrency": True,
         }
@@ -539,7 +566,14 @@ def build_xray_config(state: dict) -> dict:  # noqa: C901, PLR0912, PLR0915
             },
         ]
     if default_entry is not None:
-        tags = local_inbound_tags(state)
+        tags = list(local_inbound_tags(state))
+        if hy_enabled:
+            tags.append("chain-hy-in")
+        exit_cfg = (state.get("chain") or {}).get("exit") or {}
+        if chain_exit_enabled(state) and exit_cfg.get("cascade"):
+            # 允许三跳级联 (A → B → C): 显式开启 cascade 时, 进入本机 chain-exit 的流量
+            # 同样跟随本机默认出口转发到下一跳落地端。
+            tags.append("chain-exit")
         if tags:
             rule = {"type": "field", "inboundTag": tags}
             if use_balancer:

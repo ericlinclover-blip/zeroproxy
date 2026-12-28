@@ -861,6 +861,26 @@ def chain_node_name(entry: dict) -> str:
     return f"ZeroProxy 链式 · {label}"
 
 
+def landing_names_for(state: dict, names: list[str]) -> list[str]:
+    """落地组成员: 默认出口对应的链式节点排第一, 其余链按原顺序跟随。.
+
+    客户端落地 / AI 规则走这一组。以前按 entries 添加顺序取第一条, 和面板上
+    「设为默认出口」不是同一个开关, 多落地时 ChatGPT 会从另一台机器出网。.
+    .
+    """
+    landing = [n for n in names if "链式" in n]
+    default = None
+    for entry in (state.get("chain") or {}).get("entries") or []:
+        if entry.get("enabled", True) and entry.get("default_out"):
+            default = chain_node_name(entry)
+            break
+    if default:
+        preferred = [n for n in landing if n == default or n.endswith(f" · {default}")]
+        if preferred:
+            landing = preferred + [n for n in landing if n not in preferred]
+    return landing
+
+
 def _hysteria_ports(state: dict) -> list[int]:
     """Hysteria 2 实际监听的 UDP 端口列表。."""
     if state.get("nodes", {}).get("hysteria2") and state.get("hysteria_hopping", False):
@@ -1004,9 +1024,12 @@ def share_links(state: dict) -> dict[str, str]:
     for entry in (state.get("chain") or {}).get("entries") or []:
         if not entry.get("enabled", True) or not entry.get("local_port"):
             continue
+        # flow 必须显式留空: 链式入站是 flow: ""。缺省字段时部分 URI 客户端会按
+        # Vision 去握手, 与服务端对不上。packetEncoding=xudp 与 Clash / sing-box 对齐。
         links[f"chain-{entry['id']}"] = (
             f"vless://{uuid}@{host}:{int(entry['local_port'])}"
-            f"?encryption=none&security=reality&type=tcp"
+            f"?encryption=none&flow=&security=reality&type=tcp"
+            f"&packetEncoding=xudp"
             f"&pbk={_pbk(r['public_key'])}&sid={r['short_id']}"
             f"&sni={_q(r['server_name'])}&fp=chrome&spx=%2F"
             f"#{_q(chain_node_name(entry))}"
@@ -1197,7 +1220,7 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR09
     return None
 
 
-def _groups_for(names: list[str], tpl: str, preferred_name: str = "") -> list[dict]:
+def _groups_for(names: list[str], tpl: str, preferred_name: str = "", landing: list[str] | None = None) -> list[dict]:
     """节点直接内联时的策略组 (手机/电脑端订阅, 以及单服务器的路由器配置)。.
 
     节点全关时也要产出可用的配置: 策略组退化为只含 DIRECT。
@@ -1228,24 +1251,23 @@ def _groups_for(names: list[str], tpl: str, preferred_name: str = "") -> list[di
                 "proxies": names,
             },
         )
-    # 落地组: 成员是链式节点 (中转→落地)。
-    # 两条以上链使用 fallback：只在入口不可用时切换，不因延迟波动改变登录出口。  # noqa: RUF003
-    # 只有一条链时没有选择余地, 保持 select; 没有链式节点时兜底成员是"节点选择",
-    # 没配落地的用户行为与从前完全一致。
-    landing = [n for n in names if "链式" in n]
-    if len(landing) >= 2:  # noqa: PLR2004
-        landing_group = {
-            "name": G_LANDING, "type": "fallback", "url": HEALTH_URL,
-            "interval": 60, "lazy": False, "proxies": landing,
-        }
-    else:
-        landing_group = {"name": G_LANDING, "type": "select", "proxies": landing + [G_SELECT]}  # noqa: RUF005
+    # 落地组: 成员是链式节点 (中转→落地)。始终用 select, 默认成员是默认出口
+    # (调用方已把该节点排到第一位)。不再用 fallback 自动换出口 —— 登录态 /
+    # 风控看到的公网 IP 必须跟面板上的默认出口一致; 要换出口由用户手选。
+    # 没有链式节点时兜底成员是"节点选择", 没配落地的用户行为与从前完全一致。
+    landing = list(landing) if landing is not None else [n for n in names if "链式" in n]
+    landing_group = {"name": G_LANDING, "type": "select", "proxies": ([*landing, G_SELECT]) if landing else [G_SELECT]}
     # AI 与验证码只维护一个落地选择，不能独立测速后选出两个不同的公网 IP。  # noqa: RUF003
     ai_group = {"name": G_AI, "type": "select", "proxies": [G_LANDING]}
+    streaming_members = (
+        _dedup([G_LANDING] + ([G_AUTO] if names else []) + names + [G_SELECT, "DIRECT"])
+        if landing
+        else _dedup(([G_AUTO] if names else []) + names + [G_SELECT, "DIRECT"])
+    )
     streaming_group = {
         "name": G_STREAMING,
         "type": "select",
-        "proxies": _dedup(([G_AUTO] if names else []) + names + [G_SELECT, "DIRECT"]),
+        "proxies": streaming_members,
     }
     groups += [
         {"name": G_SELECT, "type": "select", "proxies": select_members},
@@ -1463,7 +1485,7 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
                 "name": G_STREAMING,
                 "type": "select",
                 "use": [],
-                "proxies": [G_AUTO, G_SELECT, "DIRECT"],
+                "proxies": [G_LANDING, G_AUTO, G_SELECT, "DIRECT"],
             },
             {
                 "name": G_LANDING,
@@ -1481,7 +1503,9 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
             },
         ]
     else:
-        groups = _groups_for(names, tpl, preferred_name=preferred_name)
+        groups = _groups_for(
+            names, tpl, preferred_name=preferred_name, landing=landing_names_for(state, names),
+        )
 
     rules = clash_rules(state, tpl, geo=geo, base=base if router else "")
 
@@ -1843,7 +1867,12 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
     # 落地组: 成员是链式节点 (名字里带"链式"), 没有时兜底到"节点选择"。
     # 与 Clash 侧同义 —— 之前 sing-box 侧漏了这一组, 结果同一个订阅在手机上
     # 打开 ChatGPT 会走最快的直连节点 (不是落地), 属于"三端一致"的缺口。
-    landing_tags = [t for t in tags if "链式" in t]
+    landing_tags = landing_names_for(state, tags)
+    streaming_members = (
+        _dedup([G_LANDING] + ([G_AUTO] if tags else []) + tags + [G_SELECT, "direct"])
+        if landing_tags
+        else _dedup(([G_AUTO] if tags else []) + tags + [G_SELECT, "direct"])
+    )
     outbounds.append(
         {
             "type": "selector",
@@ -1856,8 +1885,8 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
         {
             "type": "selector",
             "tag": G_STREAMING,
-            "outbounds": _dedup(([G_AUTO] if tags else []) + tags + [G_SELECT, "direct"]),
-            "default": G_AUTO if tags else (tags[0] if tags else "direct"),
+            "outbounds": streaming_members,
+            "default": G_LANDING if landing_tags else (G_AUTO if tags else (tags[0] if tags else "direct")),
         },
     )
     outbounds.append(
@@ -1995,18 +2024,29 @@ def provider_profile(state: dict, prefix: str = "") -> str:
 
     节点名带面板域名的前缀, 这是**必须**的: 两台面板各自有一个"东京-01"时, 同名
     节点会让 mihomo 拒绝加载整份配置 (README 里"两条链同名导不进来"是同一个原因)。
-    用域名当默认前缀不需要路由器传任何参数 —— 域名本来就是每台面板唯一的。.
-    .
+    用域名当默认前缀不需要路由器传任何参数 —— 域名本来就是每台面板唯一的。
+    链式节点按 `default_out` 排在前面, 便于路由器多服务器组装 `🌍 落地节点` 时
+    默认命中面板指定的默认出口。.
     """
     label = (prefix or str(state.get("domain") or "")).strip()
-    proxies: list[dict] = []
+    ordinary: list[dict] = []
+    chain_default: list[dict] = []
+    chain_others: list[dict] = []
     for node_id, _ in enabled_links(state):
         proxy = _clash_proxy(state, node_id)
         if not proxy:
             continue
         if label:
             proxy["name"] = f"{label} · {proxy['name']}"
-        proxies.append(proxy)
+        entry = chain_entry_of(state, node_id)
+        if entry is not None:
+            if entry.get("default_out"):
+                chain_default.append(proxy)
+            else:
+                chain_others.append(proxy)
+        else:
+            ordinary.append(proxy)
+    proxies = ordinary + chain_default + chain_others
     head = [
         "# ZeroProxy 节点源 (mihomo proxy-provider) — 路由器端多服务器聚合用",
         "# 本文件只含节点; 规则 / DNS / tun 由路由器侧的骨架提供",
@@ -2039,6 +2079,44 @@ def router_skeleton(  # noqa: PLR0913, PLR0917
     )
 
 
+def _singbox_dns_block(state: dict, template: str | None = None) -> dict:
+    """面向 sing-box ≥1.14 客户端的防泄漏 DNS 分流段 (Android SFA 与 Mac/Windows 共用)。.
+
+    AI / 纯净度风控域名走对应落地组 DNS (ai-dns / landing-dns), 保证 DNS 出口与
+    流量出口完全一致; 国内应用与局域网域名走 local-dns 保持就近解析。.
+    """
+    tpl = template_of(state, template)
+    dns_rules: list[dict] = []
+    if tpl != "direct":
+        dns_rules += [
+            {"domain_suffix": list(AI_DOMAINS), "server": "ai-dns"},
+            {"domain_suffix": list(PURITY_LANDING_DOMAINS), "server": "landing-dns"},
+        ]
+    dns_rules.append({"domain_suffix": ["lan", "local", "home.arpa"], "server": "local-dns"})
+    if tpl in ("smart", "precision"):
+        dns_rules.append({"domain_suffix": list(CN_DIRECT_DOMAINS), "server": "local-dns"})
+        dns_rules.append({"rule_set": [tag for tag, _ in CN_RULE_SETS], "server": "local-dns"})
+    return {
+        "servers": [
+            {"type": "local", "tag": "local-dns"},
+            {"type": "https", "tag": "proxy-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_SELECT},
+            {"type": "https", "tag": "ai-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_AI},
+            {"type": "https", "tag": "landing-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_LANDING},
+        ],
+        "rules": dns_rules,
+        "final": "local-dns" if tpl == "direct" else "proxy-dns",
+        "strategy": "prefer_ipv4",
+    }
+
+
+def singbox_desktop_profile(state: dict, template: str | None = None) -> str:
+    """Official macOS/Windows desktop sing-box >=1.14 profile with AI/landing/CN DNS alignment."""
+    profile = json.loads(singbox_profile(state, template, next_gen=True))
+    profile["dns"] = _singbox_dns_block(state, template)
+    profile["route"]["default_domain_resolver"] = "local-dns"
+    return json.dumps(profile, ensure_ascii=False, indent=2)
+
+
 def singbox_android_profile(state: dict, template: str | None = None) -> str:
     """SFA >=1.14 VPN profile; Android owns the TUN interface and permissions."""
     profile = json.loads(singbox_profile(state, template, next_gen=True))
@@ -2046,23 +2124,7 @@ def singbox_android_profile(state: dict, template: str | None = None) -> str:
         "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
         "mtu": 1500, "auto_route": True, "stack": "system",
     }]
-    dns_rules = []
-    if template_of(state, template) != "direct":
-        dns_rules += [{"domain_suffix": list(AI_DOMAINS), "server": "ai-dns"},
-                      {"domain_suffix": list(PURITY_LANDING_DOMAINS), "server": "landing-dns"}]
-    dns_rules.append({"domain_suffix": ["lan", "local", "home.arpa"], "server": "local-dns"})
-    if template_of(state, template) in ("smart", "precision"):
-        dns_rules.append({"domain_suffix": list(CN_DIRECT_DOMAINS), "server": "local-dns"})
-        dns_rules.append({"rule_set": [tag for tag, _ in CN_RULE_SETS], "server": "local-dns"})
-    profile["dns"] = {
-        "servers": [{"type": "local", "tag": "local-dns"},
-                    {"type": "https", "tag": "proxy-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_SELECT},
-                    {"type": "https", "tag": "ai-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_AI},
-                    {"type": "https", "tag": "landing-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": G_LANDING}],
-        "rules": dns_rules,
-        "final": "local-dns" if template_of(state, template) == "direct" else "proxy-dns",
-        "strategy": "prefer_ipv4",
-    }
+    profile["dns"] = _singbox_dns_block(state, template)
     # Node hostnames bootstrap through Android's local resolver, not their own tunnel.
     profile["route"]["default_domain_resolver"] = "local-dns"
     profile["route"]["rules"].insert(1, {"protocol": "dns", "action": "hijack-dns"})

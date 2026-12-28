@@ -23,15 +23,18 @@ export function renderChain(d) {
   const ex = c.exit || {};
   const entries = c.entries || [];
   renderChainPath(d);
+  renderChainLandings(d);
+  renderChainFailover(d);
   grid.innerHTML = chainExitCard(d, ex, c) + chainPeerCard(d, entries);
   $("#chain-entries").innerHTML = entries.length
     ? `<div class="section-title mb-0">已连接的落地端 (${entries.length})</div>` +
       chainPinSummary(c, entries) +
       entries.map((e) => chainEntryCard(d, e)).join("")
     : "";
-  bindChainExit(ex);
+  bindChainExit(ex, c);
   bindChainPeer();
   bindChainEntries(entries);
+  bindChainFailover(c);
 }
 
 /** 这条链的证书指纹 (pin) 是否需要重新配对。
@@ -124,6 +127,74 @@ function renderChainPath(d) {
     exitHop;
 }
 
+function renderChainLandings(d) {
+  const el = $("#chain-landings");
+  if (!el) return;
+  const live = ((d.chain && d.chain.entries) || []).filter((x) => x.enabled);
+  if (live.length < 2) {
+    el.innerHTML = "";
+    return;
+  }
+  el.innerHTML = `<div class="chain-landings">${live
+    .map((item) => {
+      const probe = item.last_probe || {};
+      const health = chainHealth(item);
+      return `<div class="chain-landing${item.default_out ? " default" : ""}">
+        <div class="who">${item.default_out ? "默认出口" : "备用落地"}</div>
+        <div class="id">${esc(item.label || item.host)} · ${esc(item.host)}:${item.port}</div>
+        <div class="meta">${esc(health.text)}${
+          probe.exit_ip ? " · 出口 " + esc(probe.exit_ip) : ""
+        } · 本机 ${item.local_port}/tcp</div>
+      </div>`;
+    })
+    .join("")}</div>`;
+}
+
+function failoverLabel(mode) {
+  return {
+    off: "固定走默认出口",
+    fallback: "默认出口故障时切换",
+    leastPing: "按最低延迟自动选择",
+    leastLoad: "按负载自动均衡",
+  }[mode] || "固定走默认出口";
+}
+
+function renderChainFailover(d) {
+  const el = $("#chain-failover-bar");
+  if (!el) return;
+  const c = d.chain || {};
+  const live = (c.entries || []).filter((x) => x.enabled);
+  const mode = c.failover || "off";
+  if (live.length < 2) {
+    el.innerHTML = "";
+    return;
+  }
+  const hasDefault = live.some((x) => x.default_out);
+  const failoverFrom = c.failover_from
+    ? (c.entries || []).find((x) => x.id === c.failover_from)
+    : null;
+  const failoverNotice = failoverFrom
+    ? `<div class="banner info mt-2"><span class="ico">i</span><span>原默认出口「${esc(
+        failoverFrom.label || failoverFrom.host
+      )}」此前探测失败，已自动故障转移至当前默认出口。</span></div>`
+    : "";
+  const note = hasDefault
+    ? `当前: ${esc(failoverLabel(mode))}。fallback 只在默认出口不通时改道；leastPing / leastLoad 可能更换出口 IP。`
+    : "请先将下方某条落地设为「默认出口」，多落地策略才会对本机主力节点生效。";
+  el.innerHTML = `<div class="chain-failover-bar">
+    <div class="field">
+      <label for="chain-page-failover">多落地策略</label>
+      <select id="chain-page-failover"${hasDefault ? "" : " disabled"}>
+        <option value="off"${mode === "off" ? " selected" : ""}>固定走默认出口</option>
+        <option value="fallback"${mode === "fallback" ? " selected" : ""}>默认出口故障时切换</option>
+        <option value="leastPing"${mode === "leastPing" ? " selected" : ""}>按最低延迟自动选择</option>
+        <option value="leastLoad"${mode === "leastLoad" ? " selected" : ""}>按负载自动均衡</option>
+      </select>
+    </div>
+    <p class="note m-0">${note}</p>
+  </div>${failoverNotice}`;
+}
+
 function chainExitCard(d, ex, c) {
   const pin = String((c && c.exit_pin) || "");
   const mismatch = !!(c && c.pin_mismatch === true);
@@ -203,6 +274,21 @@ function chainExitCard(d, ex, c) {
     }
     ${ex.label ? `<div class="kv"><span class="k">名称</span><span>${esc(ex.label)}</span></div>` : ""}
     <div class="kv"><span class="k">开启时间</span><span>${esc(fmtTime(ex.created_at))}</span></div>
+    <div class="kv"><span class="k">已连接入口</span><span>${
+      (c.exit_peers || []).length
+        ? (c.exit_peers || [])
+            .map(
+              (p) =>
+                `<span class="mono">${esc(p.host)}</span>${
+                  p.transport === "hysteria2" ? ' <span class="badge hysteria fs-xs">QUIC</span>' : ""
+                }`
+            )
+            .join(" · ")
+        : "当前没有入口连着"
+    }</span></div>
+    <div class="kv"><span class="k">级联转发</span><span><label class="chk m-0"><input type="checkbox" id="chain-exit-cascade"${
+      ex.cascade ? " checked" : ""
+    }> 允许经本机默认出口继续下一跳</label></span></div>
     ${
       ex.hy_enabled
         ? ""
@@ -212,7 +298,32 @@ function chainExitCard(d, ex, c) {
       <span class="muted fs-sm">开启后要重新把配对码贴到入口端</span>
     </div>`
     }
-    <div class="note">配对码等同凭据: 谁拿到都能把本机当出口用, 别公开发布; 万一泄露点「重新生成」即可
+    <div class="divider"></div>
+    <div class="row-between">
+      <span class="k">多入口独立授权 (${(ex.grants || []).length})</span>
+      <span class="muted fs-xs">每台入口服务器独立凭据，可单独吊销</span>
+    </div>
+    <div class="row mt-2">
+      <input id="chain-exit-grant-name" placeholder="例如 香港入口" spellcheck="false">
+      <button class="btn ghost small" id="btn-chain-exit-grant-add">新增入口授权</button>
+    </div>
+    ${
+      (ex.grants || []).length
+        ? `<div class="mt-2">${(ex.grants || [])
+            .map(
+              (g) => `<div class="kv">
+                <span><b>${esc(g.name)}</b> <span class="mono muted">${esc(g.credential || "")}…</span></span>
+                <span class="row">
+                  <button class="btn ghost small" data-grant-copy="${escAttr(g.id)}">复制</button>
+                  <button class="btn ghost small" data-grant-rotate="${escAttr(g.id)}">轮换</button>
+                  <button class="btn ghost small danger" data-grant-del="${escAttr(g.id)}">吊销</button>
+                </span>
+              </div>`
+            )
+            .join("")}</div>`
+        : ""
+    }
+    <div class="note mt-2">配对码等同凭据: 谁拿到都能把本机当出口用, 别公开发布; 万一泄露点「重新生成」即可
       (旧码暂时停用；90 秒内确认后保留新码，超时恢复旧授权)。对方连不上, 多半是云安全组没放行
       <span class="mono">${ex.port}/tcp</span>${ex.hy_enabled ? ` 或 <span class="mono">${ex.hy_port}/udp</span>` : ""}。</div>
   </div>`;
@@ -245,7 +356,7 @@ function chainPeerCard(d, entries) {
         粘贴配对码后这里会告诉你能不能选 QUIC。</div>
     </div>
     <label class="chk mt-1"><input type="checkbox" id="chain-default-out">
-      设为默认出口: 本机四类 Xray 节点改走这条链 (Hysteria 2 / WireGuard 不在此范围)</label>
+      设为默认出口: 本机 Xray 节点与 Hysteria 2 改走这条链 (WireGuard 仍从本机出网)</label>
     <div class="row mt-4">
       <button class="btn small" id="btn-chain-connect">连接并测试</button>
       <span class="muted fs-sm">会真的穿过去出一次网并读回落地出口 IP (约 3-10 秒)</span>
@@ -324,11 +435,17 @@ function chainEntryCard(d, e) {
       <div class="actions">
         <button class="btn ghost small" data-chain-probe="${escAttr(e.id)}">测速</button>
         <button class="btn small" data-chain-repair="${escAttr(e.id)}">${repair ? "重新配对" : "更新配对码"}</button>
+        <button class="btn ghost small" data-chain-rename="${escAttr(e.id)}">重命名</button>
         ${
           e.has_quic || e.transport === "hysteria2"
             ? `<button class="btn ghost small" data-chain-transport="${escAttr(e.id)}">${
                 e.transport === "hysteria2" ? "改回 Reality 内层" : "改用 QUIC 内层"
               }</button>`
+            : ""
+        }
+        ${
+          e.transport === "hysteria2"
+            ? `<button class="btn ghost small" data-chain-bw="${escAttr(e.id)}">带宽设置</button>`
             : ""
         }
         <button class="btn ghost small" data-chain-default="${escAttr(e.id)}" data-on="${
@@ -341,7 +458,7 @@ function chainEntryCard(d, e) {
 }
 
 
-function bindChainExit(ex) {
+function bindChainExit(ex, c) {
   if (!ex.enabled) {
     const btn = $("#btn-chain-exit-gen");
     if (btn) btn.onclick = () => applyAction("POST", "/api/chain/exit", {
@@ -387,11 +504,15 @@ function bindChainExit(ex) {
       png: "/api/chain/exit/qr?size=8",
       file: "zeroproxy-chain-exit.png",
     });
+  const peers = (c && c.exit_peers) || [];
+  const peerNote = peers.length
+    ? `当前有 ${peers.length} 个入口连着: ${peers.map((p) => esc(p.host)).join("、")}。`
+    : "当前没有读到入口连接。";
   $("#btn-chain-exit-rotate").onclick = () =>
     openConfirm({
       title: "重新生成配对码?",
       okLabel: "重新生成 (旧的作废)",
-      html: `<div class="qr-sub">已经连上本机的入口服务器会<b>立刻断链</b>,
+      html: `<div class="qr-sub">${peerNote}<br>已经连上本机的入口服务器会<b>立刻断链</b>,
         需要拿新配对码重新连接一次。请在 90 秒内确认保留，超时会恢复旧凭据。<br>本机自己的订阅凭据 / 节点 / 客户端配置完全不受影响。</div>`,
       onOk: () => applyAction("POST", "/api/chain/exit", { action: "rotate" }, $("#btn-chain-exit-rotate"), "生成中…"),
     });
@@ -399,11 +520,52 @@ function bindChainExit(ex) {
     openConfirm({
       title: "关闭落地端?",
       okLabel: "关闭 (配对码作废)",
-      html: `<div class="qr-sub">本机的落地入站会下线, 配对码暂时停用;
+      html: `<div class="qr-sub">${peerNote}<br>本机的落地入站会下线, 配对码暂时停用;
         已连接的入口服务器那条链会不通。<br>随时可以再点「生成配对码」重新开启 —— 端口沿用原来的,
         凭据会重新生成 (确认保留后旧配对码失效；超时回滚会恢复旧授权)。</div>`,
       onOk: () => applyAction("POST", "/api/chain/exit", { action: "disable" }, $("#btn-chain-exit-off"), "关闭中…"),
     });
+  const cascadeChk = $("#chain-exit-cascade");
+  if (cascadeChk) {
+    cascadeChk.onchange = () =>
+      applyAction("POST", "/api/chain/exit", { action: "generate", cascade: cascadeChk.checked }, null);
+  }
+  const grantAddBtn = $("#btn-chain-exit-grant-add");
+  if (grantAddBtn) {
+    grantAddBtn.onclick = () => {
+      const inp = $("#chain-exit-grant-name");
+      const name = (inp && inp.value.trim()) || "";
+      if (inp) inp.value = "";
+      applyAction("POST", "/api/chain/exit/grants", { name }, grantAddBtn, "生成中…", "已生成独立入口授权");
+    };
+  }
+  const grants = ex.grants || [];
+  document.querySelectorAll("[data-grant-copy]").forEach((el) => {
+    const g = grants.find((x) => x.id === el.dataset.grantCopy);
+    if (g) el.onclick = () => copyText(g.code || "");
+  });
+  document.querySelectorAll("[data-grant-rotate]").forEach((el) => {
+    const g = grants.find((x) => x.id === el.dataset.grantRotate);
+    if (!g) return;
+    el.onclick = () =>
+      openConfirm({
+        title: `轮换「${g.name}」的独立授权?`,
+        okLabel: "轮换此授权",
+        html: `<div class="qr-sub">仅该入口服务器的配对码会失效，其它入口服务器与本机主配对码完全不受影响。</div>`,
+        onOk: () => applyAction("POST", `/api/chain/exit/grants/${g.id}/rotate`, {}, el, "轮换中…"),
+      });
+  });
+  document.querySelectorAll("[data-grant-del]").forEach((el) => {
+    const g = grants.find((x) => x.id === el.dataset.grantDel);
+    if (!g) return;
+    el.onclick = () =>
+      openConfirm({
+        title: `吊销「${g.name}」的独立授权?`,
+        okLabel: "吊销此授权",
+        html: `<div class="qr-sub">仅该入口服务器将断开连接，其它入口服务器完全不受影响。</div>`,
+        onOk: () => applyAction("DELETE", `/api/chain/exit/grants/${g.id}`, undefined, el, "吊销中…"),
+      });
+  });
 }
 
 /* 连接: 400 + needs_force 表示"链路测试没通过", 让用户看清楚原因再决定要不要硬加 */
@@ -514,17 +676,21 @@ function updateChainTransportHint() {
   if (!sel || !hint || !opt) return;
   const info = chainCodeInfo($("#chain-code").value);
   const hasCreds = !!(info && info.y && info.y.p && info.y.w);
-  const quic = hasCreds;
+  const hasPin = !!(info && info.y && typeof info.y.c === "string" && /^[0-9a-f]{64}$/i.test(info.y.c));
+  const localHy = !!((((S.dash || {}).chain || {}).exit || {}).hy_available);
+  const quic = hasCreds && hasPin && localHy;
   opt.disabled = !quic;
-  // 选项文字本身带原因: 用户点开下拉看到的是置灰的那一行, 光靠下面的小字
-  // 很容易错过 —— 之前这里只是一句灰色小字, 而且配对码还没粘贴时小字是**空白**的,
-  // 于是"下拉打不开 QUIC"看起来就像个 bug (用户就是这么报的)。
   opt.textContent = quic
     ? "QUIC / Hysteria 2 (UDP, 需实测线路表现)"
-    : `QUIC / Hysteria 2 (UDP) —— ${hasCreds ? "本机缺少 hysteria 二进制" : "需要落地端开启内层 QUIC"}`;
-  // 本机的 hysteria 二进制: QUIC 内层由它承载, 没有它服务端会直接拒绝这条链
-  const localHy = !!((((S.dash || {}).chain || {}).exit || {}).hy_available);
-  if (quic && !localHy) {
+    : !hasCreds
+      ? "QUIC / Hysteria 2 (UDP) —— 需要落地端开启内层 QUIC"
+      : !hasPin
+        ? "QUIC / Hysteria 2 (UDP) —— 旧版配对码缺少证书指纹"
+        : "QUIC / Hysteria 2 (UDP) —— 本机缺少 hysteria 二进制";
+  if (hasCreds && !hasPin) {
+    hint.textContent =
+      "这份配对码来自旧版落地端，缺少 QUIC 证书指纹，请升级落地端后复制新配对码。";
+  } else if (hasCreds && !localHy) {
     hint.textContent =
       "这份配对码支持 QUIC, 但本机没有 hysteria 二进制 —— 内层 QUIC 由它承载, 连接会被服务端拒绝。装上 hysteria 之后再来选它。";
   } else if (quic) {
@@ -583,30 +749,72 @@ function bindChainEntries(entries) {
       openConfirm({
         title: `把「${entry.label || entry.host}」设为默认出口?`,
         okLabel: "设为默认出口",
-        html: `<div class="qr-sub">本机 4 个主力节点 (Reality / XHTTP / WS / Trojan) 的流量会整体改道,
-          从这台落地服务器出网 —— 客户端不用换节点。<br>
+        html: `<div class="qr-sub">本机 Xray 主力节点与 Hysteria 2 的流量会整体改道,
+          从这台落地服务器出网 —— 客户端不用换节点。WireGuard 仍从本机出网。<br>
           分流模板里的广告 / 私有地址拦截规则优先级更高, 不受影响。</div>`,
         onOk: doIt,
+      });
+    })
+  );
+  document.querySelectorAll("[data-chain-rename]").forEach((el) =>
+    (el.onclick = () => {
+      const entry = entries.find((e) => e.id === el.dataset.chainRename) || {};
+      openConfirm({
+        title: "修改链式节点名称",
+        okLabel: "保存名称",
+        html: `<div class="field"><label for="chain-rename-input">显示名称</label>
+          <input id="chain-rename-input" value="${escAttr(entry.label || "")}" placeholder="${escAttr(entry.host || "")}" spellcheck="false"></div>`,
+        onOk: () => {
+          const label = $("#chain-rename-input").value.trim();
+          if (!label) { toast("名称不能为空"); return; }
+          return applyAction("POST", `/api/chain/entries/${el.dataset.chainRename}`, { label }, el, "保存中…");
+        },
+      });
+    })
+  );
+  document.querySelectorAll("[data-chain-bw]").forEach((el) =>
+    (el.onclick = () => {
+      const entry = entries.find((e) => e.id === el.dataset.chainBw) || {};
+      openConfirm({
+        title: "设置 QUIC 内层带宽",
+        okLabel: "应用带宽",
+        html: `<div class="qr-sub">填 0 表示关闭 Brutal 并回到默认 BBR；填写正整数（如 200）表示启用 Brutal 声明带宽（Mbps）。</div>
+          <div class="field mt-2"><label for="chain-bw-input">声明带宽 (Mbps)</label>
+          <input class="mono" id="chain-bw-input" value="${Number(entry.hy_bw || 0)}" inputmode="numeric"></div>`,
+        onOk: () => {
+          const bw = parseInt($("#chain-bw-input").value, 10);
+          if (Number.isNaN(bw) || bw < 0 || bw > 10000) { toast("带宽需在 0–10000 Mbps 之间"); return; }
+          return applyAction("POST", `/api/chain/entries/${el.dataset.chainBw}`, { hy_bw: bw }, el, "应用中…");
+        },
       });
     })
   );
   document.querySelectorAll("[data-chain-repair]").forEach((el) =>
     (el.onclick = () => {
       const entry = entries.find((e) => e.id === el.dataset.chainRepair) || {};
+      const localHy = !!((((S.dash || {}).chain || {}).exit || {}).hy_available);
+      const canSwitchQuic = entry.transport !== "hysteria2" && localHy;
       openConfirm({
         title: `重新配对「${entry.label || entry.host}」?`,
         okLabel: "验证并更新",
         html: `<div class="qr-sub">在落地端复制最新配对码。将先验证新连接，再更新凭据；
           节点身份、本机端口、名称和默认出口设置保留。验证失败时保留原条目。<br>
           继续使用当前内层 ${entry.transport === "hysteria2" ? "QUIC" : "Reality"}。
-          ${entry.default_out ? "此条目为默认出口，四类 Xray 主力节点会跟随新配对码的落地出网。<br>" : ""}
+          ${entry.default_out ? "此条目为默认出口，本机 Xray 节点与 Hysteria 2 会跟随新配对码的落地出网。<br>" : ""}
           不必为了复制配对码而轮换落地端共享凭据，轮换会影响其它入口。</div>
           <label for="chain-repair-code">新的配对码</label>
-          <textarea id="chain-repair-code" rows="4" spellcheck="false" placeholder="ZPC1~…"></textarea>`,
+          <textarea id="chain-repair-code" rows="4" spellcheck="false" placeholder="ZPC1~…"></textarea>
+          ${
+            canSwitchQuic
+              ? `<label class="chk mt-2"><input type="checkbox" id="chain-repair-quic"> 同时切换内层为 QUIC (Hysteria 2)</label>`
+              : ""
+          }`,
         onOk: () => {
           const code = $("#chain-repair-code").value.trim();
           if (!code) { toast("配对码为空，原条目未修改"); return; }
-          return applyAction("POST", `/api/chain/entries/${el.dataset.chainRepair}/pair`, { code }, el, "验证中…", "配对参数已更新，请核对应用结果");
+          const wantQuic = $("#chain-repair-quic") && $("#chain-repair-quic").checked;
+          const body = wantQuic ? { code, transport: "hysteria2" } : { code };
+          return applyAction("POST", `/api/chain/entries/${el.dataset.chainRepair}/pair`, body, el, "验证中…", "配对参数已更新，请核对应用结果");
         },
       });
       const codeBox = $("#chain-repair-code");
@@ -625,4 +833,21 @@ function bindChainEntries(entries) {
       });
     })
   );
+}
+
+function bindChainFailover(c) {
+  const sel = $("#chain-page-failover");
+  if (!sel) return;
+  sel.onchange = () => {
+    const next = sel.value;
+    const cur = (c && c.failover) || "off";
+    if (next === cur) return;
+    openConfirm({
+      title: "切换多落地策略?",
+      okLabel: "切换并应用",
+      html: `<div class="qr-sub">将多落地高可用策略切换为「${esc(failoverLabel(next))}」。切换会重载 Xray 配置，请在 90 秒内确认保留。</div>`,
+      onOk: () => applyAction("POST", "/api/settings", { chain_failover: next }, null, "切换中…"),
+      onCancel: () => { sel.value = cur; },
+    });
+  };
 }

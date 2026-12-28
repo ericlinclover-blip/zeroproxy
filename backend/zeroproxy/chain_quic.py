@@ -40,15 +40,18 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
+import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
-from . import services
+from . import config, services
 from .config import paths
 
 #: 落地端 QUIC 内层的默认 UDP 端口 (8447 是 Reality 内层的 TCP 端口)
@@ -192,8 +195,62 @@ def _cert_sans(cert_file: str) -> set[str]:
         return set()
 
 
+_EXIT_AUTH_SCRIPT = """#!{python}
+import hmac
+import json
+import os
+import sys
+
+auth = sys.argv[2] if len(sys.argv) > 2 else ""
+path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "exit-auth.json")
+try:
+    with open(path, encoding="utf-8") as fh:
+        entries = json.load(fh)
+except Exception:
+    sys.exit(1)
+for entry in entries:
+    secret = str(entry.get("password") or "")
+    if secret and hmac.compare_digest(auth, secret):
+        sys.stdout.write(str(entry.get("id") or "exit"))
+        sys.exit(0)
+sys.exit(1)
+"""
+
+
+def exit_credentials(state: dict) -> list[dict[str, str]]:
+    """落地端 QUIC 生效凭据清单 (主凭据 + 各入口独立授权 grants)。."""
+    exit_cfg = (state.get("chain") or {}).get("exit") or {}
+    creds: list[dict[str, str]] = []
+    primary = str(exit_cfg.get("hy_password") or "")
+    if primary:
+        creds.append({"id": "primary", "password": primary})
+    for grant in exit_cfg.get("grants") or []:
+        if not isinstance(grant, dict):
+            continue
+        pw = str(grant.get("hy_password") or "")
+        gid = str(grant.get("id") or "")
+        if pw and gid:
+            creds.append({"id": f"grant-{gid}", "password": pw})
+    return creds
+
+
+def write_exit_auth(state: dict) -> str:
+    """多凭据落地端写入 exit-auth.json / exit-auth.py, 返回命令脚本路径。."""
+    base = _ensure_dir()
+    auth_json = os.path.join(base, "exit-auth.json")  # noqa: PTH118
+    auth_script = os.path.join(base, "exit-auth.py")  # noqa: PTH118
+    creds = exit_credentials(state)
+    config.atomic_write_json(auth_json, creds, mode=0o600)
+    config.atomic_write_text(
+        auth_script,
+        _EXIT_AUTH_SCRIPT.format(python=sys.executable or "/usr/bin/python3"),
+        mode=0o700,
+    )
+    return auth_script
+
+
 def server_config(state: dict) -> str:
-    """落地端的 QUIC 监听配置 (独立端口 + 独立密码 + 同样的伪装站点)。."""
+    """落地端的 QUIC 监听配置 (独立端口 + 独立密码/多入口授权 + 同样的伪装站点)。."""
     exit_cfg = (state.get("chain") or {}).get("exit") or {}
     masq = (state.get("hysteria_masquerade") or {}).get("url") or ""
     masqr = (
@@ -205,6 +262,21 @@ def server_config(state: dict) -> str:
         if masq
         else ""
     )
+    creds = exit_credentials(state)
+    if len(creds) > 1:
+        auth_cmd = os.path.join(work_dir(), "exit-auth.py")  # noqa: PTH118
+        auth_block = (
+            "auth:\n"
+            "  type: command\n"
+            f"  command: {_yq(auth_cmd)}\n"
+            f"# auth-hash: {hashlib.sha256(json.dumps(creds, sort_keys=True).encode()).hexdigest()[:16]}\n"
+        )
+    else:
+        auth_block = (
+            "auth:\n"
+            "  type: password\n"
+            f"  password: {_yq(exit_cfg.get('hy_password') or '')}\n"
+        )
     return (
         "# 由 ZeroProxy 面板自动生成 — 链式代理的内层 QUIC 监听 (Hysteria 2)\n"
         "# 只给「入口端」用: 独立端口 + 独立密码, 与主 Hysteria 2 节点互不影响\n"
@@ -212,9 +284,7 @@ def server_config(state: dict) -> str:
         "tls:\n"
         f"  cert: {paths()['chain_quic_cert']}\n"
         f"  key: {paths()['chain_quic_key']}\n"
-        "auth:\n"
-        "  type: password\n"
-        f"  password: {_yq(exit_cfg.get('hy_password') or '')}\n"
+        f"{auth_block}"
         f"{masqr}"
         "bandwidth:\n"
         "  down: 1 gbps\n"
@@ -326,15 +396,13 @@ def _log_hint(key: str) -> str:
 
 
 def _already_running_elsewhere(key: str, fingerprint: str) -> bool:
-    """这个 key 的进程, 是不是**另一个进程**(通常是面板)已经在跑同一份配置。.
+    """这个 key 的进程, 是不是**另一个进程**(通常是面板)已经在跑完全同一份配置。.
 
     apply 被 upgrade.sh 拉起时是独立进程, 看不到面板内存里的 `_PROCS`; 而落地端那个
-    UDP 端口此刻正被面板起的 hysteria 占着 —— 再去起一个必然 bind 失败, 失败又会让整步
-    「重载服务」判红、升级在第 6 步回滚, 那台机器就**再也升不了级** (真机踩到过) 。
-    所以先认领: pid 活着、命令行确实指向我们的配置目录、配置指纹也一致 → 当作在跑。
-
-    F12: 指纹不匹配时, 额外检查端口是否被监听。如果端口在听说明进程在跑, 也认领它,
-    避免重复绑定同一端口导致失败。.
+    UDP 端口此刻正被面板起的 hysteria 占着 —— 只有 pid 活着、命令行确实指向我们的
+    `{key}.yaml`、**且配置指纹完全一致**时才认领复用。
+    指纹已变（轮换密码 / 更新配对码 / 改带宽）时绝不认领旧进程，由 `_stop_external`
+    先收掉旧进程再按新配置重启，杜绝“界面说旧密码作废但旧进程还在听”的安全漏洞。.
     .
     """
     pid, recorded = _read_pid(key)
@@ -345,10 +413,27 @@ def _already_running_elsewhere(key: str, fingerprint: str) -> bool:
     is_our_proc = bool(cmdline) and base in cmdline and f"{key}.yaml" in cmdline
     if not is_our_proc:
         return False
-    if recorded == fingerprint:
-        return True
-    # F12: 指纹不匹配但确定是我们进程且目标端口仍在监听 -> 认领避免端口冲突
-    return _port_in_use(key)
+    return bool(recorded) and recorded == fingerprint
+
+
+def _stop_external(key: str) -> None:
+    """停掉由其它进程（如上次 apply 或旧面板实例）拉起、但仍在跑旧配置的托管 hysteria。."""
+    pid, _ = _read_pid(key)
+    if pid > 1:
+        cmdline = _cmdline(pid)
+        base = work_dir()
+        if cmdline and base in cmdline and f"{key}.yaml" in cmdline:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if not _cmdline(pid):
+                        break
+                    time.sleep(0.1)
+                if _cmdline(pid):
+                    os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        os.remove(_pid_path(key))  # noqa: PTH107
 
 
 def _port_in_use(key: str) -> bool:  # noqa: C901
@@ -590,7 +675,7 @@ def sync(state: dict, restart_changed: bool = True) -> tuple[bool, str]:  # noqa
         return _sync_locked(state, restart_changed=restart_changed)
 
 
-def _sync_locked(state: dict, restart_changed: bool = True) -> tuple[bool, str]:  # noqa: C901, FBT001, FBT002, PLR0912
+def _sync_locked(state: dict, restart_changed: bool = True) -> tuple[bool, str]:  # noqa: C901, FBT001, FBT002, PLR0912, PLR0915
     if not binary():
         specs = desired(state)
         if specs:
@@ -601,10 +686,22 @@ def _sync_locked(state: dict, restart_changed: bool = True) -> tuple[bool, str]:
     specs = desired(state)
     wanted = {spec["key"] for spec in specs}
     # 先停掉不该跑的 (链路被删掉 / 落地端关了 / 切回了 Reality)
+    # 同时扫内存 _PROCS 与磁盘 .pid, 防止跨进程启动的旧 hysteria 在停用后残留监听。
     with _LOCK:
         alive = set(_PROCS)
+    base_dir = work_dir()
+    disk_keys: set[str] = set()
+    if os.path.isdir(base_dir):  # noqa: PTH112
+        for name in os.listdir(base_dir):  # noqa: PTH208
+            if name.endswith(".pid"):
+                disk_keys.add(name[: -len(".pid")])
     for key in alive - wanted:
         _stop(key)
+    for key in disk_keys - wanted - alive:
+        _stop_external(key)
+    for key in (alive | disk_keys) - wanted:
+        with contextlib.suppress(OSError):
+            os.remove(os.path.join(base_dir, f"{key}.yaml"))  # noqa: PTH107, PTH118
 
     failed: list[str] = []
     notes: list[str] = []
@@ -621,6 +718,8 @@ def _sync_locked(state: dict, restart_changed: bool = True) -> tuple[bool, str]:
             if cert_detail:
                 # 重签说明 (P2-7): 既有入口条目的 pin 已失效, 得让用户当场看见
                 notes.append(cert_detail)
+            if len(exit_credentials(state)) > 1:
+                write_exit_auth(state)
         cfg_path = _write_config(key, spec["yaml"])
         fingerprint = _fingerprint(spec["yaml"])
         with _LOCK:
@@ -630,8 +729,11 @@ def _sync_locked(state: dict, restart_changed: bool = True) -> tuple[bool, str]:
                 continue
             _stop(key)
         elif item is None and _already_running_elsewhere(key, fingerprint):
-            # 别的进程 (面板 / 上一次 apply) 已经在跑同一份配置: 别再去抢那个 UDP 端口
+            # 别的进程 (面板 / 上一次 apply) 已经在跑完全同一份配置: 复用不重复 bind
             continue
+        elif item is None:
+            # 配置指纹已变 (轮换密码 / 更新配对码 / 改带宽) 但旧进程还在听端口: 先清掉旧进程
+            _stop_external(key)
         proc = _spawn(key, spec["mode"], cfg_path, fingerprint)
         time.sleep(0.35)   # 端口是真占上了还是立刻退出, 让它先跑起来再说
         if proc.poll() is not None:
@@ -780,6 +882,40 @@ def cleanup_temp(proc: subprocess.Popen | None, base: str) -> None:
         _terminate(proc, timeout=2.0)
     if base and os.path.isdir(base):  # noqa: PTH112
         shutil.rmtree(base, ignore_errors=True)
+
+
+_HY_PEER_RE = re.compile(r'"addr"\s*:\s*"(?:\[([0-9a-fA-F:]+)\]|([^":\s]+)):\d+"')
+_HY_ID_RE = re.compile(r'"id"\s*:\s*"([^"]+)"')
+
+
+def exit_quic_peers(state: dict) -> list[dict]:
+    """从落地端 QUIC 日志中提取当前活跃的入口端地址 (补齐 TCP ss 对 UDP/QUIC 的盲区)。."""
+    exit_cfg = (state.get("chain") or {}).get("exit") or {}
+    if not (exit_cfg.get("enabled") and exit_cfg.get("hy_enabled")):
+        return []
+    hy_port = int(exit_cfg.get("hy_port") or DEFAULT_PORT)
+    active: dict[str, dict] = {}
+    tail = client_log_tail("exit", lines=200)
+    for line in tail.splitlines():
+        if "client connected" not in line and "client disconnected" not in line:
+            continue
+        m = _HY_PEER_RE.search(line)
+        if not m:
+            continue
+        host = (m.group(1) or m.group(2) or "").strip().lower()
+        if not host or host in {"0.0.0.0", "127.0.0.1", "::", "::1", "localhost"}:  # noqa: S104
+            continue
+        if "client disconnected" in line:
+            active.pop(host, None)
+        else:
+            id_m = _HY_ID_RE.search(line)
+            active[host] = {
+                "host": host,
+                "port": hy_port,
+                "transport": "hysteria2",
+                "grant": id_m.group(1) if id_m else "",
+            }
+    return list(active.values())
 
 
 def client_log_tail(key: str, lines: int = 12) -> str:

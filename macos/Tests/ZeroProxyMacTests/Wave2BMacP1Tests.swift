@@ -144,4 +144,31 @@ final class Wave2BMacP1Tests: XCTestCase {
         XCTAssertEqual(decoded.ai_hint?.targets?["🚀 节点选择"], "Hysteria 2")
         XCTAssertEqual(decoded.ai_hint?.zero_drop, true)
     }
+
+    func testChainLandingExtractionAndTunDnsFallback() throws {
+        let landing = SingBoxEngine.extractActiveLanding(from: [
+            "🌍 落地节点": ["now": "🌐 链式落地池"],
+            "🌐 链式落地池": ["now": "ZeroProxy 链式 · 美国"],
+            "ZeroProxy 链式 · 美国": ["type": "VLESS"],
+        ])
+        XCTAssertEqual(landing, "ZeroProxy 链式 · 美国")
+
+        let engine = SingBoxEngine()
+        let rawObj: [String: Any] = [
+            "outbounds": [
+                ["type": "selector", "tag": "🚀 节点选择", "outbounds": ["ZeroProxy VLESS Reality"]],
+                ["type": "selector", "tag": "🤖 AI 服务", "outbounds": ["🌍 落地节点"]],
+                ["type": "selector", "tag": "🌍 落地节点", "outbounds": ["ZeroProxy 链式 · 美国", "🚀 节点选择"]],
+                ["type": "direct", "tag": "direct"],
+            ],
+            "route": ["rules": [["action": "sniff"]]],
+        ]
+        let raw = try JSONSerialization.data(withJSONObject: rawObj)
+        let patched = try engine.patchConfig(raw, panelHost: "panel.example.com", takeover: .enhancedTun)
+        let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: patched) as? [String: Any])
+        let dns = try XCTUnwrap(doc["dns"] as? [String: Any])
+        let servers = try XCTUnwrap(dns["servers"] as? [[String: Any]])
+        XCTAssertTrue(servers.contains { ($0["tag"] as? String) == "ai-dns" && ($0["detour"] as? String) == "🤖 AI 服务" })
+        XCTAssertTrue(servers.contains { ($0["tag"] as? String) == "landing-dns" && ($0["detour"] as? String) == "🌍 落地节点" })
+    }
 }

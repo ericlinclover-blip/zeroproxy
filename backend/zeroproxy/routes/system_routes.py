@@ -58,6 +58,15 @@ def set_node_enabled(node_id: str, payload: NodeEnabledIn, request: Request) -> 
         if payload.expected_revision and payload.expected_revision != config.configuration_revision(state):
             return _err("配置已被其他操作修改，请刷新并核对后重试", 409)  # noqa: RUF001
         if entry is not None:
+            if (
+                payload.enabled
+                and (entry.get("transport") or "reality") == "hysteria2"
+                and not str(entry.get("hy_cert_sha256") or "").strip()
+            ):
+                return _err(
+                    "这条链来自旧版 QUIC 配对码, 没有落地端证书指纹 (无法校验对端身份); "
+                    "请让落地端升级后重新生成配对码, 删掉这条再按新码接一次",
+                )
             entry.update(enabled=payload.enabled, last_probe={})
             if not payload.enabled:
                 entry["default_out"] = False
@@ -80,7 +89,17 @@ def toggle_node(node_id: str, request: Request) -> Any:  # noqa: ANN401
             entry = share_links.chain_entry_of(state, node_id)
             if entry is None:
                 return _err("未知的链式节点", 404)
-            entry["enabled"] = not entry.get("enabled", True)
+            next_enabled = not entry.get("enabled", True)
+            if (
+                next_enabled
+                and (entry.get("transport") or "reality") == "hysteria2"
+                and not str(entry.get("hy_cert_sha256") or "").strip()
+            ):
+                return _err(
+                    "这条链来自旧版 QUIC 配对码, 没有落地端证书指纹 (无法校验对端身份); "
+                    "请让落地端升级后重新生成配对码, 删掉这条再按新码接一次",
+                )
+            entry["enabled"] = next_enabled
             entry["last_probe"] = {}
             if not entry["enabled"]:
                 entry["default_out"] = False   # 停用的节点不能继续当默认出口
@@ -441,6 +460,9 @@ def _domain_pipeline(new_domain: str, progress: Any=None) -> tuple[list[dict], s
             old_cert = copy.deepcopy(state.get("cert") or {})
             state["domain"] = new_domain
             state["cert"] = cert_state
+            # 落地端开启 QUIC 时同步更新 hy_sni, 避免换域名后证书 SAN 变了而配对码仍带旧 SNI
+            if (state.get("chain") or {}).get("exit", {}).get("hy_enabled"):
+                state["chain"]["exit"]["hy_sni"] = chain_quic.exit_sni(state)
             # IP 直连 → 真实域名 (v5.1.0): 自动恢复 setup 时停用的 443 WS 入口节点
             if services.is_domain(new_domain) and not services.is_domain(old_domain):
                 flags = state.get("nodes")

@@ -61,6 +61,7 @@ os.environ.setdefault("ZP_SUPPLY_VERIFY", "0")
 # (每个用例一个临时目录), 所以默认关掉; 专门验证后台任务的用例自己打开。
 os.environ.setdefault("ZP_APPLY_ASYNC", "0")
 os.environ.setdefault("ZP_CHANGE_GUARD_AUTO", "0")
+os.environ.setdefault("ZP_CHAIN_FALLBACK_AUTO", "0")
 
 DOMAIN = "proxy.example.com"
 USERNAME = "admin"

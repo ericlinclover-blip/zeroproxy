@@ -146,17 +146,39 @@ pub fn patch_config(raw: &[u8], opts: &PatchOptions) -> Result<Vec<u8>, ConfigPa
     });
     obj["experimental"] = experimental;
 
-    // 3. Outbounds: ♻️ 自动选择 存在时, 作为 🚀 节点选择 的默认档 (自动最快节点)。
+    // 3. Outbounds (与 Mac P1-10 对齐): 仅当服务端未给出有效 🚀 节点选择.default 时
+    //    回退到 ♻️ 自动选择; 服务端已指定 AI 首选节点时必须保留, 不再无条件覆盖。
+    let mut has_ai_group = false;
+    let mut has_landing_group = false;
     if let Some(outbounds) = obj.get_mut("outbounds").filter(|v| v.is_array()) {
-        let has_auto = outbounds
-            .as_array()
-            .unwrap()
+        let arr = outbounds.as_array().unwrap();
+        let has_auto = arr
             .iter()
             .any(|o| o.get("tag").and_then(Value::as_str) == Some("♻️ 自动选择"));
+        has_ai_group = arr
+            .iter()
+            .any(|o| o.get("tag").and_then(Value::as_str) == Some("🤖 AI 服务"));
+        has_landing_group = arr
+            .iter()
+            .any(|o| o.get("tag").and_then(Value::as_str) == Some("🌍 落地节点"));
         if has_auto {
             for ob in outbounds.as_array_mut().unwrap() {
                 if ob.get("tag").and_then(Value::as_str) == Some("🚀 节点选择") {
-                    ob["default"] = json!("♻️ 自动选择");
+                    let existing_default = ob
+                        .get("default")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let members: Vec<&str> = ob
+                        .get("outbounds")
+                        .and_then(Value::as_array)
+                        .map(|items| items.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    let valid_existing = !existing_default.is_empty()
+                        && (members.is_empty() || members.contains(&existing_default));
+                    if !valid_existing {
+                        ob["default"] = json!("♻️ 自动选择");
+                    }
                 }
             }
         }
@@ -191,15 +213,32 @@ pub fn patch_config(raw: &[u8], opts: &PatchOptions) -> Result<Vec<u8>, ConfigPa
         }
         let injected_default_dns = obj.get("dns").is_none();
         if injected_default_dns {
+            let mut servers = vec![
+                json!({"type": "local", "tag": "local-dns"}),
+                json!({"type": "https", "tag": "proxy-dns", "server": "1.1.1.1",
+                       "path": "/dns-query", "detour": "🚀 节点选择"}),
+            ];
+            let mut dns_rules = Vec::new();
+            if has_ai_group {
+                servers.push(json!({"type": "https", "tag": "ai-dns", "server": "1.1.1.1",
+                                    "path": "/dns-query", "detour": "🤖 AI 服务"}));
+                dns_rules.push(json!({
+                    "domain_suffix": ["openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "gemini.google.com"],
+                    "server": "ai-dns"
+                }));
+            }
+            if has_landing_group {
+                servers.push(json!({"type": "https", "tag": "landing-dns", "server": "1.1.1.1",
+                                    "path": "/dns-query", "detour": "🌍 落地节点"}));
+                dns_rules.push(json!({
+                    "domain_suffix": ["scamalytics.com", "browserleaks.com", "whoer.net", "challenges.cloudflare.com"],
+                    "server": "landing-dns"
+                }));
+            }
+            dns_rules.push(json!({"domain_suffix": ["lan", "local", "home.arpa"], "server": "local-dns"}));
             obj["dns"] = json!({
-                "servers": [
-                    {"type": "local", "tag": "local-dns"},
-                    {"type": "https", "tag": "proxy-dns", "server": "1.1.1.1",
-                     "path": "/dns-query", "detour": "🚀 节点选择"},
-                ],
-                "rules": [
-                    {"domain_suffix": ["lan", "local", "home.arpa"], "server": "local-dns"},
-                ],
+                "servers": servers,
+                "rules": dns_rules,
                 "final": "proxy-dns",
                 "strategy": "prefer_ipv4",
             });
@@ -442,6 +481,45 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn preserves_existing_valid_default_selector() {
+        let raw = serde_json::to_vec(&json!({
+            "outbounds": [
+                {"type": "selector", "tag": "🚀 节点选择", "outbounds": ["♻️ 自动选择", "ZeroProxy Trojan"], "default": "ZeroProxy Trojan"},
+                {"type": "urltest", "tag": "♻️ 自动选择", "outbounds": ["ZeroProxy Trojan"]},
+                {"type": "direct", "tag": "direct"}
+            ]
+        }))
+        .unwrap();
+        let out = patch_config(&raw, &opts("", TakeoverMode::SmartProxy)).unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        let selector = v["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "🚀 节点选择")
+            .unwrap();
+        assert_eq!(selector["default"], "ZeroProxy Trojan");
+    }
+
+    #[test]
+    fn tun_mode_adds_ai_and_landing_dns_when_groups_exist() {
+        let raw = serde_json::to_vec(&json!({
+            "outbounds": [
+                {"type": "selector", "tag": "🚀 节点选择", "outbounds": ["a"]},
+                {"type": "selector", "tag": "🤖 AI 服务", "outbounds": ["🌍 落地节点"]},
+                {"type": "selector", "tag": "🌍 落地节点", "outbounds": ["ZeroProxy 链式 · 美国", "🚀 节点选择"]},
+                {"type": "direct", "tag": "direct"}
+            ]
+        }))
+        .unwrap();
+        let out = patch_config(&raw, &opts("p.example.com", TakeoverMode::EnhancedTun)).unwrap();
+        let v: Value = serde_json::from_slice(&out).unwrap();
+        let servers = v["dns"]["servers"].as_array().unwrap();
+        assert!(servers.iter().any(|s| s["tag"] == "ai-dns" && s["detour"] == "🤖 AI 服务"));
+        assert!(servers.iter().any(|s| s["tag"] == "landing-dns" && s["detour"] == "🌍 落地节点"));
     }
 
     #[test]

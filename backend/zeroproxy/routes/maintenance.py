@@ -246,10 +246,21 @@ def _restore_validate_chain(state: dict) -> str:  # noqa: C901, PLR0911, PLR0912
             val = str(exit_cfg.get(host_key) or "").strip()
             if val and not _valid_host_token(val):
                 return f"备份里的 chain.exit.{host_key} 不合法"
-        for sec_key in ("uuid", "hy_pw", "private_key", "public_key", "short_id"):
+        for sec_key in ("uuid", "hy_password", "hy_pw", "label", "private_key", "public_key", "short_id"):
             val = str(exit_cfg.get(sec_key) or "")
             if val and _RESTORE_CTRL_RE.search(val):
                 return f"备份里的 chain.exit.{sec_key} 含非法控制字符"
+        grants = exit_cfg.get("grants")
+        if grants is not None:
+            if not isinstance(grants, list):
+                return "备份里的 chain.exit.grants 应为列表"
+            for gidx, grant in enumerate(grants):
+                if not isinstance(grant, dict):
+                    return f"备份里的 chain.exit.grants[{gidx}] 应为对象"
+                for gkey in ("id", "name", "uuid", "hy_password"):
+                    gval = grant.get(gkey)
+                    if gval is not None and (not isinstance(gval, str) or _RESTORE_CTRL_RE.search(gval)):
+                        return f"备份里的 chain.exit.grants[{gidx}].{gkey} 含非法控制字符"
     entries = chain_cfg.get("entries") or []
     if not isinstance(entries, list):
         return "备份里的 chain.entries 应为列表"
@@ -276,7 +287,10 @@ def _restore_validate_chain(state: dict) -> str:  # noqa: C901, PLR0911, PLR0912
         ws_path = str(entry.get("ws_path") or "").strip()
         if ws_path and (_RESTORE_CTRL_RE.search(ws_path) or not _RESTORE_PATH_RE.fullmatch(ws_path)):
             return f"备份里的 chain.entries[{idx}].ws_path 不合法"
-        for text_key in ("id", "name", "transport", "uuid", "public_key", "short_id", "hy_pw", "hy_cert_sha256"):
+        for text_key in (
+            "id", "label", "name", "transport", "uuid", "pbk", "sid", "flow",
+            "public_key", "short_id", "hy_pw", "hy_cert_sha256",
+        ):
             raw_val = entry.get(text_key)
             if raw_val is not None and (not isinstance(raw_val, str) or _RESTORE_CTRL_RE.search(raw_val)):
                 return f"备份里的 chain.entries[{idx}].{text_key} 含非法控制字符"

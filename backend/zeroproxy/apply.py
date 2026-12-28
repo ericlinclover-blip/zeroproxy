@@ -332,10 +332,9 @@ def restart_services(  # noqa: C901, PLR0912, PLR0915
 
       * `None` (命令行 `python -m zeroproxy.apply`、旧调用方) → 一律重启, 与
         以前的行为完全一致;
-      * 传集合 → **配置没变且服务正在跑的服务直接跳过**。链式代理的操作只动
-        Xray 的入站, nginx 配置与 Hysteria 配置一个字节都没变, 却要陪着重载/
-        重启一次 (实测 ~180ms + 一次没必要的 nginx 配置校验), 这是"点一下按钮
-        转半天"里完全可以省掉的部分。服务本身没在跑时照样重启 (顺手自愈)。
+      * 传集合 → **配置没变且服务正在跑的服务直接跳过**。多数链式操作只动
+        Xray; 一旦开关默认出口, Hysteria 2 配置会改出站, 摘要变化后会一起重启。
+        nginx 仍按摘要决定是否重载。服务本身没在跑时照样重启 (顺手自愈)。
 
     并发重启: 三个 systemctl 之间没有依赖, 串行要 ~1.1s, 并发只要最慢那个
     (xray ~0.9s)。结果按 xray / hysteria2 / nginx 的固定顺序拼回去, 面板上的
@@ -460,10 +459,26 @@ def restart_services(  # noqa: C901, PLR0912, PLR0915
         mark = "✓" if ok else ("↷" if "跳过" in detail else "✗")
         results[name] = f"{name} {mark} {detail}"
 
-    threads = [
-        threading.Thread(target=run_one, args=job, name=f"zp-restart-{job[0]}", daemon=True)
-        for job in jobs
-    ]
+    # 默认出口开启且 Xray 与 Hysteria 2 同时需要重启时: Hysteria 2 依赖 Xray 提供的
+    # 127.0.0.1:39880 回环桥接 SOCKS5, 必须先让 Xray 完成重启再启动 Hysteria 2。
+    job_names = {name for name, _, _ in jobs}
+    ordered_bridge = (
+        xray_config.default_chain_entry(state) is not None
+        and {"xray", "hysteria2"} <= job_names
+    )
+    if ordered_bridge:
+        xray_job = next(j for j in jobs if j[0] == "xray")
+        other_jobs = [j for j in jobs if j[0] != "xray"]
+        run_one(*xray_job)
+        threads = [
+            threading.Thread(target=run_one, args=job, name=f"zp-restart-{job[0]}", daemon=True)
+            for job in other_jobs
+        ]
+    else:
+        threads = [
+            threading.Thread(target=run_one, args=job, name=f"zp-restart-{job[0]}", daemon=True)
+            for job in jobs
+        ]
     for thread in threads:
         thread.start()
     for thread in threads:

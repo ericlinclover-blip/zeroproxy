@@ -780,7 +780,7 @@ def test_groups_carry_entry_health_judgement() -> Any:  # noqa: ANN401
 
     修法两条:
       * `♻️ 自动选择`: 周期 300 → 60 秒, 且 lazy=false (没被选中也照测);
-      * 落地组: 两条以上链用 fallback，保持入口故障切换，避免测速抖动改变登录出口。 # noqa: RUF002.
+      * 落地组: 始终 select, 默认成员钉住默认出口, 避免测速抖动改变登录出口。
     .
     """
     two = ["ZeroProxy 链式 · 美国", "ZeroProxy 链式 · 香港", "ZeroProxy VLESS Reality"]
@@ -792,9 +792,9 @@ def test_groups_carry_entry_health_judgement() -> Any:  # noqa: ANN401
     assert auto["lazy"] is False, "lazy 时不选中就不探, 等于没有健康判据"  # noqa: S101
 
     landing = groups[share_links.G_LANDING]
-    assert landing["type"] == "fallback", "保留故障切换，不按延迟频繁更换登录出口"  # noqa: RUF001, S101
-    assert landing["proxies"] == ["ZeroProxy 链式 · 美国", "ZeroProxy 链式 · 香港"]  # noqa: S101
-    assert landing["interval"] == 60 and landing["lazy"] is False  # noqa: PLR2004, PT018, S101
+    assert landing["type"] == "select", "落地组钉住默认出口, 不按延迟或 fallback 自动换 IP"  # noqa: S101
+    assert landing["proxies"][:2] == ["ZeroProxy 链式 · 美国", "ZeroProxy 链式 · 香港"]  # noqa: S101
+    assert landing["proxies"][-1] == share_links.G_SELECT  # noqa: S101
 
     # 只有一条链: 没有选择余地, 保持 select, 行为与从前完全一致
     one = {g["name"]: g for g in share_links._groups_for(["ZeroProxy 链式 · 美国"], "smart")}  # noqa: SLF001
@@ -4053,8 +4053,8 @@ def test_apply_reapply_persists_steps(client: Any, configured: Any, home: Any) -
 def test_apply_skips_services_whose_config_did_not_change(client: Any, configured: Any, home: Any, monkeypatch: Any) -> Any:  # noqa: ANN401, ARG001
     """配置一个字节都没变的服务不该被重启 (v2.6.9)。.
 
-    链式代理的操作只动 Xray 的入站, nginx / hysteria 的配置一个字符都没变, 却要
-    陪着重载一次; 反过来, 服务真的挂了 (不在跑) 时又要照样自愈 —— 两条都要守住。.
+    多数链式操作只动 Xray; 开关默认出口时 Hysteria 2 配置会改出站, 摘要变化后
+    会一起重启。反过来, 服务真的挂了 (不在跑) 时又要照样自愈 —— 两条都要守住。.
     .
     """
     from zeroproxy import apply, nginx_config, services  # noqa: PLC0415

@@ -403,13 +403,17 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
                 "id": nid,
                 "name": f"链式 · {label}",
                 "protocol": "VLESS",
-                "transport": "链式中转 (TCP + Vision)",
+                "transport": (
+                    "链式中转 (Reality · 内层 QUIC)"
+                    if (entry.get("transport") or "reality") == "hysteria2"
+                    else "链式中转 (Reality · 内层 Reality)"
+                ),
                 "security": f"经落地 {entry.get('host')}:{entry.get('port')}",
                 "service": "xray",
                 "desc": (
                     f"客户端连本机 {view['domain']}:{entry.get('local_port')}, "
                     f"出口 IP 是落地服务器 {entry.get('host')}"
-                    + (" · 已设为默认出口 (本机四类 Xray 节点改走它)" if entry.get("default_out") else "")
+                    + (" · 已设为默认出口 (本机 Xray 节点与 Hysteria 2 改走它)" if entry.get("default_out") else "")
                 ),
                 "chain": True,
                 "via": f"{entry.get('host')}:{entry.get('port')}",
@@ -545,14 +549,30 @@ def _chain_view(state: dict) -> dict:
                     probe.get("config_fingerprint") == chain.probe_fingerprint(entry),
             },
         )
+    grants_view = []
+    if bool(exit_cfg.get("enabled")) and bool(exit_cfg.get("uuid")):
+        for grant in exit_cfg.get("grants") or []:
+            if not isinstance(grant, dict) or not grant.get("id"):
+                continue
+            grants_view.append(
+                {
+                    "id": str(grant["id"]),
+                    "name": str(grant.get("name") or grant["id"]),
+                    "credential": str(grant.get("uuid") or "")[:8],
+                    "code": chain.exit_code(state, grant=grant),
+                    "created_at": int(grant.get("created_at") or 0),
+                },
+            )
     return {
         "exit": {
             "enabled": bool(exit_cfg.get("enabled")) and bool(exit_cfg.get("uuid")),
             "port": int(exit_cfg.get("port") or chain.DEFAULT_EXIT_PORT),
             "label": exit_cfg.get("label", ""),
             "created_at": int(exit_cfg.get("created_at") or 0),
+            "cascade": bool(exit_cfg.get("cascade")),
             "code": code,
             "credential": (exit_cfg.get("uuid") or "")[:8],  # 只给前 8 位, 够用来认"是不是同一份"
+            "grants": grants_view,
             # 内层 QUIC (Hysteria 2) 可选: 给入口端用的 UDP 通道
             "hy_enabled": bool(exit_cfg.get("hy_enabled")),
             "hy_port": int(exit_cfg.get("hy_port") or chain_quic.DEFAULT_PORT),
@@ -563,6 +583,8 @@ def _chain_view(state: dict) -> dict:
         "probe_revision": chain.routing_fingerprint(state),
         "default_out": next((e["id"] for e in entries if e["default_out"]), ""),
         "failover": xray_config.chain_failover_mode(state),
+        "failover_from": str(chain_cfg.get("failover_from") or ""),
+        "exit_peers": chain.exit_peers(state),
         # 落地端证书当前指纹 + 是否存在过期指纹 (P2-7)  # noqa: ERA001
         "exit_pin": exit_pin,
         "pin_mismatch": bool(pin_mismatch),
@@ -896,7 +918,7 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
             if error:
                 return _err(error)
         if failover_changed and payload.chain_failover not in xray_config.CHAIN_FAILOVER_MODES:
-            return _err("链式多落地高可用模式只能是 off / leastPing / leastLoad")
+            return _err("链式多落地高可用模式只能是 off / fallback / leastPing / leastLoad")
         if xmode_changed and payload.xhttp_mode not in xray_config.XHTTP_MODES:
             return _err("XHTTP 传输模式只能是 auto / packet-up / stream-up / stream-one")
         if xxmux_changed and payload.xhttp_xmux not in xray_config.XHTTP_XMUX_PROFILES:
@@ -980,6 +1002,9 @@ def update_settings(payload: SettingsIn, request: Request) -> Any:  # noqa: ANN4
             sni = payload.reality_sni.strip().lower()
             state["reality"]["server_name"] = sni
             state["reality"]["dest"] = f"{sni}:443"
+            # IP 模式下落地端 QUIC SNI 跟随 reality.server_name, 同步刷新防配对码 SNI 漂移
+            if (state.get("chain") or {}).get("exit", {}).get("hy_enabled"):
+                state["chain"]["exit"]["hy_sni"] = chain_quic.exit_sni(state)
             changed.append(f"sni={sni}")
 
         if payload.masquerade_url is not None:

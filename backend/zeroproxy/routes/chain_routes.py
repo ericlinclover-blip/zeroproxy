@@ -1,4 +1,5 @@
 """链式代理路由: 落地端与入口条目。."""  # noqa: CPY001.
+import contextlib
 from typing import Any
 
 from .common import *  # noqa: F403
@@ -17,6 +18,41 @@ class ChainExitIn(BaseModel):  # noqa: D101
     #: 是否额外开放「内层 QUIC」(Hysteria 2)。None = 不动这一项
     hy_enabled: bool | None = None
     hy_port: int | None = None
+    #: 是否允许三跳级联转发 (来自其它入口机的流量再走本机默认出口)。None = 不动
+    cascade: bool | None = None
+
+
+class ChainExitGrantIn(BaseModel):  # noqa: D101
+    name: str = ""
+
+
+MAX_EXIT_GRANTS = 16
+
+
+def _udp_occupied_ports(state: dict, *, exclude_exit_hy: bool = False) -> set[int]:
+    """本机已被其它 UDP 服务占用的端口 (Hysteria 2 主节点/跳跃端口 + WireGuard)。."""
+    used: set[int] = set()
+    ports = state.get("ports") or {}
+    if ports.get("hysteria"):
+        used.add(int(ports["hysteria"]))
+    if state.get("hysteria_hopping"):
+        for p in state.get("hysteria_ports") or []:
+            with contextlib.suppress(TypeError, ValueError):
+                used.add(int(p))
+    wg = state.get("wireguard") or {}
+    if wg.get("enabled") and wg.get("port"):
+        used.add(int(wg["port"]))
+    exit_cfg = (state.get("chain") or {}).get("exit") or {}
+    if not exclude_exit_hy and exit_cfg.get("hy_enabled") and exit_cfg.get("hy_port"):
+        used.add(int(exit_cfg["hy_port"]))
+    return used
+
+
+def _find_exit_grant(exit_cfg: dict, grant_id: str) -> dict | None:
+    for g in exit_cfg.get("grants") or []:
+        if isinstance(g, dict) and g.get("id") == grant_id:
+            return g
+    return None
 
 @router.post("/api/chain/exit")
 def chain_exit(payload: ChainExitIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912, PLR0915
@@ -50,6 +86,7 @@ def chain_exit(payload: ChainExitIn, request: Request) -> Any:  # noqa: ANN401, 
             # (端口保留, 所以 _ports_that_must_be_closed 仍会盯着这个端口确认已关闭)
             exit_cfg["uuid"] = str(uuid_mod.uuid4())
             exit_cfg["hy_password"] = ""   # QUIC 内层那半截同样作废
+            exit_cfg["grants"] = []        # 全部独立入口授权随关闭一并吊销
             changed = ["关闭落地端 (入站已下线, 配对码作废且不会复用)"]
         else:
             changed = []
@@ -74,11 +111,15 @@ def chain_exit(payload: ChainExitIn, request: Request) -> Any:  # noqa: ANN401, 
             exit_cfg["enabled"] = True
             exit_cfg["created_at"] = int(exit_cfg.get("created_at") or time.time())
 
+            was_hy_enabled = bool(exit_cfg.get("hy_enabled"))
+            # 在改写 exit_cfg["hy_enabled"] 之前先拍下既有端口占用快照, 避免重新开启 QUIC
+            # 时把自己的 hy_port 算进 used_ports(state) 导致自相冲突。
+            used_before_hy = chain.used_ports(state)
             # 内层 QUIC (Hysteria 2): 独立 UDP 端口 + 独立密码 + 按 SNI 自签的证书。
             # 关掉时把密码一并作废 —— 否则重新打开后, 旧配对码里的那半截还能用。
             if payload.hy_enabled is not None:
                 want_hy = bool(payload.hy_enabled)
-                if want_hy != bool(exit_cfg.get("hy_enabled")) or action == "rotate":
+                if want_hy != was_hy_enabled or action == "rotate":
                     changed.append("开放内层 QUIC (Hysteria 2)" if want_hy else "关闭内层 QUIC")
                 exit_cfg["hy_enabled"] = want_hy
                 if want_hy:
@@ -87,23 +128,43 @@ def chain_exit(payload: ChainExitIn, request: Request) -> Any:  # noqa: ANN401, 
                     # 关掉 = 那半截凭据当场作废: 否则重新打开时旧配对码的 QUIC 部分
                     # 会"复活"(Reality 那半截在关闭落地端时也是这么处理的)
                     exit_cfg["hy_password"] = ""
-            if payload.hy_port is not None and int(payload.hy_port) != int(exit_cfg.get("hy_port") or 0):
-                hy_port = int(payload.hy_port)
-                if not 1 <= hy_port <= 65535:  # noqa: PLR2004
+                    for grant in exit_cfg.get("grants") or []:
+                        if isinstance(grant, dict):
+                            grant["hy_password"] = ""
+            # 只要指定了新 QUIC 端口、或者本次把 QUIC 从关切到开 (包括复用默认 8448),
+            # 都必须做冲突与可用性检查, 避免之前释放的 8448 已被其它条目或 UDP 服务占用。
+            target_hy_port = int(payload.hy_port if payload.hy_port is not None else (exit_cfg.get("hy_port") or chain_quic.DEFAULT_PORT))
+            hy_port_changed = payload.hy_port is not None and target_hy_port != int(exit_cfg.get("hy_port") or 0)
+            hy_turning_on = bool(exit_cfg.get("hy_enabled")) and not was_hy_enabled
+            if hy_port_changed or hy_turning_on:
+                if not 1 <= target_hy_port <= 65535:  # noqa: PLR2004
                     return _err("QUIC 端口需在 1-65535 之间")
-                if hy_port != int(exit_cfg.get("port") or 0) and hy_port in chain.used_ports(state):
-                    return _err(f"QUIC 端口 {hy_port} 已被本机其它节点/链式条目占用, 换一个")
-                if not services.port_available(hy_port, "udp"):
-                    return _err(f"端口 {hy_port}/udp 已被系统里其它进程占用, 换一个")
-                exit_cfg["hy_port"] = hy_port
-                changed.append(f"QUIC 端口 {hy_port}/udp")
+                occupied_udp = _udp_occupied_ports(state, exclude_exit_hy=True)
+                exclude_ports = {int(exit_cfg.get("port") or 0)}
+                if was_hy_enabled and exit_cfg.get("hy_port"):
+                    exclude_ports.add(int(exit_cfg["hy_port"]))
+                occupied_other = used_before_hy - exclude_ports
+                if target_hy_port in occupied_udp or target_hy_port in occupied_other:
+                    return _err(f"QUIC 端口 {target_hy_port} 已被本机其它节点/链式条目占用, 换一个")
+                if not services.port_available(target_hy_port, "udp"):
+                    return _err(f"端口 {target_hy_port}/udp 已被系统里其它进程占用, 换一个")
+                if target_hy_port != int(exit_cfg.get("hy_port") or 0):
+                    exit_cfg["hy_port"] = target_hy_port
+                    changed.append(f"QUIC 端口 {target_hy_port}/udp")
             if exit_cfg.get("hy_enabled"):
+                exit_cfg["hy_sni"] = chain_quic.exit_sni(state)
                 if not exit_cfg.get("hy_password") or action == "rotate":
                     exit_cfg["hy_password"] = _random_password()
                     changed.append("QUIC 专用密码已生成" if action != "rotate" else "QUIC 密码已轮换")
+                for grant in exit_cfg.get("grants") or []:
+                    if isinstance(grant, dict) and not grant.get("hy_password"):
+                        grant["hy_password"] = _random_password()
                 ok_cert, cert_detail = chain_quic.ensure_exit_cert(state)
                 if not ok_cert:
                     return _err(f"QUIC 内层证书生成失败: {cert_detail}")
+            if payload.cascade is not None and bool(payload.cascade) != bool(exit_cfg.get("cascade")):
+                exit_cfg["cascade"] = bool(payload.cascade)
+                changed.append("开启级联转发 (允许经本机默认出口继续下一跳)" if exit_cfg["cascade"] else "关闭级联转发")
             if payload.label is not None:
                 label = payload.label.strip()[:40]
                 if label != (exit_cfg.get("label") or ""):
@@ -139,6 +200,72 @@ def chain_exit(payload: ChainExitIn, request: Request) -> Any:  # noqa: ANN401, 
             return rows
 
         return _landing_body(state, request, after=open_exit_port)
+
+
+@router.post("/api/chain/exit/grants")
+def chain_exit_grant_add(payload: ChainExitGrantIn, request: Request) -> Any:  # noqa: ANN401
+    """为某台入口服务器签发独立的落地授权凭据 (可单独轮换/吊销, 不影响其它入口)。."""
+    with config.locked():
+        state = load_state()
+        if not _require_auth(state, request):
+            return _err("未登录", 401)
+        exit_cfg = (state.get("chain") or {}).get("exit") or {}
+        if not (exit_cfg.get("enabled") and exit_cfg.get("uuid")):
+            return _err("请先开启本机落地端, 再为入口服务器分配独立授权", 409)
+        grants = exit_cfg.setdefault("grants", [])
+        if len(grants) >= MAX_EXIT_GRANTS:
+            return _err(f"独立入口授权已达上限 ({MAX_EXIT_GRANTS} 个), 请先吊销不用的授权", 400)
+        name = (payload.name or "").strip()[:40] or f"入口 {len(grants) + 1}"
+        grant = {
+            "id": chain.new_id(),
+            "name": name,
+            "uuid": str(uuid_mod.uuid4()),
+            "hy_password": _random_password() if exit_cfg.get("hy_enabled") else "",
+            "created_at": int(time.time()),
+        }
+        grants.append(grant)
+        config.audit(state, "chain_exit_grant_add", f"签发独立入口授权 · {name}", actor=_client_ip(request))
+        return _landing_body(state, request)
+
+
+@router.post("/api/chain/exit/grants/{grant_id}/rotate")
+def chain_exit_grant_rotate(grant_id: str, request: Request) -> Any:  # noqa: ANN401
+    """仅轮换单个入口授权的凭据 (不影响其它入口服务器)。."""
+    with config.locked():
+        state = load_state()
+        if not _require_auth(state, request):
+            return _err("未登录", 401)
+        exit_cfg = (state.get("chain") or {}).get("exit") or {}
+        grant = _find_exit_grant(exit_cfg, grant_id)
+        if grant is None:
+            return _err("入口授权不存在", 404)
+        grant["uuid"] = str(uuid_mod.uuid4())
+        if exit_cfg.get("hy_enabled"):
+            grant["hy_password"] = _random_password()
+        config.audit(
+            state,
+            "chain_exit_grant_rotate",
+            f"轮换独立入口授权 · {grant.get('name') or grant_id}",
+            actor=_client_ip(request),
+        )
+        return _landing_body(state, request)
+
+
+@router.delete("/api/chain/exit/grants/{grant_id}")
+def chain_exit_grant_delete(grant_id: str, request: Request) -> Any:  # noqa: ANN401
+    """仅吊销单个入口授权 (不影响其它入口服务器)。."""
+    with config.locked():
+        state = load_state()
+        if not _require_auth(state, request):
+            return _err("未登录", 401)
+        exit_cfg = (state.get("chain") or {}).get("exit") or {}
+        grant = _find_exit_grant(exit_cfg, grant_id)
+        if grant is None:
+            return _err("入口授权不存在", 404)
+        name = str(grant.get("name") or grant_id)
+        exit_cfg["grants"] = [g for g in (exit_cfg.get("grants") or []) if g.get("id") != grant_id]
+        config.audit(state, "chain_exit_grant_delete", f"吊销独立入口授权 · {name}", actor=_client_ip(request))
+        return _landing_body(state, request)
 
 class ChainEntryIn(BaseModel):  # noqa: D101
     code: str = ""
@@ -191,9 +318,7 @@ def chain_entry_add(payload: ChainEntryIn, request: Request) -> Any:  # noqa: AN
                     f"这个落地端已经连过了 ({target['host']}:{target['port']}); "
                     "要换凭据请使用该条目的「更新配对码」",
                 )
-        if target["host"] in (state["domain"], "127.0.0.1", "localhost") and target["port"] in (
-            chain.used_ports(state)
-        ):
+        if chain.points_at_self(state, target):
             return _err("配对码指向的是本机自己的端口, 落地端应当是另一台服务器")
 
         try:
@@ -332,7 +457,7 @@ def _find_chain_entry(state: dict, entry_id: str) -> dict | None:
     return None
 
 @router.post("/api/chain/entries/{entry_id}")
-def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912
+def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912, PLR0915
     """启用/停用某条链式连接、设为默认出口、改名。."""
     with config.locked():
         state = load_state()
@@ -369,8 +494,10 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
             for other in (state.get("chain") or {}).get("entries") or []:
                 if other is not entry:
                     other["default_out"] = False
+            # 用户手动指定/取消默认出口后, 清除先前的自动故障转移记录
+            state.setdefault("chain", {})["failover_from"] = ""
             changed.append(
-                f"{label} 设为默认出口 (本机四类 Xray 节点改走它)" if entry["default_out"]
+                f"{label} 设为默认出口 (本机 Xray 节点与 Hysteria 2 改走它)" if entry["default_out"]
                 else f"{label} 取消默认出口",
             )
         if payload.label is not None:
@@ -428,6 +555,8 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
 
 class ChainPairIn(BaseModel):  # noqa: D101
     code: str
+    #: 可选: 随新配对码一并切换内层传输 (reality / hysteria2), 避免升级 QUIC 跑两轮确认
+    transport: str | None = None
 
 @router.post("/api/chain/entries/{entry_id}/pair")
 def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0911, PLR0912, PLR0915
@@ -444,11 +573,11 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
         except chain.CodeError as exc:
             return _err(str(exc))
         original_pair = copy.deepcopy(entry)
-        transport = entry.get("transport") or "reality"
+        transport = (payload.transport or entry.get("transport") or "reality").strip().lower()
         error = _chain_transport_error(target, transport)
         if error:
             return _err(error)
-        if target["host"] in (state["domain"], "127.0.0.1", "localhost") and target["port"] in chain.used_ports(state):
+        if chain.points_at_self(state, target):
             return _err("配对码指向本机自己的端口，落地端应为另一台服务器")  # noqa: RUF001
         if any(e is not entry and chain.same_target(e, target) for e in state["chain"]["entries"]):
             return _err("这个落地端已经由其它条目使用", 409)
@@ -482,6 +611,7 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
         for key in ("host", "port", "uuid", "pbk", "sid", "sni", "flow",
                     "hy_port", "hy_pw", "hy_sni", "hy_cert_sha256"):
             entry[key] = target[key]
+        entry["transport"] = transport
         entry["last_probe"] = {
             "config_fingerprint": chain.probe_fingerprint(entry),
             "ts": int(time.time()), "ok": bool(probe.get("ok")),
@@ -505,7 +635,7 @@ def chain_entry_pair(entry_id: str, payload: ChainPairIn, request: Request) -> A
                     return [{"name": "恢复原配对参数", "ok": False, "detail": "条目已被其它操作修改，未覆盖并发更改，请核对实际配置", "ms": 0}]  # noqa: RUF001
                 if any(e is not current and chain.same_target(e, original_pair) for e in fresh["chain"]["entries"]):
                     return [{"name": "恢复原配对参数", "ok": False, "detail": "原落地已被其它条目使用，请核对实际配置", "ms": 0}]  # noqa: RUF001
-                for key in ("host", "port", "uuid", "pbk", "sid", "sni", "flow", "hy_port", "hy_pw",
+                for key in ("host", "port", "uuid", "pbk", "sid", "sni", "flow", "transport", "hy_port", "hy_pw",
                             "hy_sni", "hy_cert_sha256", "hy_socks_port", "last_probe"):
                     if key in original_pair:
                         current[key] = copy.deepcopy(original_pair[key])

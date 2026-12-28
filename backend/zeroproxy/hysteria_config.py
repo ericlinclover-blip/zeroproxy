@@ -200,6 +200,23 @@ def build_hysteria_config(state: dict) -> str:
     if obfs:
         conf += yaml.safe_dump({"obfs": obfs}, sort_keys=False)
     conf += yaml.safe_dump({"quic": QUIC_DEFAULTS}, sort_keys=False)
+    # 默认出口打开时, Hy2 不能再本机直出: 官方客户端常优选到这条节点,
+    # 若不改道, 面板上的「默认出口」对自动优选用户等于没开。
+    from . import xray_config  # noqa: PLC0415
+
+    if xray_config.default_chain_entry(state) is not None:
+        conf += yaml.safe_dump(
+            {
+                "outbounds": [
+                    {
+                        "name": "chain-exit",
+                        "type": "socks5",
+                        "socks5": {"addr": f"127.0.0.1:{xray_config.CHAIN_HY_BRIDGE_PORT}"},
+                    },
+                ],
+            },
+            sort_keys=False,
+        )
     stats_port, stats_secret = ensure_hysteria_stats(state)
     conf += yaml.safe_dump(
         {"trafficStats": {"listen": f"127.0.0.1:{stats_port}", "secret": stats_secret}},
@@ -304,6 +321,16 @@ def validate(config_text: str) -> list[str]:  # noqa: C901, PLR0912, PLR0915
     quic = data.get("quic")
     if quic is not None and not isinstance(quic, dict):
         problems.append("quic 段必须是键值对")
+    outbounds = data.get("outbounds")
+    if outbounds is not None:
+        if not isinstance(outbounds, list) or not outbounds:
+            problems.append("outbounds 必须是非空列表")
+        else:
+            first = outbounds[0] if isinstance(outbounds[0], dict) else {}
+            raw_socks = first.get("socks5")
+            socks = raw_socks if isinstance(raw_socks, dict) else {}
+            if first.get("type") != "socks5" or not str(socks.get("addr") or "").startswith("127.0.0.1:"):
+                problems.append("默认出口改道要求第一条 outbound 为本机 SOCKS5")
     return problems
 
 

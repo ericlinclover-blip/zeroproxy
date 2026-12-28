@@ -29,7 +29,12 @@ def authorize_write(state: dict, path: str, method: str) -> None:
     if method in {"GET", "HEAD", "OPTIONS"} or not active(state):
         return
     allowed = {"/api/login", "/api/logout", "/api/logout-all", "/api/session/handoff", "/api/routing/analyze", "/api/routing/preview", "/api/backup"}
-    if path in allowed or path.startswith("/api/changes/") or path.endswith("/diagnose"):
+    if (
+        path in allowed
+        or path.startswith("/api/changes/")
+        or path.endswith("/diagnose")
+        or re.fullmatch(r"/api/chain/entries/[^/]+/probe", path)
+    ):
         return
     msg = "有网络变更等待确认或回滚，请先保留或撤销该变更"  # noqa: RUF001
     raise ChangeBusy(msg)
@@ -43,16 +48,32 @@ def request_keys(path: str, method: str) -> tuple[str, list[str]] | None:
         return "nodes", ["nodes", "chain"]
     if path == "/api/hysteria/hopping":
         return "hopping", ["hysteria_hopping", "hysteria_ports"]
-    if path == "/api/chain/exit" or re.fullmatch(r"/api/chain/entries(?:/[^/]+(?:/pair)?)?", path):
+    if (
+        path == "/api/chain/exit"
+        or re.fullmatch(r"/api/chain/exit/grants(?:/[^/]+(?:/rotate)?)?", path)
+        or re.fullmatch(r"/api/chain/entries(?:/[^/]+(?:/pair)?)?", path)
+    ):
         return "chain", ["chain"]
     if path == "/api/wireguard/settings" or re.fullmatch(r"/api/wireguard/peers(?:/[^/]+(?:/rotate)?)?", path):
         return "wireguard", ["wireguard"]
     return None
 
 
+def _normalize_bucket(key: str, value: object) -> object:
+    """Strip non-configuration probe telemetry so probing inside the confirmation window never breaks confirm/rollback."""
+    if key != "chain" or not isinstance(value, dict):
+        return value
+    cleaned = copy.deepcopy(value)
+    for entry in cleaned.get("entries") or []:
+        if isinstance(entry, dict):
+            for transient in ("last_probe", "last_error", "checked_at"):
+                entry.pop(transient, None)
+    return cleaned
+
+
 def fingerprint(state: dict, keys: list[str]) -> str:
     """fingerprint。."""
-    payload = {key: state.get(key) for key in keys}
+    payload = {key: _normalize_bucket(key, state.get(key)) for key in keys}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 

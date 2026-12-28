@@ -242,7 +242,7 @@ def test_smart_triage_module_and_html_mount() -> Any:  # noqa: ANN401
     assert '"#smart-triage"' in workspace_js  # noqa: S101
     assert "security?.totp?.enabled" in triage_js  # noqa: S101
     assert "update_available" in triage_js  # noqa: S101
-    assert "leastPing" in triage_js  # noqa: S101
+    assert "fallback" in triage_js  # noqa: S101
 
 
 def test_smart_network_presets_with_90s_rollback_guard() -> Any:  # noqa: ANN401

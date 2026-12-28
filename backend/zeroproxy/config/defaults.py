@@ -257,6 +257,10 @@ DEFAULTS: dict = {
             "uuid": "",
             "label": "",
             "created_at": 0,
+            # 是否允许把来自其它入口机的流量再经本机默认出口转发 (A → B → C 级联; 默认关闭防环路)
+            "cascade": False,
+            # 多入口独立授权清单: [{id, name, uuid, hy_password, created_at}], 支持按入口单独吊销/轮换
+            "grants": [],
             # QUIC 内层 (可选): 独立 UDP 端口 + 独立密码, 与主 Hysteria 2 节点互不影响
             "hy_enabled": False,
             "hy_port": 8448,
@@ -265,10 +269,13 @@ DEFAULTS: dict = {
         },
         "entries": [],
         # 多落地高可用模式 (需 >= 2 条启用中的链且已设默认出口):
-        #   off       — 固定走默认出口 (保持原行为)
+        #   off       — 固定走默认出口
+        #   fallback  — 默认出口故障时切到另一条已探测通过的链 (出口 IP 只在故障时变)
         #   leastPing — Xray observatory 30s 并发测速, 自动走延迟最低的健康落地
         #   leastLoad — Xray observatory 综合延迟与稳定性自动均衡并故障转移
         "failover": "off",
+        # 自动故障转移触发时记录原首选出口 id (供面板提示“已自动切换”及一键恢复)
+        "failover_from": "",
     },
     # 客户端设备 (手机 / 电脑 / 路由器)。每台设备一条记录, 由 devices.py 维护:
     #   items      — 已接入的设备 (设备侧持有 secret, 这里只存 sha256)

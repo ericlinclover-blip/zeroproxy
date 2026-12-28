@@ -1753,21 +1753,27 @@ def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rule
     ):
         fmt = "clash"
     is_router = (device or {}).get("kind", "router") == "router"
-    body, media_type = share_links.subscription_body(
-        device_credentials.subscription_state(effective, device),
-        fmt,
-        tpl or rules,
-        router=is_router,
-        device=str(device.get("name") or ""),
-        prefix=(prefix or "").strip()[:40],
-        geo=bool(geo),
-        tproxy=bool(tproxy),
-        datapath=(datapath or "").strip().lower(),
-        ipv6=bool(ipv6),
-        mtu=int(mtu),
-        # 分流数据库的下载地址指向面板自己 (路由器只需要能访问面板)  # noqa: ERA001
-        base=share_links.panel_base_url(request, effective),
-    )
+    is_desktop = (device or {}).get("kind", "") == "desktop"
+    sub_state = device_credentials.subscription_state(effective, device)
+    if is_desktop and fmt in ("singbox-next", "singbox14", "singbox-1.14", "singbox-new"):
+        body = share_links.singbox_desktop_profile(sub_state, tpl or rules)
+        media_type = "application/json; charset=utf-8"
+    else:
+        body, media_type = share_links.subscription_body(
+            sub_state,
+            fmt,
+            tpl or rules,
+            router=is_router,
+            device=str(device.get("name") or ""),
+            prefix=(prefix or "").strip()[:40],
+            geo=bool(geo),
+            tproxy=bool(tproxy),
+            datapath=(datapath or "").strip().lower(),
+            ipv6=bool(ipv6),
+            mtu=int(mtu),
+            # 分流数据库的下载地址指向面板自己 (路由器只需要能访问面板)  # noqa: ERA001
+            base=share_links.panel_base_url(request, effective),
+        )
 
     # 生成配置期间心跳和面板可继续写入。记录下载时使用最新状态，并重新核对授权。  # noqa: RUF003
     with config.locked():

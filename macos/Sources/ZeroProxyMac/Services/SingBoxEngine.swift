@@ -643,6 +643,19 @@ final class SingBoxEngine {
         }
     }
 
+    /// 解析当前生效的链式落地节点 (沿 🌍 落地节点 -> 实际链式节点展开)。
+    static func extractActiveLanding(from proxies: [String: [String: Any]]) -> String? {
+        guard var current = proxies["🌍 落地节点"]?["now"] as? String, !current.isEmpty else {
+            return nil
+        }
+        var visited = Set<String>(["🌍 落地节点"])
+        while let nested = proxies[current]?["now"] as? String, !nested.isEmpty, !visited.contains(nested) {
+            visited.insert(current)
+            current = nested
+        }
+        return current
+    }
+
     /// 纯函数解析 Clash API `/proxies` JSON -> 当前活跃节点 + 每节点聚合指标 (可单测)。
     static func extractNodeMetrics(
         from proxies: [String: [String: Any]]
@@ -819,8 +832,12 @@ final class SingBoxEngine {
 
         // 3. Outbounds (P1-10): 仅当服务端未给出 🚀 节点选择.default 时回退到 ♻️ 自动选择;
         //    服务端已通过 AI 中央大脑指定首选主力节点时必须保留其默认选路, 不再无条件覆盖。
+        var hasAiGroup = false
+        var hasLandingGroup = false
         if var outbounds = obj["outbounds"] as? [[String: Any]] {
             let hasAuto = outbounds.contains { ($0["tag"] as? String) == "♻️ 自动选择" }
+            hasAiGroup = outbounds.contains { ($0["tag"] as? String) == "🤖 AI 服务" }
+            hasLandingGroup = outbounds.contains { ($0["tag"] as? String) == "🌍 落地节点" }
             if hasAuto {
                 for idx in outbounds.indices {
                     if (outbounds[idx]["tag"] as? String) == "🚀 节点选择" {
@@ -847,20 +864,36 @@ final class SingBoxEngine {
             if !rules.contains(where: { ($0["action"] as? String) == "hijack-dns" }) {
                 rules.insert(["protocol": "dns", "action": "hijack-dns"], at: 1)
             }
-            if obj["dns"] == nil {
+            let injectedDefaultDns = (obj["dns"] == nil)
+            if injectedDefaultDns {
+                var servers: [[String: Any]] = [
+                    ["type": "local", "tag": "local-dns"],
+                    ["type": "https", "tag": "proxy-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": "🚀 节点选择"],
+                ]
+                var dnsRules: [[String: Any]] = []
+                if hasAiGroup {
+                    servers.append(["type": "https", "tag": "ai-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": "🤖 AI 服务"])
+                    dnsRules.append(["domain_suffix": ["openai.com", "chatgpt.com", "anthropic.com", "claude.ai", "gemini.google.com"], "server": "ai-dns"])
+                }
+                if hasLandingGroup {
+                    servers.append(["type": "https", "tag": "landing-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": "🌍 落地节点"])
+                    dnsRules.append(["domain_suffix": ["scamalytics.com", "browserleaks.com", "whoer.net", "challenges.cloudflare.com"], "server": "landing-dns"])
+                }
+                dnsRules.append(["domain_suffix": ["lan", "local", "home.arpa"], "server": "local-dns"])
                 obj["dns"] = [
-                    "servers": [
-                        ["type": "local", "tag": "local-dns"],
-                        ["type": "https", "tag": "proxy-dns", "server": "1.1.1.1", "path": "/dns-query", "detour": "🚀 节点选择"],
-                    ],
-                    "rules": [
-                        ["domain_suffix": ["lan", "local", "home.arpa"], "server": "local-dns"],
-                    ],
+                    "servers": servers,
+                    "rules": dnsRules,
                     "final": "proxy-dns",
                     "strategy": "prefer_ipv4",
                 ]
             }
-            route["default_domain_resolver"] = "local-dns"
+            let dnsServers = (obj["dns"] as? [String: Any])?["servers"] as? [[String: Any]] ?? []
+            let hasLocalDns = injectedDefaultDns || dnsServers.contains { ($0["tag"] as? String) == "local-dns" }
+            if hasLocalDns {
+                route["default_domain_resolver"] = "local-dns"
+            } else if route["default_domain_resolver"] == nil, let firstTag = dnsServers.first?["tag"] as? String {
+                route["default_domain_resolver"] = firstTag
+            }
             route["auto_detect_interface"] = true
         }
         if !panelHost.isEmpty {
