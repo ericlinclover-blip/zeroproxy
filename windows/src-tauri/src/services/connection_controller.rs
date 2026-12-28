@@ -1446,6 +1446,10 @@ impl ConnectionController {
             Ok(()) => {
                 // P1-29: 拉起 NSIS 安装器前停内核、拆系统代理并退出自身, 释放文件锁防止覆盖失败
                 let _guard = self.op_lock.lock().await;
+                let was_connected = matches!(
+                    state.current_phase(),
+                    ConnectionPhase::Connected | ConnectionPhase::Reconnecting
+                );
                 self.cleanup_before_termination();
                 match crate::platform::opener::launch_installer(&dest) {
                     Ok(()) => {
@@ -1468,6 +1472,13 @@ impl ConnectionController {
                             },
                         );
                         self.show_notice(app, strings::update_failed(&lang, &e));
+                        // 安装包没拉起来 (如被杀软隔离) 但应用仍在运行: 上面的清理已停掉
+                        // 内核/系统代理/后台循环, 不恢复的话界面会继续显示「已连接」而实际全断、
+                        // 心跳与自愈永久停摆。撤销停机标记, 并按原状态重新连接。
+                        self.shutdown.store(false, Ordering::Relaxed);
+                        if was_connected {
+                            self.connect_internal(app).await;
+                        }
                     }
                 }
             }

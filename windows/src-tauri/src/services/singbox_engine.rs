@@ -242,7 +242,9 @@ fn list_singbox_processes() -> Vec<(u32, String)> {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" | ForEach-Object { '{0}`t{1}' -f $_.ProcessId, $_.CommandLine }",
+                // 分隔符必须用 [char]9 (真 TAB): PowerShell 单引号字符串里的 `t 不转义,
+                // 旧写法输出字面量 "PID`tCMD", parse_pid_cmd_lines 解析失败 → 孤儿内核清理永不生效。
+                "Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" | ForEach-Object { [string]$_.ProcessId + [char]9 + [string]$_.CommandLine }",
             ])
             .output();
         let Ok(out) = output else {
@@ -505,23 +507,13 @@ impl SingBoxEngine {
                 "旧内核仍在运行，未启动新内核".to_string(),
             ));
         }
-        let config_path = self.lock().config_path.clone();
-        let drain_cb = self.drain_cb.lock().unwrap().clone();
-        let notify = || {
-            if let Some(cb) = drain_cb.as_ref() {
-                cb();
-            }
-        };
-        if !reclaim_runtime_ports_notifying(&config_path, Some(&notify)) {
-            return Err(EngineError::StartFailed(
-                "listen tcp 127.0.0.1:2080: bind: address already in use".to_string(),
-            ));
-        }
 
         // 每会话新 secret (对齐 Mac UUID 去横线)
         let api_secret = uuid::Uuid::new_v4().simple().to_string();
 
-        // 服务化: 桥在线 → 内核由常驻服务起停 (TUN 免弹窗), 本地二进制不需要
+        // 服务化: 桥在线 → 内核由常驻服务起停 (TUN 免弹窗), 本地二进制不需要。
+        // 先顺手回收本客户端可能残留的本地子进程, 再将服务侧孤儿清理与端口 drain 交由具备 SYSTEM 权限的
+        // EngineRunner::start() 执行, 避免普通用户客户端杀不掉服务侧孤儿却白等 60s 阻塞。
         let service_bridge = {
             let guard = self.lock();
             guard
@@ -531,6 +523,8 @@ impl SingBoxEngine {
                 .map(Arc::clone)
         };
         if let Some(bridge) = service_bridge {
+            let local_cfg = self.lock().config_path.clone();
+            cleanup_orphan_cores(&local_cfg);
             let session = uuid::Uuid::new_v4().to_string();
             return self
                 .start_service(
@@ -574,7 +568,7 @@ impl SingBoxEngine {
         std::fs::write(&config_path, &patched)
             .map_err(|e| EngineError::StartFailed(format!("写入运行时配置失败: {e}")))?;
 
-        // sing-box check -c (阻塞调用 → 移出异步运行时; Windows 上 CREATE_NO_WINDOW 防闪黑框)
+        // sing-box check -c (静态校验不占端口, 放在端口 drain 之前使坏配置秒报而非空等 60s)
         let check_binary = binary.clone();
         let check_config = config_path.to_string_lossy().into_owned();
         let check_out = tokio::task::spawn_blocking(move || {
@@ -593,6 +587,18 @@ impl SingBoxEngine {
                 text.chars().take(200).collect()
             };
             return Err(EngineError::InvalidConfig(detail));
+        }
+
+        let drain_cb = self.drain_cb.lock().unwrap().clone();
+        let notify = || {
+            if let Some(cb) = drain_cb.as_ref() {
+                cb();
+            }
+        };
+        if !reclaim_runtime_ports_notifying(&config_path, Some(&notify)) {
+            return Err(EngineError::StartFailed(
+                "listen tcp 127.0.0.1:2080: bind: address already in use".to_string(),
+            ));
         }
 
         // 起进程: stdout/stderr → singbox.log (每次截断, 对齐 Mac; Windows CREATE_NO_WINDOW)
@@ -737,20 +743,22 @@ impl SingBoxEngine {
     /// 已持 op_lock, 串行化本就是目的。真机若观察到 UI 卡顿再改 Arc +
     /// spawn_blocking。
     pub fn stop(&self) -> bool {
-        // 簿记 (两模式共用) + 抽出服务桥
-        let service_bridge = {
+        // 簿记 (两模式共用) + 抽出服务桥与是否存在活动服务会话
+        let (service_bridge, had_service_session) = {
             let mut guard = self.lock();
             guard.intentional_stop = true;
             guard.generation += 1;
             if let Some(flag) = guard.traffic_stop.take() {
                 flag.store(true, Ordering::SeqCst);
             }
-            guard.bridge.as_ref().map(Arc::clone)
+            let had_sess = !guard.service_session.is_empty();
+            (guard.bridge.as_ref().map(Arc::clone), had_sess)
         };
 
         // 服务化: 内核在服务里。RPC 必须在锁外做 —— 服务停内核时会推
         // engine_exited, 桥读线程要拿引擎锁分发事件; 持锁等应答会互等到超时。
         let mut service_stopped: Option<bool> = None;
+        let mut called_service_stop = false;
         if let Some(bridge) = service_bridge {
             if !bridge.online() {
                 // 服务离线: 内核命运不可控 (服务侧 Job Object 收孤儿),
@@ -758,6 +766,7 @@ impl SingBoxEngine {
                 self.lock().service_session.clear();
                 service_stopped = Some(true);
             } else {
+                called_service_stop = true;
                 let stopped = bridge.stop_engine();
                 if stopped {
                     self.lock().service_session.clear();
@@ -802,8 +811,13 @@ impl SingBoxEngine {
         }
         let config_path = guard.config_path.clone();
         drop(guard);
-        if stopped && (had_local || service_stopped.is_some()) {
-            let _ = reclaim_runtime_ports(&config_path);
+        // 仅当本次确实停止了本地进程或活跃服务会话时做有界短等 (800ms, 对齐 EngineRunner::stop),
+        // 严禁在 stop()/退出路径调用 60s 的 reclaim_runtime_ports 导致无连接退出卡死 1 分钟。
+        if stopped && (had_local || (called_service_stop && had_service_session)) {
+            if had_local {
+                cleanup_orphan_cores(&config_path);
+            }
+            let _ = wait_for_loopback_ports(&client_runtime_ports(), Duration::from_millis(800));
         }
         stopped
     }

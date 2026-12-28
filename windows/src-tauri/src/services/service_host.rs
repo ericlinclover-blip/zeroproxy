@@ -2408,6 +2408,8 @@ mod windows {
     static PIPE_FAIL_SEQ: AtomicU64 = AtomicU64::new(0);
     static RUNNER_REG: Mutex<Option<Arc<EngineRunner>>> = Mutex::new(None);
     static WAS_RUNNING_BEFORE_SUSPEND: AtomicBool = AtomicBool::new(false);
+    /// 串行化睡眠挂起 stop 与唤醒 resume 线程, 防止 Modern Standby 秒唤醒时迟到的 suspend 线程误杀刚拉起的引擎。
+    static POWER_OP_LOCK: Mutex<()> = Mutex::new(());
 
     fn report_status(state: u32, check_point: u32, wait_hint_ms: u32) {
         report_status_with_exit(state, check_point, wait_hint_ms, 0, 0);
@@ -2474,17 +2476,28 @@ mod windows {
                 PBT_APMSUSPEND | PBT_APMSTANDBY => {
                     if let Some(runner) = runner {
                         WAS_RUNNING_BEFORE_SUSPEND.store(runner.is_running(), Ordering::SeqCst);
-                        // P1-28: 挂起停止放到后台线程, 确保 SCM ctrl_handler 立即返回不阻塞
-                        std::thread::spawn(move || runner.stop());
+                        // P1-28: 挂起停止放到后台线程, 确保 SCM ctrl_handler 立即返回不阻塞;
+                        // 持 POWER_OP_LOCK 保证不会被随后的秒唤醒 resume 竞态反超。
+                        std::thread::spawn(move || {
+                            let _g = POWER_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                            if !STOP_REQUESTED.load(Ordering::SeqCst) {
+                                runner.stop();
+                            }
+                        });
                     }
                 }
                 ev if super::is_power_resume_event(ev) => {
                     report_status(SERVICE_RUNNING, 0, 0);
                     // P1-28: 含 PBT_APMRESUMEAUTOMATIC (18), 原子 swap(false) 防重复拉起,
-                    // 并在后台线程恢复引擎 (绝不在 SCM ctrl_handler 内同步跑 sing-box check)
+                    // 并在后台线程持 POWER_OP_LOCK 恢复引擎 (绝不在 SCM ctrl_handler 内同步跑 sing-box check)
                     if super::consume_suspend_resume_flag(&WAS_RUNNING_BEFORE_SUSPEND) {
                         if let Some(runner) = runner {
-                            std::thread::spawn(move || resume_engine(&runner));
+                            std::thread::spawn(move || {
+                                let _g = POWER_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                                if !STOP_REQUESTED.load(Ordering::SeqCst) {
+                                    resume_engine(&runner);
+                                }
+                            });
                         }
                     }
                 }
@@ -2704,6 +2717,10 @@ mod windows {
                 continue;
             }
             let _write = slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            // 拿锁后复查 dead: 防止 client_thread 退出期间刚好关闭句柄导致 Use-After-Close
+            if slot.dead.load(Ordering::SeqCst) {
+                continue;
+            }
             // P0-04: Overlapped WriteFile, 与 client_thread 的 Overlapped ReadFile 并行无死锁
             if win_pipe::overlapped_write_all(slot.handle, frame).is_err()
                 && !slot.dead.swap(true, Ordering::SeqCst)
@@ -2896,6 +2913,8 @@ mod windows {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|s| s.conn_id != conn_id);
         win_pipe::cancel_io_ex(pipe);
+        // 等所有在途 broadcast_all 写操作 (已被 cancel_io_ex 唤醒) 释放 write_lock 后再关句柄, 杜绝 Use-After-Close
+        let _drain_writes = my_slot.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             DisconnectNamedPipe(pipe);
             CloseHandle(pipe);

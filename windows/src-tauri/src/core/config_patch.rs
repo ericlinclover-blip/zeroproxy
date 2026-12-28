@@ -189,7 +189,8 @@ pub fn patch_config(raw: &[u8], opts: &PatchOptions) -> Result<Vec<u8>, ConfigPa
         if !has_hijack {
             rules.insert(1, json!({"protocol": "dns", "action": "hijack-dns"}));
         }
-        if obj.get("dns").is_none() {
+        let injected_default_dns = obj.get("dns").is_none();
+        if injected_default_dns {
             obj["dns"] = json!({
                 "servers": [
                     {"type": "local", "tag": "local-dns"},
@@ -203,16 +204,45 @@ pub fn patch_config(raw: &[u8], opts: &PatchOptions) -> Result<Vec<u8>, ConfigPa
                 "strategy": "prefer_ipv4",
             });
         }
-        route["default_domain_resolver"] = json!("local-dns");
+        let has_local_dns = injected_default_dns
+            || obj
+                .get("dns")
+                .and_then(|d| d.get("servers"))
+                .and_then(Value::as_array)
+                .is_some_and(|servers| {
+                    servers
+                        .iter()
+                        .any(|s| s.get("tag").and_then(Value::as_str) == Some("local-dns"))
+                });
+        if has_local_dns {
+            route["default_domain_resolver"] = json!("local-dns");
+        } else if route.get("default_domain_resolver").is_none() {
+            if let Some(first_tag) = obj
+                .get("dns")
+                .and_then(|d| d.get("servers"))
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|s| s.get("tag"))
+                .and_then(Value::as_str)
+            {
+                route["default_domain_resolver"] = json!(first_tag);
+            }
+        }
         route["auto_detect_interface"] = json!(true);
     }
     if !opts.panel_host.is_empty() {
         let insert_at = rules.len().min(if tun { 2 } else { 1 });
         let direct_panel_rule = if is_ip_address(opts.panel_host) {
-            let cidr = if opts.panel_host.contains(':') {
-                format!("{}/128", opts.panel_host)
+            // 剥除 IPv6 字面量可能携带的外层方括号, 避免生成非法 "[2001:db8::1]/128"
+            let clean_ip = opts
+                .panel_host
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']');
+            let cidr = if clean_ip.contains(':') {
+                format!("{clean_ip}/128")
             } else {
-                format!("{}/32", opts.panel_host)
+                format!("{clean_ip}/32")
             };
             json!({"ip_cidr": [cidr], "action": "route", "outbound": "direct"})
         } else {
@@ -347,11 +377,15 @@ mod tests {
         let rule = &v["route"]["rules"][1];
         assert_eq!(rule["ip_cidr"][0], "203.0.113.7/32");
         assert_eq!(rule["outbound"], "direct");
-        // v6 → /128
+        // v6 → /128 (含带方括号形态也必须剥括号, 否则 sing-box check 拒绝)
         let out6 =
             patch_config(&base_raw(), &opts("2001:db8::1", TakeoverMode::SmartProxy)).unwrap();
         let v6: Value = serde_json::from_slice(&out6).unwrap();
         assert_eq!(v6["route"]["rules"][1]["ip_cidr"][0], "2001:db8::1/128");
+        let out6_bracket =
+            patch_config(&base_raw(), &opts("[2001:db8::1]", TakeoverMode::SmartProxy)).unwrap();
+        let v6b: Value = serde_json::from_slice(&out6_bracket).unwrap();
+        assert_eq!(v6b["route"]["rules"][1]["ip_cidr"][0], "2001:db8::1/128");
     }
 
     #[test]
@@ -382,13 +416,14 @@ mod tests {
     #[test]
     fn existing_dns_section_not_overwritten() {
         let raw = serde_json::to_vec(&json!({
-            "dns": {"servers": [{"type": "udp", "server": "223.5.5.5"}], "final": "custom"}
+            "dns": {"servers": [{"type": "udp", "tag": "custom-dns", "server": "223.5.5.5"}], "final": "custom"}
         }))
         .unwrap();
         let out =
             patch_config(&raw, &opts("", TakeoverMode::EnhancedTun)).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["dns"]["final"], "custom"); // 保留用户的
+        assert_eq!(v["route"]["default_domain_resolver"], "custom-dns"); // 不硬指向不存在的 local-dns
     }
 
     #[test]

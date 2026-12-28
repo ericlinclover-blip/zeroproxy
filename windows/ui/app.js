@@ -465,7 +465,7 @@ function setupOrb() {
   const wrap = $("orb-wrap");
   wrap.addEventListener("click", handlePrimaryOrbTap);
   wrap.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") handlePrimaryOrbTap();
+    if (ev.key === "Enter" && !ev.repeat) handlePrimaryOrbTap();
   });
   wrap.addEventListener("mouseenter", () => {
     orb.hovering = true;
@@ -1000,7 +1000,8 @@ async function invokeCmd(name, args) {
 
 function handlePrimaryOrbTap() {
   if (!state) return;
-  if (state.phase === "unpaired") {
+  // 未配对态 (含配对失败落入 error 但 paired 仍为 false 时) 始终引导粘贴/配对, 而非误触发 toggle_connection
+  if (!state.paired) {
     tryQuickClipboardPairOrRevealField();
   } else {
     invokeCmd("toggle_connection");
@@ -1130,10 +1131,12 @@ function bindInteractions() {
   // 键盘快捷键: Space 开关 / Ctrl+T 主题 / Ctrl+, 设置抽屉 / Ctrl+W 隐藏至托盘
   window.addEventListener("keydown", (ev) => {
     const tag = (ev.target && ev.target.tagName) || "";
-    const editing = tag === "INPUT" || tag === "TEXTAREA";
-    if (ev.key === " " && !editing) {
+    const editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    // 焦点在按钮/链接上时 Space 属于该控件自身 (否则按 Space 激活「解绑」等按钮会变成误切连接)。
+    const onControl = tag === "BUTTON" || tag === "A";
+    if (ev.key === " " && !editing && !onControl) {
       ev.preventDefault();
-      handlePrimaryOrbTap();
+      if (!ev.repeat) handlePrimaryOrbTap(); // 长按不连发切换
       return;
     }
     if ((ev.ctrlKey || ev.metaKey) && (ev.key === "t" || ev.key === "T")) {

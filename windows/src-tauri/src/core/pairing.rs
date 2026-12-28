@@ -327,11 +327,13 @@ fn percent_decode(input: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = &input[i + 1..i + 3];
-            if let Ok(v) = u8::from_str_radix(hex, 16) {
-                out.push(v);
-                i += 3;
-                continue;
+            // 按字节切片并转 UTF-8 校验, 绝不直接对 &str 切 [i+1..i+3] (若 % 后紧跟中文字符会 panic)
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
             }
         }
         out.push(bytes[i]);
@@ -745,6 +747,9 @@ mod tests {
         assert_eq!(percent_decode("https%3A%2F%2Fa.com"), "https://a.com");
         assert_eq!(percent_decode("plain"), "plain");
         assert_eq!(percent_decode("%E4%B8%AD"), "中");
+        // 回归: % 后紧跟多字节 UTF-8 字符不得 panic
+        assert_eq!(percent_decode("100%测试"), "100%测试");
+        assert_eq!(percent_decode("%中"), "%中");
     }
 
     #[test]

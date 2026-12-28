@@ -337,7 +337,8 @@ impl PanelClient {
     ) -> Result<AppReleaseInfo, PanelError> {
         let url = format!(
             "{}/c/windows/app/latest?device={}",
-            credential.panel_url, credential.device_id
+            credential.panel_url,
+            crate::core::credential::pct_encode_path_segment(&credential.device_id)
         );
         let resp = self
             .shared_client()?

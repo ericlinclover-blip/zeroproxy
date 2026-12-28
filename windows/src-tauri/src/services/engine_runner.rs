@@ -35,11 +35,23 @@ struct RunnerInner {
     intentional_stop: bool,
     config_path: PathBuf,
     log_path: PathBuf,
+    /// 启动/停止时检查释放的回环端口列表 (生产默认 [2080, 19095], 单测可注入独立端口避免与宿主机代理冲突)。
+    check_ports: Vec<u16>,
     /// Windows Job Object 句柄 (KILL_ON_JOB_CLOSE): 服务进程死 → 孤儿内核随删。
     /// 0 = 创建失败 (降级无 Job, 孤儿边界回归) 或非 Windows。
     /// 读取方在 cfg(windows) 的 start() 里 —— macOS 侧只写不读属预期。
     #[cfg_attr(not(windows), allow(dead_code))]
     job: isize,
+}
+
+impl Drop for RunnerInner {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.job != 0 && self.job != -1 {
+            winjob::close(self.job);
+            self.job = 0;
+        }
+    }
 }
 
 /// 服务侧内核运行器。work_dir 由服务定 (Windows = %PROGRAMDATA%\ZeroProxy,
@@ -51,6 +63,16 @@ pub struct EngineRunner {
 
 impl EngineRunner {
     pub fn new(work_dir: PathBuf) -> Self {
+        Self::new_with_ports(
+            work_dir,
+            vec![
+                crate::services::singbox_engine::MIXED_PORT,
+                crate::services::singbox_engine::CLASH_API_PORT,
+            ],
+        )
+    }
+
+    fn new_with_ports(work_dir: PathBuf, check_ports: Vec<u16>) -> Self {
         let config_path = work_dir.join("runtime-config.json");
         let log_path = work_dir.join("singbox.log");
         #[cfg(windows)]
@@ -64,6 +86,7 @@ impl EngineRunner {
                 intentional_stop: true,
                 config_path,
                 log_path,
+                check_ports,
                 job,
             })),
             exit_cb: Arc::new(Mutex::new(None)),
@@ -105,30 +128,23 @@ impl EngineRunner {
         }
     }
 
-    /// 启动内核: 写配置 → `sing-box check` → spawn (stdout/stderr → 日志, 截断)。
+    /// 启动内核: 停旧内核 → 写配置 → `sing-box check` → 回收孤儿与等端口释放 → spawn。
     /// 返回新世代号。旧内核未停干净则拒绝启动 (与客户端 start 同款守卫)。
     pub fn start(&self, binary: &Path, config: &[u8]) -> Result<u64, String> {
         // 旧内核必须确认停干净
         if !self.stop() {
             return Err("旧内核仍在运行，未启动新内核".to_string());
         }
-        let config_path = self.config_path();
-        crate::services::singbox_engine::cleanup_orphan_cores(&config_path);
-        if !crate::services::singbox_engine::wait_for_loopback_ports(
-            &[
-                crate::services::singbox_engine::MIXED_PORT,
-                crate::services::singbox_engine::CLASH_API_PORT,
-            ],
-            crate::services::singbox_engine::PORT_DRAIN_TIMEOUT,
-        ) {
-            return Err("本地代理端口还在释放上一轮连接，请稍后再试。".to_string());
-        }
 
-        let (config_path, log_path) = {
+        let (config_path, log_path, check_ports) = {
             let mut guard = self.lock();
             guard.intentional_stop = false;
             guard.generation += 1;
-            (guard.config_path.clone(), guard.log_path.clone())
+            (
+                guard.config_path.clone(),
+                guard.log_path.clone(),
+                guard.check_ports.clone(),
+            )
         };
 
         std::fs::create_dir_all(
@@ -138,8 +154,7 @@ impl EngineRunner {
         std::fs::write(&config_path, config)
             .map_err(|e| format!("写入运行时配置失败: {e}"))?;
 
-        // sing-box check -c (同步调用 —— 服务侧没有异步运行时, 直接阻塞本线程即可,
-        // 管道请求处理是每客户端一线程的模型, 不耽误别人)
+        // sing-box check -c (静态校验不绑定端口, 放在端口等待之前使坏配置立刻报错而非空等 60s)
         let check_config = config_path.to_string_lossy().into_owned();
         let mut check_cmd = Command::new(binary);
         configure_hidden_command(&mut check_cmd);
@@ -155,6 +170,17 @@ impl EngineRunner {
                 text.chars().take(200).collect()
             };
             return Err(format!("配置校验未通过：{detail}"));
+        }
+
+        // 校验通过后再清理孤儿内核并等待本地监听端口释放
+        crate::services::singbox_engine::cleanup_orphan_cores(&config_path);
+        if !check_ports.is_empty()
+            && !crate::services::singbox_engine::wait_for_loopback_ports(
+                &check_ports,
+                crate::services::singbox_engine::PORT_DRAIN_TIMEOUT,
+            )
+        {
+            return Err("本地代理端口还在释放上一轮连接，请稍后再试。".to_string());
         }
 
         // 起进程: stdout/stderr → singbox.log (每次截断, 对齐客户端)
@@ -227,17 +253,17 @@ impl EngineRunner {
                 stopped = child.try_wait().ok().flatten().is_some();
             }
         }
+        let check_ports = guard.check_ports.clone();
         drop(guard);
         if stopped && had_process {
             let config_path = self.config_path();
             crate::services::singbox_engine::cleanup_orphan_cores(&config_path);
-            let _ = crate::services::singbox_engine::wait_for_loopback_ports(
-                &[
-                    crate::services::singbox_engine::MIXED_PORT,
-                    crate::services::singbox_engine::CLASH_API_PORT,
-                ],
-                Duration::from_millis(800),
-            );
+            if !check_ports.is_empty() {
+                let _ = crate::services::singbox_engine::wait_for_loopback_ports(
+                    &check_ports,
+                    Duration::from_millis(800),
+                );
+            }
         }
         stopped
     }
@@ -436,6 +462,12 @@ mod winjob {
             CloseHandle(proc);
         }
     }
+
+    pub fn close(job: isize) {
+        unsafe {
+            CloseHandle(job);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -469,7 +501,8 @@ mod tests {
     fn runner_lifecycle_start_stop() {
         let dir = tempfile::tempdir().unwrap();
         let binary = fake_binary(dir.path(), 30_000);
-        let runner = EngineRunner::new(dir.path().join("work"));
+        // 假内核不绑定 2080/19095, 用空待检端口列表避免被宿主机运行中的代理干扰
+        let runner = EngineRunner::new_with_ports(dir.path().join("work"), Vec::new());
         let gen = runner
             .start(&binary, br#"{"log":{},"inbounds":[]}"#)
             .expect("启动应成功");
@@ -501,6 +534,7 @@ mod tests {
             perms.set_mode(0o755);
             std::fs::set_permissions(&binary, perms).unwrap();
         }
+        // 即便宿主机 2080/19095 被占用, 静态 check 失败也必须立即暴露而不空等 60s
         let runner = EngineRunner::new(dir.path().join("work"));
         let err = runner.start(&binary, b"{}").unwrap_err();
         assert!(err.contains("配置校验未通过"), "错误应带校验细节: {err}");
@@ -515,7 +549,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // run 分支 0.3s 后自然退出
         let binary = fake_binary(dir.path(), 300);
-        let runner = EngineRunner::new(dir.path().join("work"));
+        let runner = EngineRunner::new_with_ports(dir.path().join("work"), Vec::new());
         let (tx, rx) = std::sync::mpsc::channel::<i32>();
         let tx = Arc::new(tx);
         runner.set_exit_callback(Arc::new(move |code| {
@@ -531,7 +565,7 @@ mod tests {
     fn runner_stop_suppresses_exit_callback() {
         let dir = tempfile::tempdir().unwrap();
         let binary = fake_binary(dir.path(), 30_000);
-        let runner = EngineRunner::new(dir.path().join("work"));
+        let runner = EngineRunner::new_with_ports(dir.path().join("work"), Vec::new());
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let tx = Arc::new(tx);
         runner.set_exit_callback(Arc::new(move |_| {

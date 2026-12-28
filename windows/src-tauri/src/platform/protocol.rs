@@ -100,7 +100,12 @@ fn strip_arg_quotes(raw: &str) -> &str {
 pub fn find_deep_link_arg(args: &[String]) -> Option<String> {
     args.iter().find_map(|a| {
         let cleaned = strip_arg_quotes(a);
-        if cleaned.len() >= 12 && cleaned[..12].eq_ignore_ascii_case("zeroproxy://") {
+        // 用 get(..12) 而非 [..12]: 参数 (含 args[0] 的 exe 路径, 如 C:\Users\Li张三\...) 可能含
+        // 多字节字符, 第 12 字节落在字符中间时硬切片会 panic (release=abort → 启动即崩)。
+        if cleaned
+            .get(..12)
+            .is_some_and(|p| p.eq_ignore_ascii_case("zeroproxy://"))
+        {
             Some(cleaned.to_string())
         } else {
             None
@@ -358,6 +363,19 @@ mod tests {
             find_deep_link_arg(&["\"ZeroProxy://pair?x=1\"".to_string()]),
             Some("ZeroProxy://pair?x=1".to_string())
         );
+    }
+
+    /// 回归: 含多字节字符的参数 (中文用户名的 exe 路径) 第 12 字节落在字符中间时不得 panic。
+    #[test]
+    fn find_deep_link_arg_survives_multibyte_args() {
+        // "C:\Users\Li" = 11 字节, "张" 占 11..14 → 旧实现 [..12] 切在字符中间直接 panic
+        let exe = r"C:\Users\Li张三\AppData\Local\ZeroProxy\ZeroProxy.exe".to_string();
+        assert_eq!(find_deep_link_arg(&[exe.clone()]), None);
+        assert_eq!(
+            find_deep_link_arg(&[exe, "zeroproxy://pair?x=1".to_string()]),
+            Some("zeroproxy://pair?x=1".to_string())
+        );
+        assert_eq!(find_deep_link_arg(&["你好你好你好你好".to_string()]), None);
     }
 
     #[test]

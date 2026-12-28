@@ -206,7 +206,10 @@ pub fn verify_request(token: &Hmac<Sha256>, request: &Value) -> bool {
     let Some(sig_hex) = map.get("sig").and_then(Value::as_str) else {
         return false;
     };
-    if sig_hex.len() % 2 != 0 {
+    // 必须校验 is_ascii() 与精确长度 (HMAC-SHA256 = 64 hex 字符):
+    // 否则含多字节 UTF-8 字符的偶数长度 sig (如 "你好") 会在 &sig_hex[i..i + 2] 触发
+    // char boundary panic, 在 release(abort) 下直接击溃 SYSTEM 常驻服务。
+    if sig_hex.len() != RPC_KEY_LEN * 2 || !sig_hex.is_ascii() {
         return false;
     }
     let Ok(sig_bytes) = (0..sig_hex.len())
@@ -521,6 +524,11 @@ mod tests {
         req["sig"] = serde_json::json!("");
         assert!(!verify_request(&token, &req));
         req["sig"] = serde_json::json!("zz");
+        assert!(!verify_request(&token, &req));
+        // 回归: 多字节 UTF-8 字符的偶数长度/64字节 sig 不得 panic 击溃 SYSTEM 服务
+        req["sig"] = serde_json::json!("你好");
+        assert!(!verify_request(&token, &req));
+        req["sig"] = serde_json::json!("你".repeat(21) + "a"); // 64 bytes, non-ASCII
         assert!(!verify_request(&token, &req));
     }
 

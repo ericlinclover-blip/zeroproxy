@@ -41,18 +41,19 @@ pub fn quit_app(app: &AppHandle) {
     app.exit(0);
 }
 
-fn tray_context(app: &AppHandle) -> (String, &'static str) {
+fn tray_context(app: &AppHandle) -> (String, &'static str, bool) {
     app.try_state::<crate::state::AppState>()
         .map(|s| {
             let snap = s.snapshot();
-            (snap.lang, snap.phase)
+            (snap.lang, snap.phase, snap.paired)
         })
-        .unwrap_or_else(|| ("zh".to_string(), "unpaired"))
+        .unwrap_or_else(|| ("zh".to_string(), "unpaired", false))
 }
 
 fn menu_labels(app: &AppHandle) -> (String, String, String, String, bool) {
-    let (lang, phase) = tray_context(app);
-    let can_toggle = phase != "unpaired";
+    let (lang, phase, paired) = tray_context(app);
+    // 未配对但处于配对失败 error 态时也应禁用连接切换
+    let can_toggle = paired && phase != "unpaired";
     (
         strings::tray_toggle_for_phase(&lang, phase),
         strings::tray_open(&lang),

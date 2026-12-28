@@ -21,8 +21,38 @@ use crate::services::service_host;
 /// 引擎意外退出事件回调: (退出码, 会话 id)。
 pub type ExitEventCallback = Arc<dyn Fn(i32, String) + Send + Sync>;
 
-/// call() 默认超时 —— start_engine 含服务侧 sing-box check, 给足余量。
+/// call() 默认超时 —— 普通 RPC (ping / status / stop_engine)。
 const CALL_TIMEOUT_SECS: u64 = 20;
+
+/// start_engine RPC 专用超时 —— 覆盖服务端 PORT_DRAIN_TIMEOUT (60s) + sing-box check + spawn。
+const START_ENGINE_TIMEOUT_SECS: u64 = 75;
+
+/// 持有 Windows 命名管道句柄的引用计数守卫:
+/// 仅当最后一个持有者 (Conn / in-flight write / read_loop) 全部退出后才 CloseHandle,
+/// 彻底杜绝 disconnect() 关闭句柄与并发 ReadFile/WriteFile 撞车的 Use-After-Close。
+struct PipeHandle(isize);
+
+impl PipeHandle {
+    #[cfg(windows)]
+    fn new(handle: isize) -> Self {
+        Self(handle)
+    }
+
+    fn raw(&self) -> isize {
+        self.0
+    }
+}
+
+impl Drop for PipeHandle {
+    fn drop(&mut self) {
+        if self.0 != 0 && self.0 != win::INVALID_HANDLE_VALUE {
+            win::cancel_io(self.0);
+            unsafe {
+                win::close_handle(self.0);
+            }
+        }
+    }
+}
 
 pub struct ServiceBridge {
     inner: Arc<BridgeInner>,
@@ -33,6 +63,8 @@ struct BridgeInner {
     token: Mutex<Option<HmacSha256Alias>>,
     /// 当前连接 (None = 未连接)。
     conn: Mutex<Option<Conn>>,
+    /// 串行化重连过程, 防止多线程 (8s probe + 心跳 + 连接) 并发打开/互相顶掉管道。
+    reconnect_lock: Mutex<()>,
     /// 读线程断开标记 (EOF/坏帧流) —— probe/call 据此判断连接已死。
     disconnected: Arc<AtomicBool>,
     /// 当前连接纪元 (conn_id) —— 防旧读线程迟到置位错杀新连接。
@@ -49,7 +81,7 @@ struct BridgeInner {
 }
 
 struct Conn {
-    handle: isize,
+    handle: Arc<PipeHandle>,
     conn_id: u64,
     write_lock: Arc<Mutex<()>>,
     closed: Arc<AtomicBool>,
@@ -114,6 +146,7 @@ impl ServiceBridge {
             inner: Arc::new(BridgeInner {
                 token: Mutex::new(token),
                 conn: Mutex::new(None),
+                reconnect_lock: Mutex::new(()),
                 disconnected: Arc::new(AtomicBool::new(false)),
                 current_conn: AtomicU64::new(0),
                 online: AtomicBool::new(false),
@@ -226,16 +259,39 @@ impl ServiceBridge {
         self.probe_detailed().is_ok()
     }
 
-    /// 同步 RPC (默认超时 CALL_TIMEOUT_SECS)。失败自动重连(并刷新密钥)重试一次。
+    /// 同步 RPC (默认超时 CALL_TIMEOUT_SECS)。非超时失败自动重连(并刷新密钥)重试一次。
     pub fn call(&self, method: &str, args: Value) -> Result<Value, String> {
-        match self.call_once(method, args.clone(), CALL_TIMEOUT_SECS) {
+        self.call_with_timeout(method, args, CALL_TIMEOUT_SECS, true)
+    }
+
+    fn call_with_timeout(
+        &self,
+        method: &str,
+        args: Value,
+        timeout_secs: u64,
+        retry_on_timeout: bool,
+    ) -> Result<Value, String> {
+        match self.call_once(method, args.clone(), timeout_secs) {
             Ok(v) => Ok(v),
             Err(first) => {
+                if !retry_on_timeout && first.contains("服务应答超时") {
+                    return Err(first);
+                }
                 self.disconnect();
                 // 服务重装可能轮换密钥文件, 重连前清缓存重读一次
                 *self.inner.token.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                self.call_once(method, args, CALL_TIMEOUT_SECS)
-                    .map_err(|_| first)
+                self.call_once(method, args, timeout_secs)
+                    .map_err(|second| {
+                        // 重连后若收到明确的服务端业务错误 (而非底层传输/超时错误), 优先暴露真实原因
+                        let second_is_transport = second.contains("管道")
+                            || second.contains("服务应答超时")
+                            || second.contains("连接");
+                        if second_is_transport {
+                            first
+                        } else {
+                            second
+                        }
+                    })
             }
         }
     }
@@ -255,9 +311,12 @@ impl ServiceBridge {
     }
 
     pub fn start_engine(&self, config_b64: &str, session: &str) -> Result<u64, String> {
-        let v = self.call(
+        // start_engine 含服务端端口 drain + sing-box check, 给足超时且不在超时时盲目二次启动
+        let v = self.call_with_timeout(
             rpc::M_START_ENGINE,
             json!({ "config_b64": config_b64, "session": session }),
+            START_ENGINE_TIMEOUT_SECS,
+            false,
         )?;
         v.get("generation")
             .and_then(Value::as_u64)
@@ -289,7 +348,14 @@ impl ServiceBridge {
         // 写帧 (Overlapped WriteFile, 与 read_loop 的 Overlapped ReadFile 并行无死锁, P0-04)
         {
             let write_guard = conn.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if let Err(err) = win::write_all(conn.handle, &frame) {
+            if conn.closed.load(Ordering::SeqCst)
+                || self.inner.current_conn.load(Ordering::SeqCst) != conn.conn_id
+            {
+                drop(write_guard);
+                self.forget_pending(&conn, id);
+                return Err("连接已关闭 (陈旧帧丢弃)".to_string());
+            }
+            if let Err(err) = win::write_all(conn.handle.raw(), &frame) {
                 drop(write_guard);
                 self.forget_pending(&conn, id);
                 return Err(format!("管道写入失败 (err {err})"));
@@ -344,7 +410,25 @@ impl ServiceBridge {
         {
             let guard = self.inner.conn.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(conn) = guard.as_ref() {
-                if !self.inner.disconnected.load(Ordering::SeqCst) {
+                if !self.inner.disconnected.load(Ordering::SeqCst)
+                    && !conn.closed.load(Ordering::SeqCst)
+                {
+                    return Ok(clone_conn(conn));
+                }
+            }
+        }
+        // 串行化重连 + 锁内复查, 避免多线程同时建连互相覆盖旧连接
+        let _reconn = self
+            .inner
+            .reconnect_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        {
+            let guard = self.inner.conn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(conn) = guard.as_ref() {
+                if !self.inner.disconnected.load(Ordering::SeqCst)
+                    && !conn.closed.load(Ordering::SeqCst)
+                {
                     return Ok(clone_conn(conn));
                 }
             }
@@ -395,17 +479,19 @@ impl ServiceBridge {
             let conn_id = self.inner.next_id.fetch_add(1, Ordering::SeqCst) + 1;
             self.inner.current_conn.store(conn_id, Ordering::SeqCst);
             self.inner.disconnected.store(false, Ordering::SeqCst);
+            let pipe_handle = Arc::new(PipeHandle::new(handle));
+            let closed = Arc::new(AtomicBool::new(false));
             let conn = Conn {
-                handle,
+                handle: Arc::clone(&pipe_handle),
                 conn_id,
                 write_lock: Arc::new(Mutex::new(())),
-                closed: Arc::new(AtomicBool::new(false)),
+                closed: Arc::clone(&closed),
                 pending: Arc::new(Mutex::new(std::collections::HashMap::new())),
             };
             let pending = Arc::clone(&conn.pending);
             let inner = Arc::clone(&self.inner);
             std::thread::spawn(move || {
-                read_loop(handle, pending, inner, conn_id);
+                read_loop(pipe_handle, closed, pending, inner, conn_id);
             });
             *self.inner.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(conn);
             Ok(())
@@ -425,12 +511,9 @@ impl ServiceBridge {
             .take();
         if let Some(conn) = old {
             conn.closed.store(true, Ordering::SeqCst);
-            // P0-04: 关闭客户端句柄前先 CancelIoEx 唤醒挂起的 Overlapped ReadFile,
-            // 并移除对客户端非法的服务端 API DisconnectNamedPipe 调用。
-            win::cancel_io(conn.handle);
-            unsafe {
-                win::close_handle(conn.handle);
-            }
+            // P0-04 + 句柄生命周期守卫: 仅 CancelIoEx 立即唤醒挂起的 Overlapped ReadFile/WriteFile,
+            // 真正的 CloseHandle 交由 Arc<PipeHandle> 在所有并发线程退出后自动执行, 杜绝 Use-After-Close。
+            win::cancel_io(conn.handle.raw());
             let mut pending = conn.pending.lock().unwrap_or_else(|e| e.into_inner());
             for (_, tx) in pending.drain() {
                 drop(tx);
@@ -442,7 +525,7 @@ impl ServiceBridge {
 
 fn clone_conn(conn: &Conn) -> Conn {
     Conn {
-        handle: conn.handle,
+        handle: Arc::clone(&conn.handle),
         conn_id: conn.conn_id,
         write_lock: Arc::clone(&conn.write_lock),
         closed: Arc::clone(&conn.closed),
@@ -452,7 +535,8 @@ fn clone_conn(conn: &Conn) -> Conn {
 
 #[cfg(windows)]
 fn read_loop(
-    handle: isize,
+    handle: Arc<PipeHandle>,
+    closed: Arc<AtomicBool>,
     pending: Arc<Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>>>,
     inner: Arc<BridgeInner>,
     epoch: u64,
@@ -460,7 +544,10 @@ fn read_loop(
     let mut reader = rpc::FrameReader::new();
     let mut buf = vec![0u8; 65536];
     loop {
-        let Ok(read) = rpc::win_pipe::overlapped_read(handle, &mut buf) else {
+        if closed.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(read) = rpc::win_pipe::overlapped_read(handle.raw(), &mut buf) else {
             break;
         };
         if read == 0 {
@@ -509,7 +596,8 @@ fn read_loop(
 #[cfg(not(windows))]
 #[allow(dead_code)]
 fn read_loop(
-    _handle: isize,
+    _handle: Arc<PipeHandle>,
+    _closed: Arc<AtomicBool>,
     _pending: Arc<Mutex<std::collections::HashMap<u64, std::sync::mpsc::Sender<Value>>>>,
     _inner: Arc<BridgeInner>,
     _epoch: u64,

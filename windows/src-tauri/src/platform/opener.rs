@@ -67,10 +67,14 @@ pub fn launch_installer(path: &Path) -> Result<(), String> {
     if !is_exe {
         return Err("更新安装包必须是 .exe 文件".to_string());
     }
-    // 魔数校验: 必须是合法 Windows PE 可执行文件 ("MZ")
-    let head = std::fs::read(path)
-        .map_err(|e| format!("读取更新安装包失败: {e}"))?;
-    if head.len() < 1024 || &head[..2] != b"MZ" {
+    // 魔数校验: 仅读元数据与前 2 字节校验合法 Windows PE ("MZ"), 避免将数十 MB 安装包整块读入内存
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("读取更新安装包信息失败: {e}"))?;
+    let mut head = [0u8; 2];
+    let read_ok = std::fs::File::open(path)
+        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+        .is_ok();
+    if meta.len() < 1024 || !read_ok || &head != b"MZ" {
         return Err("下载的安装包校验失败（文件损坏或非有效安装程序）".to_string());
     }
     let s = path
