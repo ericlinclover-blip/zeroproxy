@@ -43,8 +43,7 @@ fn busy_guard(state: &AppState, lang: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 三入口共用出口。成功 → Disconnected 并自动连接; 失败 → Error; 被解绑 → Unpaired。
-/// P1-30: 纳入 ConnectionController::op_lock 串行化, 重配对与 Revoked 均同步清理旧 cached-singbox.json。
+/// 三入口共用出口。原子预检 + 切换 + 失败自动回滚 (与 Mac 客户端语义严格对齐)。
 pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), String> {
     let state = app.state::<AppState>();
     let lang = current_lang(&app);
@@ -55,8 +54,76 @@ pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), 
     };
     busy_guard(&state, &lang)?;
 
-    // 若当前已有活动连接, 先确认停干净再换凭据。停不干净就中止配对，避免两套内核抢 2080。
-    if state.current_phase().is_active() {
+    let previous_cred = state.current_credential();
+    let previous_cached = ctl.as_ref().and_then(|c| c.read_cached_config_snapshot());
+    let was_active = state.current_phase().is_active();
+    let mode = *state.routing_mode.lock().unwrap();
+    let exit_mode = state.exit_mode.lock().unwrap().clone();
+
+    state.set_phase(&app, ConnectionPhase::Pairing);
+
+    // 阶段 1 原子预检：不断开旧连接也不覆写 DPAPI，先完成新面板配对与配置拉取。
+    let new_cred = match do_pair_only(&ticket).await {
+        Ok(c) => c,
+        Err(PanelError::Revoked) if previous_cred.is_none() => {
+            if let Some(c) = ctl.as_ref() {
+                c.clear_cached_config();
+                c.bump_credential_generation();
+                c.reset_per_panel_state();
+            }
+            let _ = credential_store::clear();
+            state.set_credential(None);
+            state.set_phase(&app, ConnectionPhase::Unpaired);
+            state.set_notice(&app, strings::unbound_remotely(&lang));
+            return Ok(());
+        }
+        Err(e) => {
+            let reason = e.message();
+            if let Some(prev) = previous_cred {
+                state.set_phase(
+                    &app,
+                    if was_active {
+                        ConnectionPhase::Connected
+                    } else {
+                        ConnectionPhase::Disconnected
+                    },
+                );
+                let msg = switch_kept_notice(&lang, &ticket.domain, &prev.domain, &reason);
+                state.set_notice(&app, msg.clone());
+                return Err(msg);
+            }
+            state.set_phase(&app, ConnectionPhase::Error(reason.clone()));
+            return Err(reason);
+        }
+    };
+
+    let prefetched_cfg = match PanelClient::new(new_cred.insecure_tls)
+        .fetch_singbox_config(&new_cred, mode, &exit_mode)
+        .await
+    {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            let reason = e.message();
+            if let Some(prev) = previous_cred {
+                state.set_phase(
+                    &app,
+                    if was_active {
+                        ConnectionPhase::Connected
+                    } else {
+                        ConnectionPhase::Disconnected
+                    },
+                );
+                let msg = switch_kept_notice(&lang, &new_cred.domain, &prev.domain, &reason);
+                state.set_notice(&app, msg.clone());
+                return Err(msg);
+            }
+            state.set_phase(&app, ConnectionPhase::Error(reason.clone()));
+            return Err(reason);
+        }
+    };
+
+    // 阶段 2 切换：旧连接停干净后再落盘新凭据与配置。
+    if was_active {
         if let Some(c) = ctl.as_ref() {
             if !c.disconnect_locked_silent(&app) {
                 let msg = if lang == "en" {
@@ -64,54 +131,101 @@ pub async fn submit_ticket(app: AppHandle, ticket: PairingTicket) -> Result<(), 
                 } else {
                     "当前连接未能停干净，请断开后再重新绑定。".to_string()
                 };
+                if let Some(prev) = previous_cred {
+                    let full = switch_kept_notice(&lang, &new_cred.domain, &prev.domain, &msg);
+                    state.set_notice(&app, full.clone());
+                    return Err(full);
+                }
                 return Err(msg);
             }
         }
     }
 
-    state.set_phase(&app, ConnectionPhase::Pairing);
-
-    match do_pair(&ticket).await {
-        Ok(credential) => {
-            let domain = credential.domain.clone();
-            // P1-30: 清理旧面板遗留的 cached-singbox.json, 防止新面板首拉超时误连旧面板
-            if let Some(c) = ctl.as_ref() {
-                c.clear_cached_config();
-            }
-            state.set_credential(Some(credential));
+    if let Err(e) = credential_store::save(&new_cred) {
+        let reason = format!("凭据写入失败: {e}");
+        if let Some(prev) = previous_cred {
+            let _ = credential_store::save(&prev);
+            state.set_credential(Some(prev.clone()));
             state.set_phase(&app, ConnectionPhase::Disconnected);
-            state.set_notice(&app, strings::paired(&lang, &domain));
-            drop(_op_guard);
-            // Mac 对齐: pair(autoConnect: true) —— 配对成功即自动连接。
-            if state.current_credential().is_some() {
-                let app_bg = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
-                        ctl.connect(&app_bg).await;
-                    }
-                });
+            let msg = switch_rolled_back_notice(&lang, &new_cred.domain, &prev.domain, &reason);
+            state.set_notice(&app, msg.clone());
+            return Err(msg);
+        }
+        state.set_phase(&app, ConnectionPhase::Error(reason.clone()));
+        return Err(reason);
+    }
+
+    let target_domain = new_cred.domain.clone();
+    if let Some(c) = ctl.as_ref() {
+        c.clear_cached_config();
+        c.write_cached_config_snapshot(&prefetched_cfg);
+        c.bump_credential_generation();
+        c.reset_per_panel_state();
+    }
+    state.set_credential(Some(new_cred));
+    state.set_phase(&app, ConnectionPhase::Disconnected);
+
+    // 阶段 3 持锁自动连接新面板；建连失败时自动回滚到旧面板凭据与连接。
+    if let Some(c) = ctl.as_ref() {
+        let connected = c.connect_locked_with_prefetched(&app, Some(prefetched_cfg)).await;
+        if connected {
+            state.set_notice(&app, strings::paired(&lang, &target_domain));
+            return Ok(());
+        }
+        let fail_reason = match state.current_phase() {
+            ConnectionPhase::Error(m) => m,
+            _ => if lang == "en" {
+                "Failed to connect to target panel".to_string()
+            } else {
+                "连接目标面板失败".to_string()
+            },
+        };
+        if let Some(prev) = previous_cred {
+            let _ = credential_store::save(&prev);
+            if let Some(ref old_cfg) = previous_cached {
+                c.write_cached_config_snapshot(old_cfg);
             }
-            Ok(())
-        }
-        // 面板回 403「凭据」: 该设备已被解绑 —— 清掉本地凭据与旧配置缓存, 回到未配对。
-        Err(PanelError::Revoked) => {
-            if let Some(c) = ctl.as_ref() {
-                c.clear_cached_config();
+            state.set_credential(Some(prev.clone()));
+            c.bump_credential_generation();
+            c.reset_per_panel_state();
+            if was_active {
+                let restored = c.connect_locked_with_prefetched(&app, previous_cached).await;
+                let msg = switch_rolled_back_notice(&lang, &target_domain, &prev.domain, &fail_reason);
+                if !restored {
+                    state.set_phase(&app, ConnectionPhase::Error(msg.clone()));
+                }
+                state.set_notice(&app, msg.clone());
+                return Err(msg);
             }
-            let _ = credential_store::clear();
-            state.set_credential(None);
-            state.set_phase(&app, ConnectionPhase::Unpaired);
-            state.set_notice(&app, strings::unbound_remotely(&lang));
-            Ok(())
+            state.set_phase(&app, ConnectionPhase::Disconnected);
+            let msg = switch_rolled_back_notice(&lang, &target_domain, &prev.domain, &fail_reason);
+            state.set_notice(&app, msg.clone());
+            return Err(msg);
         }
-        Err(e) => {
-            state.set_phase(&app, ConnectionPhase::Error(e.message()));
-            Err(e.message())
-        }
+        return Err(fail_reason);
+    }
+
+    state.set_notice(&app, strings::paired(&lang, &target_domain));
+    Ok(())
+}
+
+fn switch_kept_notice(lang: &str, target: &str, kept: &str, reason: &str) -> String {
+    if lang == "en" {
+        format!("Switch to {target} failed ({reason}) · kept {kept}")
+    } else {
+        format!("切换至 {target} 失败（{reason}），已保持当前 {kept}")
     }
 }
 
-async fn do_pair(ticket: &PairingTicket) -> Result<DeviceCredential, PanelError> {
+fn switch_rolled_back_notice(lang: &str, target: &str, restored: &str, reason: &str) -> String {
+    if lang == "en" {
+        format!("Switch to {target} failed ({reason}) · rolled back to {restored}")
+    } else {
+        format!("切换至 {target} 失败（{reason}），已自动回滚至 {restored}")
+    }
+}
+
+async fn do_pair_only(ticket: &PairingTicket) -> Result<DeviceCredential, PanelError> {
     let client = PanelClient::new(ticket.insecure_tls);
     let mut credential = client
         .pair(
@@ -127,8 +241,6 @@ async fn do_pair(ticket: &PairingTicket) -> Result<DeviceCredential, PanelError>
     if credential.config_rev.is_empty() {
         credential.config_rev = "initial".to_string();
     }
-    credential_store::save(&credential)
-        .map_err(|e| PanelError::Transport(format!("凭据写入失败: {e}")))?;
     Ok(credential)
 }
 
@@ -207,5 +319,13 @@ mod tests {
             }
             assert_ne!(parse_err(err, "zh"), parse_err(err, "en"));
         }
+    }
+
+    #[test]
+    fn switch_rollback_notices_include_target_and_restored_domains() {
+        let zh_kept = switch_kept_notice("zh", "hk.i3.pub", "us.i3.pub", "timeout");
+        assert!(zh_kept.contains("hk.i3.pub") && zh_kept.contains("us.i3.pub") && zh_kept.contains("timeout"));
+        let en_rb = switch_rolled_back_notice("en", "hk.i3.pub", "us.i3.pub", "bad config");
+        assert!(en_rb.contains("hk.i3.pub") && en_rb.contains("us.i3.pub") && en_rb.contains("bad config"));
     }
 }

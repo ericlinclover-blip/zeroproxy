@@ -311,13 +311,20 @@ function chainExitCard(d, ex, c) {
       (ex.grants || []).length
         ? `<div class="mt-2">${(ex.grants || [])
             .map(
-              (g) => `<div class="kv">
-                <span><b>${esc(g.name)}</b> <span class="mono muted">${esc(g.credential || "")}…</span></span>
-                <span class="row">
-                  <button class="btn ghost small" data-grant-copy="${escAttr(g.id)}">复制</button>
-                  <button class="btn ghost small" data-grant-rotate="${escAttr(g.id)}">轮换</button>
-                  <button class="btn ghost small danger" data-grant-del="${escAttr(g.id)}">吊销</button>
-                </span>
+              (g) => `<div class="grant-item mt-2" data-grant-id="${escAttr(g.id)}">
+                <div class="kv">
+                  <span><b>${esc(g.name)}</b> <span class="mono muted">${esc(g.credential || "")}…</span></span>
+                  <span class="row">
+                    <button class="btn ghost small" data-grant-copy="${escAttr(g.id)}">复制</button>
+                    <button class="btn ghost small" data-grant-rotate="${escAttr(g.id)}">轮换</button>
+                    <button class="btn ghost small danger" data-grant-del="${escAttr(g.id)}">吊销</button>
+                  </span>
+                </div>
+                ${
+                  g.code
+                    ? `<div class="qr-link mono mt-1" data-grant-code="${escAttr(g.id)}" title="点击复制或直接选中该入口独立配对码">${esc(g.code)}</div>`
+                    : ""
+                }
               </div>`
             )
             .join("")}</div>`
@@ -542,6 +549,10 @@ function bindChainExit(ex, c) {
   const grants = ex.grants || [];
   document.querySelectorAll("[data-grant-copy]").forEach((el) => {
     const g = grants.find((x) => x.id === el.dataset.grantCopy);
+    if (g) el.onclick = () => copyText(g.code || "");
+  });
+  document.querySelectorAll("[data-grant-code]").forEach((el) => {
+    const g = grants.find((x) => x.id === el.dataset.grantCode);
     if (g) el.onclick = () => copyText(g.code || "");
   });
   document.querySelectorAll("[data-grant-rotate]").forEach((el) => {

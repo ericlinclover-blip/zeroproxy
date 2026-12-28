@@ -794,12 +794,12 @@ def test_groups_carry_entry_health_judgement() -> Any:  # noqa: ANN401
     landing = groups[share_links.G_LANDING]
     assert landing["type"] == "select", "落地组钉住默认出口, 不按延迟或 fallback 自动换 IP"  # noqa: S101
     assert landing["proxies"][:2] == ["ZeroProxy 链式 · 美国", "ZeroProxy 链式 · 香港"]  # noqa: S101
-    assert landing["proxies"][-1] == share_links.G_SELECT  # noqa: S101
+    assert landing["proxies"][-1] == share_links.G_ENTRY  # noqa: S101
 
-    # 只有一条链: 没有选择余地, 保持 select, 行为与从前完全一致
+    # 只有一条链: 没有选择余地, 保持 select, 末尾兜底为纯入口池 🚪 入口服务器 (无环)
     one = {g["name"]: g for g in share_links._groups_for(["ZeroProxy 链式 · 美国"], "smart")}  # noqa: SLF001
     assert one[share_links.G_LANDING]["type"] == "select"  # noqa: S101
-    assert one[share_links.G_LANDING]["proxies"][-1] == share_links.G_SELECT  # noqa: S101
+    assert one[share_links.G_LANDING]["proxies"][-1] == share_links.G_ENTRY  # noqa: S101
 
     # 没有任何链式节点: 兜底成员必须是"节点选择", 否则组会空掉 (mihomo 直接拒绝加载)
     none = {g["name"]: g for g in share_links._groups_for(["ZeroProxy VLESS Reality"], "smart")}  # noqa: SLF001

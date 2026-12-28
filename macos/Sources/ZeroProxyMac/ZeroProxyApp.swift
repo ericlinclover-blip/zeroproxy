@@ -19,10 +19,20 @@ final class AppCoordinator {
     func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let win = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.title == "ZeroProxy" }) {
+            if win.isMiniaturized {
+                win.deminiaturize(nil)
+            }
             win.makeKeyAndOrderFront(nil)
         } else {
             openMainWindowHandler?()
         }
+    }
+
+    /// 统一深链 / .zpconnect 入口：AppDelegate.application(_:open:) 与 SwiftUI .onOpenURL 双通道均汇入此处，
+    /// 由 ConnectionController 内部去重，确保运行中跨面板一键切换绝不漏接、也不重复消耗一次性配对码。
+    func handleIncomingURL(_ url: URL) {
+        showMainWindow()
+        controller.handleIncomingURL(url)
     }
 }
 
@@ -39,9 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         Task { @MainActor in
-            AppCoordinator.shared.showMainWindow()
             for url in urls {
-                AppCoordinator.shared.controller.handleIncomingURL(url)
+                AppCoordinator.shared.handleIncomingURL(url)
             }
         }
     }
@@ -122,7 +131,11 @@ struct ZeroProxyMacApp: App {
                         openWindow(id: "main")
                     }
                 }
+                .onOpenURL { url in
+                    AppCoordinator.shared.handleIncomingURL(url)
+                }
         }
+        .handlesExternalEvents(matching: ["*"])
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
 

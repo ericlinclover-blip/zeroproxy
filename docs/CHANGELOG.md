@@ -6183,3 +6183,17 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - **设备管理与下载闭环**: Mac / Windows 已绑定列表补齐出口模式、分流模板（含 `precision`）、独立凭据、改名与解绑，解绑弹窗按设备类型区分文案，非 Mac/Windows 桌面端及已绑定手机均补齐兜底展示不再隐身；Mac / Windows 配对码自动轮询完成即时刷新收起；Mac 卡片补充 Intel (`amd64`) DMG 下载与 `amd64 zip` 预热；安装包下载升级为 `?prepare=1` 校验 + 浏览器原生流式下载；全量补齐中英文词典并通过 `test_i18n_guard`。
 - **测试**: 新增 `test_exit_modes.py`（6 项端到端回归，含 Node.js 实跑深链注入校验）与更新 `client_profiles_check.cjs`；门禁 `pytest` 1113 / `cargo` 145 / `swift` 73 / `go` / `ruff` / `mypy` / `i18n_guard` 全绿。
 - **版本**: 面板 5.8.0 → **5.8.1**；Mac 客户端 1.3.22 → **1.3.23**；Windows 客户端 1.0.14 → **1.0.15**；路由器脚本 1.4.72 → **1.4.73**；zpcore 1.4.4 → **1.4.5**；`SHA256SUMS` 重生成。
+
+### 8.243 v5.8.2: 链式 sing-box 循环依赖修复、多面板双向一键切换原子回滚与独立入口授权可读性升级 (Mac 1.3.24 / Windows 1.0.16) (2026-12-28)
+- **修复链式代理下 `sing-box 1.14+` 拒启（`share_links.py`）**:
+  - `v5.8.1` 启用链式代理后，`🚀 节点选择` 与 `🌍 落地节点` 互相引用形成 2 环，触发 `sing-box 1.14.10` 静态环检测 `FATAL circular outbound dependency: 🚀 节点选择 -> 🌍 落地节点 -> 🚀 节点选择`，导致 Mac / Windows / iOS / Android sing-box 接入带链式代理的入口面板后无法启动。
+  - 从 Clash / OpenWrt 骨架 / sing-box 的 `🌍 落地节点` 成员中移除对 `🚀 节点选择` 的回指（保留全部链式落地节点与 `🚪 入口服务器` 自由互切），全部分流模板（`smart`/`precision`/`global`/`direct`）× 出口模式（默认/`entry`/`smart`/`landing`）共 16 组均通过 DFS 无环断言与真实 `sing-box 1.14.10 check`。
+- **修复 Mac (`1.3.24`) & Windows (`1.0.16`) 运行中多面板双向一键切换与原子回滚（`ZeroProxyApp.swift`, `ConnectionController.swift`, `SingBoxEngine.swift`, `ThemeSystem.swift`, `connection_controller.rs`, `pairing_flow.rs`）**:
+  - **双通道深链接收与去重**: `ZeroProxyApp.swift` 在 SwiftUI `Window("ZeroProxy", id: "main")` 补齐 `.onOpenURL` 与 `.handlesExternalEvents(matching: ["*"])`（兼容最小化窗口自动恢复），与 `AppDelegate.application(_:open:)` 双通道汇入 `ConnectionController` 并经 `IncomingTicketDeduplicator`（10s 窗口）去重，彻底解决运行中收到新面板 `zeroproxy://` 深链无响应或重复消费一次性配对码问题；新增 `client.log`（0600，256KB 轮转）记录深链到达、切换、预检、回滚全链路证据。
+  - **原子预检 + 明确报错 + 自动回滚**: 切换面板前先完成新面板 `/c/pair`、拉配置与 `SingBoxEngine.validateConfig()`（临时文件执行 `sing-box check`），预检失败时旧连接与 Keychain 零中断保留并明确报错；切过旧连接后若新面板建连失败，自动将 Keychain / DPAPI、缓存配置与单面板同步状态原子回滚至旧面板并恢复连接，同时给出明确错误与回滚横幅（7.5s 驻留）；切换成功直接复用预检配置避免二次拉取 `/c/sub/` 并立即上报心跳让新面板 1 秒内变绿。
+  - **心跳凭据代际防护与状态清零**: 新增 `credentialGeneration` / `HeartbeatCredentialGuard`（Windows 对等 `credential_generation`），丢弃跨面板切换后旧面板在途心跳回包与延迟 `403 revoked`，杜绝旧面板心跳将 Keychain 覆写回旧凭据；切换/解绑统一重置 `lastStructuralRev`、`lastAppliedHintEpoch`、`lastEffectiveExit`、`lastDefaultChain`、`lastHasChain`、`pendingExitPush` 与更新提示状态。
+- **面板唤起交互与独立入口授权可读性升级（`clients.js`, `chain.js`, `i18n-dict.js`）**:
+  - `clients.js` `connectMacApp()` 改用隐藏 `<a href>` 唤起并监听 `blur`/`visibilitychange` 交接，未弹出时给出明确兜底指引；重新绑定已有设备时只要一次性配对码已被消费即即时刷新提示绑定完成。
+  - `chain.js` 落地端「多入口独立授权」为每条独立授权直接渲染页面可读、可点选复制的完整配对码元素（`div.qr-link.mono[data-grant-code]`），解决原仅剪贴板复制导致页面不可读与自动化无法直接填入的问题；补齐对应中英词典。
+- **测试**: 新增 `MultiPanelSwitchTests.swift`（5 项）、Rust 2 项、Python 2 项（含全组合无环 + 真实 `sing-box 1.14.10 check` + `data-grant-code` / `connectMacApp` 回归）。
+- **版本**: 面板 5.8.1 → **5.8.2**；Mac 客户端 1.3.23 → **1.3.24**；Windows 客户端 1.0.15 → **1.0.16**；路由器脚本 **1.4.73** / zpcore **1.4.5** 不变；`SHA256SUMS` 重生成。

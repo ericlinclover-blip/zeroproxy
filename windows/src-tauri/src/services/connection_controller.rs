@@ -157,6 +157,8 @@ pub struct ConnectionController {
     last_default_chain: Mutex<String>,
     last_has_chain: AtomicBool,
     pending_exit_push: Mutex<Option<String>>,
+    /// 每次切换/回滚/解绑凭据自增，拦截旧面板在途心跳覆盖新凭据或误触发解绑。
+    credential_generation: AtomicU64,
 }
 
 impl ConnectionController {
@@ -190,6 +192,7 @@ impl ConnectionController {
             last_default_chain: Mutex::new(String::new()),
             last_has_chain: AtomicBool::new(false),
             pending_exit_push: Mutex::new(None),
+            credential_generation: AtomicU64::new(0),
         };
 
         // 流量回调: sing-box traffic WS 帧 {up,down} → 遥测 + 推前端。
@@ -374,6 +377,43 @@ impl ConnectionController {
         let _ = std::fs::remove_file(self.cached_config_path());
     }
 
+    pub fn read_cached_config_snapshot(&self) -> Option<Vec<u8>> {
+        self.read_cached_config()
+    }
+
+    pub fn write_cached_config_snapshot(&self, data: &[u8]) {
+        self.write_cached_config(data);
+    }
+
+    /// 跨面板切换/回滚/解绑时递增凭据代际，确保旧面板在途心跳无法覆写新凭据。
+    pub fn bump_credential_generation(&self) -> u64 {
+        self.credential_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// 切换面板或解绑时重置单面板同步状态，防止旧面板 structural_rev / ai_hint / exit 状态串味。
+    pub fn reset_per_panel_state(&self) {
+        *self.last_structural_rev.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
+        *self.last_applied_hint_epoch.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        *self.last_effective_exit.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
+        *self.last_default_chain.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
+        self.last_has_chain.store(false, Ordering::Relaxed);
+        *self.pending_exit_push.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.available_update_sha256.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.available_update_manifest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.available_update_manifest_path.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// 调用方已持 op_lock 时直接连接 (用于跨面板原子切换，失败返回 false 供调用方回滚)。
+    pub async fn connect_locked_with_prefetched(&self, app: &AppHandle, prefetched: Option<Vec<u8>>) -> bool {
+        if let Some(ref data) = prefetched {
+            if !data.is_empty() {
+                self.write_cached_config(data);
+            }
+        }
+        self.connect_internal(app).await;
+        app.state::<AppState>().current_phase() == ConnectionPhase::Connected
+    }
+
     /// P1-30: 供配对流程获取统一操作锁, 防止配对与连接/断开/解绑并发踩踏。
     pub async fn lock_op(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.op_lock.lock().await
@@ -392,6 +432,8 @@ impl ConnectionController {
         self.clear_cached_config();
         let _ = credential_store::clear();
         state.set_credential(None);
+        self.bump_credential_generation();
+        self.reset_per_panel_state();
         state.set_phase(app, ConnectionPhase::Unpaired);
         let lang = self.lang(app);
         self.show_notice(app, strings::unbound_remotely(&lang));
@@ -654,6 +696,8 @@ impl ConnectionController {
         let state = app.state::<AppState>();
         let _ = credential_store::clear();
         state.set_credential(None);
+        self.bump_credential_generation();
+        self.reset_per_panel_state();
         state.set_phase(app, ConnectionPhase::Unpaired);
         let lang = self.lang(app);
         self.show_notice(app, strings::unbound_remotely(&lang));
@@ -932,6 +976,8 @@ impl ConnectionController {
         let _ = credential_store::clear();
         let _ = std::fs::remove_file(self.cached_config_path());
         state.set_credential(None);
+        self.bump_credential_generation();
+        self.reset_per_panel_state();
         {
             let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
             *t = TelemetryState::default();
@@ -1230,10 +1276,20 @@ impl ConnectionController {
         let Some(mut cred) = state.current_credential() else {
             return;
         };
+        let sent_gen = self.credential_generation.load(Ordering::SeqCst);
+        let sent_device_id = cred.device_id.clone();
         let takeover = *state.takeover_mode.lock().unwrap();
         let actual = state.current_phase() == ConnectionPhase::Connected && self.engine.is_running();
         let node_metrics = if actual {
             let (node, latency, metrics) = self.engine.query_node_metrics().await;
+            if !credential_generation_matches(
+                sent_gen,
+                &sent_device_id,
+                self.credential_generation.load(Ordering::SeqCst),
+                state.current_credential().as_ref().map(|c| c.device_id.as_str()),
+            ) {
+                return;
+            }
             {
                 let mut t = self.telemetry.lock().unwrap_or_else(|e| e.into_inner());
                 t.active_node = node;
@@ -1277,14 +1333,32 @@ impl ConnectionController {
         {
             Ok(r) => r,
             Err(PanelError::Revoked) => {
-                // P1-30: 必须持 op_lock 串行拆代理+停核+清缓存与凭据, 防止与连接/重载并发踩踏
+                // P1-30: 必须持 op_lock 串行拆代理+停核+清缓存与凭据, 并复核代际防旧面板误清
                 let _guard = self.op_lock.lock().await;
+                if !credential_generation_matches(
+                    sent_gen,
+                    &sent_device_id,
+                    self.credential_generation.load(Ordering::SeqCst),
+                    state.current_credential().as_ref().map(|c| c.device_id.as_str()),
+                ) {
+                    return;
+                }
                 self.handle_revoked_locked(app);
                 return;
             }
             // 瞬时错误静默 —— 下次心跳自动重试 (对齐 Mac)。
             Err(_) => return,
         };
+
+        // 凭据代际校验：跨面板切换后旧面板在途心跳回包必须直接丢弃，绝不覆写新凭据。
+        if !credential_generation_matches(
+            sent_gen,
+            &sent_device_id,
+            self.credential_generation.load(Ordering::SeqCst),
+            state.current_credential().as_ref().map(|c| c.device_id.as_str()),
+        ) {
+            return;
+        }
 
         if exit_push.is_some() {
             let mut push = self
@@ -1670,6 +1744,16 @@ fn disable_proxy_or_log() {
     }
 }
 
+/// 凭据代际校验纯函数：判断在途心跳是否仍属于当前绑定设备。
+pub fn credential_generation_matches(
+    sent_gen: u64,
+    sent_device_id: &str,
+    current_gen: u64,
+    current_device_id: Option<&str>,
+) -> bool {
+    sent_gen == current_gen && current_device_id == Some(sent_device_id)
+}
+
 /// 前端命令字符串 → 枚举 (容忍 serde 名与 report 名两种写法)。
 pub fn parse_exit_mode(s: &str) -> Option<String> {
     match s.trim() {
@@ -1755,6 +1839,14 @@ mod tests {
         assert_eq!(v.rate_history.len(), RATE_HISTORY_LEN);
         assert!(v.rate_history.iter().all(|x| *x == 0));
         assert_eq!(v.connected_secs, None);
+    }
+
+    #[test]
+    fn credential_generation_guard_blocks_stale_panel_heartbeat() {
+        assert!(credential_generation_matches(2, "dv-hk", 2, Some("dv-hk")));
+        assert!(!credential_generation_matches(1, "dv-us", 2, Some("dv-hk")));
+        assert!(!credential_generation_matches(2, "dv-us", 2, Some("dv-hk")));
+        assert!(!credential_generation_matches(1, "dv-us", 1, None));
     }
 
     #[test]

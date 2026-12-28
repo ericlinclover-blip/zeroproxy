@@ -3,9 +3,57 @@ import Combine
 import Foundation
 import SwiftUI
 
+/// 10 秒窗口内对同一 `(panelURL, code)` 去重，防止 `AppDelegate.application(_:open:)` 与 SwiftUI `.onOpenURL`
+/// 同时投递同一条 `zeroproxy://` 深链时重复消耗一次性配对码。
+struct IncomingTicketDeduplicator {
+    private var seen: [String: Date] = [:]
+    let window: TimeInterval
+
+    init(window: TimeInterval = 10.0) {
+        self.window = window
+    }
+
+    mutating func shouldAccept(_ ticket: PairingTicket, now: Date = Date()) -> Bool {
+        let key = "\(ticket.panelURL)|\(ticket.code)"
+        seen = seen.filter { now.timeIntervalSince($0.value) < window }
+        if let prev = seen[key], now.timeIntervalSince(prev) < window {
+            return false
+        }
+        seen[key] = now
+        return true
+    }
+}
+
+/// 跨面板切换的凭据代际守卫：用于拦截旧面板在途心跳回包，绝不允许旧面板回包覆盖新凭据或误触发解绑。
+struct HeartbeatCredentialGuard {
+    static func matches(
+        sentGeneration: UInt64,
+        sentDeviceId: String,
+        currentGeneration: UInt64,
+        currentDeviceId: String?
+    ) -> Bool {
+        guard sentGeneration == currentGeneration,
+              let currentDeviceId,
+              currentDeviceId == sentDeviceId else {
+            return false
+        }
+        return true
+    }
+}
+
+/// 绑定单面板的运行期同步状态快照，切换面板时必须整组清零，失败回滚时整组恢复。
+struct PerPanelSyncState: Equatable {
+    var lastStructuralRev: String = ""
+    var lastAppliedHintEpoch: Int = 0
+    var lastEffectiveExit: String = ""
+    var lastDefaultChain: String = ""
+    var lastHasChain: Bool = false
+    var pendingExitPush: String? = nil
+}
+
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.3.23"
+    static let appVersion = "1.3.24"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?
@@ -34,12 +82,34 @@ final class ConnectionController: ObservableObject {
 
     private var heartbeatTimer: Timer?
     private var proxyPollTimer: Timer?
-    private var lastStructuralRev: String = ""
-    private var lastAppliedHintEpoch: Int = 0
-    private var lastEffectiveExit: String = ""
-    private var lastDefaultChain: String = ""
-    private var lastHasChain: Bool = false
-    private var pendingExitPush: String? = nil
+    private var panelSync = PerPanelSyncState()
+    private var lastStructuralRev: String {
+        get { panelSync.lastStructuralRev }
+        set { panelSync.lastStructuralRev = newValue }
+    }
+    private var lastAppliedHintEpoch: Int {
+        get { panelSync.lastAppliedHintEpoch }
+        set { panelSync.lastAppliedHintEpoch = newValue }
+    }
+    private var lastEffectiveExit: String {
+        get { panelSync.lastEffectiveExit }
+        set { panelSync.lastEffectiveExit = newValue }
+    }
+    private var lastDefaultChain: String {
+        get { panelSync.lastDefaultChain }
+        set { panelSync.lastDefaultChain = newValue }
+    }
+    private var lastHasChain: Bool {
+        get { panelSync.lastHasChain }
+        set { panelSync.lastHasChain = newValue }
+    }
+    private var pendingExitPush: String? {
+        get { panelSync.pendingExitPush }
+        set { panelSync.pendingExitPush = newValue }
+    }
+    /// 每次切换/回滚/解绑凭据自增，拦截旧面板在途心跳覆盖新凭据。
+    private var credentialGeneration: UInt64 = 0
+    private var ticketDedup = IncomingTicketDeduplicator()
     private var noticeTask: Task<Void, Never>?
     private var isRecovering = false
     /// P1-23: 异步串行操作锁 (对齐 Windows op_lock), 防止 connect/disconnect/hotReload/unpair/revoked 竞态。
@@ -172,55 +242,253 @@ final class ConnectionController: ObservableObject {
         }
     }
 
-    // MARK: - Zero-Parameter Pairing
+    // MARK: - Zero-Parameter Pairing & Multi-Panel Switch
+
+    private static let clientLogURL: URL = {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("ZeroProxyMac", isDirectory: true)
+        return support.appendingPathComponent("client.log")
+    }()
+
+    static func clientLog(_ message: String) {
+        let url = clientLogURL
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let line = "\(fmt.string(from: Date())) [client] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if let attrs = try? fm.attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? Int64,
+           size >= 262_144 {
+            let rotated = url.appendingPathExtension("1")
+            try? fm.removeItem(at: rotated)
+            try? fm.moveItem(at: url, to: rotated)
+        }
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        if let fh = try? FileHandle(forWritingTo: url) {
+            defer { try? fh.close() }
+            _ = try? fh.seekToEnd()
+            try? fh.write(contentsOf: data)
+        }
+    }
+
+    private func resetPerPanelState() {
+        panelSync = PerPanelSyncState()
+        availableUpdateSha256 = nil
+        availableUpdateManifestPath = nil
+        availableUpdateAssetName = nil
+        updateState = .idle
+    }
 
     func handleIncomingURL(_ url: URL) {
+        Self.clientLog("incoming URL scheme=\(url.scheme ?? "nil") host=\(url.host ?? "nil") isFile=\(url.isFileURL)")
         do {
             let ticket = try PairingTicket.parse(url: url)
+            guard ticketDedup.shouldAccept(ticket) else {
+                Self.clientLog("dedup skipped duplicate ticket domain=\(ticket.domain) code=\(ticket.code.prefix(8))")
+                return
+            }
             Task { await pair(with: ticket, autoConnect: true) }
         } catch {
-            showNotice(noticeFor(error))
+            let msg = noticeFor(error)
+            Self.clientLog("incoming URL parse failed: \(msg)")
+            showNotice(msg, duration: 6.5)
         }
     }
 
     func pairFromText(_ input: String) {
         do {
             let ticket = try PairingTicket.parse(text: input)
+            guard ticketDedup.shouldAccept(ticket) else {
+                Self.clientLog("dedup skipped duplicate pasted ticket domain=\(ticket.domain) code=\(ticket.code.prefix(8))")
+                return
+            }
             Task { await pair(with: ticket, autoConnect: true) }
         } catch {
-            showNotice(noticeFor(error))
+            showNotice(noticeFor(error), duration: 6.5)
         }
     }
 
     private func pair(with ticket: PairingTicket, autoConnect: Bool) async {
         await withOpLock {
-            guard !phase.isBusy else { return }
-            let wasConnected = phase.isActive
-            if wasConnected {
-                let stopped = await disconnectInternal(silent: true)
-                guard stopped else { return }
+            await staleCleanupTask?.value
+            let s = ZPStrings(lang: lang)
+            guard !phase.isBusy else {
+                Self.clientLog("pair rejected busy phase=\(phase) target=\(ticket.domain)")
+                showNotice(s.errSwitchBusy, duration: 5.5)
+                return
             }
+
+            let previousCred = credential
+            let previousCachedConfig = try? Data(contentsOf: cachedConfigURL)
+            let previousPanelState = panelSync
+            let wasConnected = phase.isActive
+            let isSwitch = previousCred != nil
+            Self.clientLog("pair start from=\(previousCred?.domain ?? "none") to=\(ticket.domain) wasConnected=\(wasConnected) takeover=\(takeoverMode.rawValue)")
+
             phase = .pairing
             haptic(.generic)
+            if isSwitch {
+                showNotice(s.switchingPanel(ticket.domain), duration: 5.0)
+            }
 
+            // 阶段 1 原子预检：先完成新面板配对、拉配置与 sing-box check，期间不断开旧面板也不覆写 Keychain。
+            // 若新面板不可达、配对码过期或配置非法，旧连接零中断保留并给出明确错误。
+            let newCred: DeviceCredential
+            let newConfigData: Data
             do {
-                var cred = try await panelClient.pair(ticket: ticket, appVersion: Self.appVersion)
+                var pairedCred = try await panelClient.pair(ticket: ticket, appVersion: Self.appVersion)
                 // Normalize BEFORE the keychain save: the persisted copy must carry the same
                 // rev the heartbeat reports, otherwise a restart replays an empty applied_rev.
-                cred.configRev = cred.configRev.isEmpty ? "initial" : cred.configRev
-                let configData = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode, exit: exitMode)
-                try writeCachedConfig(configData)
-                try KeychainStore.shared.save(cred)
-                credential = cred
-                phase = .disconnected
-                showNotice(ZPStrings(lang: lang).paired(cred.domain))
-                if autoConnect {
-                    await connectInternal()
-                }
+                pairedCred.configRev = pairedCred.configRev.isEmpty ? "initial" : pairedCred.configRev
+                let fetchedConfig = try await panelClient.fetchSingBoxConfig(
+                    credential: pairedCred,
+                    mode: routingMode,
+                    exit: exitMode
+                )
+                let newPanelHost = URL(string: pairedCred.panelURL)?.host ?? pairedCred.domain
+                try await engine.validateConfig(
+                    rawServerConfig: fetchedConfig,
+                    panelHost: newPanelHost,
+                    takeover: takeoverMode
+                )
+                newCred = pairedCred
+                newConfigData = fetchedConfig
             } catch {
-                phase = credential == nil ? .unpaired : .error(noticeFor(error))
-                showNotice(noticeFor(error))
+                let reason = noticeFor(error)
+                Self.clientLog("pair preflight failed target=\(ticket.domain) kept=\(previousCred?.domain ?? "none") reason=\(reason)")
+                if let prev = previousCred {
+                    phase = (wasConnected && engine.isRunning) ? .connected : .disconnected
+                    showNotice(s.switchFailedKept(target: ticket.domain, kept: prev.domain, reason: reason), duration: 7.5)
+                } else {
+                    phase = .unpaired
+                    showNotice(reason, duration: 7.0)
+                }
+                return
             }
+
+            // 阶段 2 切换：先停旧连接；停不干净时绝不覆盖旧凭据。
+            if wasConnected {
+                let stopped = await disconnectInternal(silent: true)
+                guard stopped else {
+                    let reason = s.engineStuck()
+                    Self.clientLog("pair abort: old engine failed to stop kept=\(previousCred?.domain ?? "none")")
+                    if let prev = previousCred {
+                        phase = engine.isRunning ? .connected : .error(reason)
+                        showNotice(s.switchFailedKept(target: newCred.domain, kept: prev.domain, reason: reason), duration: 7.5)
+                    } else {
+                        phase = .error(reason)
+                        showNotice(reason, duration: 7.0)
+                    }
+                    return
+                }
+            }
+
+            // 阶段 3 落盘新凭据与新配置，递增凭据代际并清空旧面板同步状态。
+            do {
+                try writeCachedConfig(newConfigData)
+                try KeychainStore.shared.save(newCred)
+            } catch {
+                let reason = noticeFor(error)
+                Self.clientLog("pair persist failed target=\(newCred.domain) reason=\(reason)")
+                await rollbackAfterSwitchFailure(
+                    targetDomain: newCred.domain,
+                    reason: reason,
+                    previousCred: previousCred,
+                    previousCachedConfig: previousCachedConfig,
+                    previousPanelState: previousPanelState,
+                    wasConnected: wasConnected
+                )
+                return
+            }
+
+            credential = newCred
+            credentialGeneration &+= 1
+            resetPerPanelState()
+            phase = .disconnected
+            Self.clientLog("pair committed device=\(newCred.deviceId) domain=\(newCred.domain) gen=\(credentialGeneration)")
+
+            if autoConnect {
+                let outcome = await connectInternal(prefetchedConfig: newConfigData)
+                if outcome.ok {
+                    showNotice(s.paired(newCred.domain))
+                    Self.clientLog("pair connected domain=\(newCred.domain) device=\(newCred.deviceId)")
+                    // 立即上报一次心跳，使新面板设备状态在 1s 内刷新为在线/已连接。
+                    Task { @MainActor in
+                        await self.sendHeartbeatTick()
+                    }
+                } else {
+                    let reason = outcome.errorMessage ?? s.errEngineStart("")
+                    Self.clientLog("pair connect failed target=\(newCred.domain) reason=\(reason); rolling back")
+                    await rollbackAfterSwitchFailure(
+                        targetDomain: newCred.domain,
+                        reason: reason,
+                        previousCred: previousCred,
+                        previousCachedConfig: previousCachedConfig,
+                        previousPanelState: previousPanelState,
+                        wasConnected: wasConnected
+                    )
+                }
+            } else {
+                showNotice(s.paired(newCred.domain))
+                Task { @MainActor in
+                    await self.sendHeartbeatTick()
+                }
+            }
+        }
+    }
+
+    /// 切换新面板建连失败时的原子回滚：恢复旧面板 Keychain、本地缓存配置与运行状态，
+    /// 若切换前处于已连接态则自动拉回旧面板连接，并展示明确失败与回滚提示。
+    private func rollbackAfterSwitchFailure(
+        targetDomain: String,
+        reason: String,
+        previousCred: DeviceCredential?,
+        previousCachedConfig: Data?,
+        previousPanelState: PerPanelSyncState,
+        wasConnected: Bool
+    ) async {
+        let s = ZPStrings(lang: lang)
+        guard let prev = previousCred else {
+            phase = .error(reason)
+            showNotice(reason, duration: 7.5)
+            return
+        }
+        try? KeychainStore.shared.save(prev)
+        if let previousCachedConfig, !previousCachedConfig.isEmpty {
+            try? writeCachedConfig(previousCachedConfig)
+        }
+        credential = prev
+        credentialGeneration &+= 1
+        panelSync = previousPanelState
+        availableUpdateSha256 = nil
+        availableUpdateManifestPath = nil
+        availableUpdateAssetName = nil
+        updateState = .idle
+        Self.clientLog("rollback restored credential domain=\(prev.domain) device=\(prev.deviceId) gen=\(credentialGeneration)")
+
+        if wasConnected {
+            let restored = await connectInternal(prefetchedConfig: previousCachedConfig)
+            if restored.ok {
+                let msg = s.switchFailedRolledBack(target: targetDomain, restored: prev.domain, reason: reason)
+                Self.clientLog("rollback reconnected domain=\(prev.domain)")
+                showNotice(msg, duration: 7.5)
+                Task { @MainActor in
+                    await self.sendHeartbeatTick()
+                }
+            } else {
+                let msg = s.switchFailedRollbackDisconnected(target: targetDomain, restored: prev.domain, reason: reason)
+                Self.clientLog("rollback reconnect failed domain=\(prev.domain) err=\(restored.errorMessage ?? "-")")
+                phase = .error(msg)
+                showNotice(msg, duration: 7.5)
+            }
+        } else {
+            phase = .disconnected
+            showNotice(s.switchFailedRolledBack(target: targetDomain, restored: prev.domain, reason: reason), duration: 7.5)
         }
     }
 
@@ -232,6 +500,8 @@ final class ConnectionController: ObservableObject {
                 KeychainStore.shared.clear()
                 try? FileManager.default.removeItem(at: cachedConfigURL)
                 credential = nil
+                credentialGeneration &+= 1
+                resetPerPanelState()
                 telemetry = TelemetrySnapshot()
                 phase = .unpaired
                 showNotice(ZPStrings(lang: lang).unbound())
@@ -260,12 +530,14 @@ final class ConnectionController: ObservableObject {
     }
 
     /// 真正执行连接（调用方必须已持有 opLock）。
-    private func connectInternal() async {
+    /// `prefetchedConfig` 非空时直接复用已预检配置，避免配对切换后重复请求 `/c/sub/`。
+    @discardableResult
+    private func connectInternal(prefetchedConfig: Data? = nil) async -> (ok: Bool, errorMessage: String?) {
         // P1-23: 等待冷启动残余代理/孤儿 TUN 清理完成再启动新连接
         await staleCleanupTask?.value
         guard let cred = credential else {
             phase = .unpaired
-            return
+            return (false, nil)
         }
         phase = .connecting
         waitingForPortDrain = false
@@ -273,18 +545,22 @@ final class ConnectionController: ObservableObject {
 
         do {
             let configData: Data
-            do {
-                let fetched = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode, exit: exitMode)
-                try? writeCachedConfig(fetched)
-                configData = fetched
-            } catch PanelClient.ClientError.revoked {
-                throw PanelClient.ClientError.revoked
-            } catch {
-                // Offline / panel momentarily restarting: seamlessly fall back to last verified config.
-                if let cached = try? Data(contentsOf: cachedConfigURL), !cached.isEmpty {
-                    configData = cached
-                } else {
-                    throw error
+            if let prefetchedConfig, !prefetchedConfig.isEmpty {
+                configData = prefetchedConfig
+            } else {
+                do {
+                    let fetched = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode, exit: exitMode)
+                    try? writeCachedConfig(fetched)
+                    configData = fetched
+                } catch PanelClient.ClientError.revoked {
+                    throw PanelClient.ClientError.revoked
+                } catch {
+                    // Offline / panel momentarily restarting: seamlessly fall back to last verified config.
+                    if let cached = try? Data(contentsOf: cachedConfigURL), !cached.isEmpty {
+                        configData = cached
+                    } else {
+                        throw error
+                    }
                 }
             }
 
@@ -319,13 +595,15 @@ final class ConnectionController: ObservableObject {
             networkWatcher.suppressNotifications(for: 2.5)
 
             // 稍等路由表与本地回环栈稳定后再首探测速，避免刚切出 TUN 时采到瞬态高延迟毛刺。
+            let connectedGen = credentialGeneration
             Task {
                 try? await Task.sleep(nanoseconds: 350_000_000)
-                guard self.phase == .connected else { return }
+                guard self.phase == .connected, self.credentialGeneration == connectedGen else { return }
                 await self.engine.triggerDelayProbe()
                 await self.refreshProxyTelemetry()
                 await self.sendHeartbeatTick()
             }
+            return (true, nil)
         } catch {
             waitingForPortDrain = false
             let engineRef = engine
@@ -333,14 +611,18 @@ final class ConnectionController: ObservableObject {
                 SystemProxyManager.shared.disableSystemProxy()
                 engineRef.stop()
             }.value
+            let errText = noticeFor(error)
             if case PanelClient.ClientError.revoked = error {
                 KeychainStore.shared.clear()
                 credential = nil
+                credentialGeneration &+= 1
+                resetPerPanelState()
                 phase = .unpaired
             } else {
-                phase = .error(noticeFor(error))
+                phase = .error(errText)
             }
-            showNotice(noticeFor(error))
+            showNotice(errText, duration: 6.5)
+            return (false, errText)
         }
     }
 
@@ -703,8 +985,10 @@ final class ConnectionController: ObservableObject {
                 KeychainStore.shared.clear()
                 try? FileManager.default.removeItem(at: cachedConfigURL)
                 credential = nil
+                credentialGeneration &+= 1
+                resetPerPanelState()
                 phase = .unpaired
-                showNotice(ZPStrings(lang: lang).unboundRemotely())
+                showNotice(ZPStrings(lang: lang).unboundRemotely(), duration: 6.5)
                 return false
             } catch {
                 // P1-23: 离线态 syncNow 失败不把 .disconnected 覆盖成 .error
@@ -831,10 +1115,18 @@ final class ConnectionController: ObservableObject {
 
     private func sendHeartbeatTick() async {
         guard var cred = credential else { return }
+        let sentGen = credentialGeneration
+        let sentDeviceId = cred.deviceId
         let isRunning = phase == .connected && engine.isRunning
         var nodeMetricsPayload: [[String: Any]] = []
         if isRunning {
             let snap = await engine.queryNodeMetrics()
+            guard HeartbeatCredentialGuard.matches(
+                sentGeneration: sentGen,
+                sentDeviceId: sentDeviceId,
+                currentGeneration: credentialGeneration,
+                currentDeviceId: credential?.deviceId
+            ) else { return }
             telemetry.activeNode = snap.activeNode
             if let ms = snap.activeLatencyMs {
                 telemetry.latencyMs = ms
@@ -854,6 +1146,17 @@ final class ConnectionController: ObservableObject {
                 netType: networkWatcher.currentNetType,
                 setExitMode: exitPush
             )
+            // 凭据代际校验：若在途心跳返回时已切换至另一面板，立即丢弃旧面板回包，
+            // 绝不允许旧面板回包覆写 Keychain / credential 或触发错误热重载！
+            guard HeartbeatCredentialGuard.matches(
+                sentGeneration: sentGen,
+                sentDeviceId: sentDeviceId,
+                currentGeneration: credentialGeneration,
+                currentDeviceId: credential?.deviceId
+            ) else {
+                Self.clientLog("heartbeat discarded stale reply device=\(sentDeviceId) gen=\(sentGen) curGen=\(credentialGeneration)")
+                return
+            }
             if exitPush != nil && pendingExitPush == exitPush {
                 pendingExitPush = nil
             }
@@ -933,12 +1236,23 @@ final class ConnectionController: ObservableObject {
             }
         } catch PanelClient.ClientError.revoked {
             await withOpLock {
+                guard HeartbeatCredentialGuard.matches(
+                    sentGeneration: sentGen,
+                    sentDeviceId: sentDeviceId,
+                    currentGeneration: credentialGeneration,
+                    currentDeviceId: credential?.deviceId
+                ) else {
+                    Self.clientLog("revoked ignored for stale device=\(sentDeviceId)")
+                    return
+                }
                 await disconnectInternal(silent: true)
                 KeychainStore.shared.clear()
                 try? FileManager.default.removeItem(at: cachedConfigURL)
                 credential = nil
+                credentialGeneration &+= 1
+                resetPerPanelState()
                 phase = .unpaired
-                showNotice(ZPStrings(lang: lang).unboundRemotely())
+                showNotice(ZPStrings(lang: lang).unboundRemotely(), duration: 6.5)
             }
         } catch {
             // Silent on transient network errors; next heartbeat retries automatically.
@@ -963,11 +1277,12 @@ final class ConnectionController: ObservableObject {
         }
     }
 
-    private func showNotice(_ text: String) {
+    private func showNotice(_ text: String, duration: TimeInterval = 3.6) {
         noticeTask?.cancel()
         noticeBanner = text
+        let nanos = UInt64(max(1.0, duration) * 1_000_000_000)
         noticeTask = Task {
-            try? await Task.sleep(nanoseconds: 3_600_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
             if !Task.isCancelled {
                 noticeBanner = nil
             }

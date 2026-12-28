@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.8.1**（设备与订阅全面升级 + 链式代理自由切回入口：重构 Clash / sing-box / OpenWrt 策略组 DAG，新增纯入口池 `🚪 入口服务器` 并将 `🌍 落地节点` 在全模式下保留链式节点，一套订阅无需换链即可随时在客户端内自由切换入口与链式落地；AI 零断流热切解耦仅作用于 `🚪 入口服务器` 不再抢占链式出口；Mac `1.3.23` / Windows `1.0.15` / OpenWrt `1.4.73` (`zpcore 1.4.5`) 全端升级本地 Clash API 零断流秒切出口与心跳双向同步；补齐 iOS sing-box (SFI) TUN 订阅/二维码、Shadowrocket 与 Quantumult X 深链出口注入、桌面端完整设备管理与配对自动刷新、Intel Mac 下载与原生流式下载。详见 CHANGELOG §8.242；路由器客户端脚本 **1.4.73**，Mac 客户端 **1.3.23**，Windows 客户端 **1.0.15**。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.8.2**（多面板一键切换与链式 sing-box 环路修复：修复 `v5.8.1` 链式配置中 `🚀 节点选择 ↔ 🌍 落地节点` 互相引用导致 `sing-box 1.14+` 拒启 `FATAL circular outbound dependency`；Mac `1.3.24` 与 Windows `1.0.16` 升级双通道深链接收去重（`.onOpenURL` + `AppDelegate.application(_:open:)`）、跨面板原子预检（`sing-box check`）、建连失败自动回滚旧面板、全量重置单面板同步状态与心跳凭据代际防覆盖；面板侧升级 Mac 一键连接隐藏 `<a>` 唤起与兜底提示，并在「多入口独立授权」直接展示页面可读配对码 `[data-grant-code]` 支持点击复制与自动化读取。详见 CHANGELOG §8.243；路由器客户端脚本 **1.4.73**，Mac 客户端 **1.3.24**，Windows 客户端 **1.0.16**。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
 

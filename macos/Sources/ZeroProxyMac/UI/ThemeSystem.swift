@@ -243,6 +243,26 @@ struct ZPStrings {
 
     // MARK: Connection lifecycle toasts (bilingual — the controller follows ZPLang too)
     func paired(_ domain: String) -> String { en ? "Paired · \(domain)" : "已自动完成绑定 · \(domain)" }
+    func switchingPanel(_ domain: String) -> String { en ? "Switching panel to \(domain)…" : "正在切换至 \(domain)…" }
+    func switchFailedKept(target: String, kept: String, reason: String) -> String {
+        en
+            ? "Switch to \(target) failed (\(reason)) · kept \(kept)"
+            : "切换至 \(target) 失败（\(reason)），已保持当前 \(kept)"
+    }
+    func switchFailedRolledBack(target: String, restored: String, reason: String) -> String {
+        en
+            ? "Switch to \(target) failed (\(reason)) · rolled back to \(restored)"
+            : "切换至 \(target) 失败（\(reason)），已自动回滚至 \(restored)"
+    }
+    func switchFailedRollbackDisconnected(target: String, restored: String, reason: String) -> String {
+        en
+            ? "Switch to \(target) failed (\(reason)) · credential restored to \(restored), please reconnect"
+            : "切换至 \(target) 失败（\(reason)），已回滚凭据至 \(restored)，请手动重连"
+    }
+    var errSwitchBusy: String {
+        en ? "A connection or panel switch is already in progress. Try again in a moment."
+           : "正在执行连接或切换操作，请稍后再试。"
+    }
     func unbound() -> String { en ? "Unpaired · local keychain credential cleared" : "已解除绑定并清除本机密钥" }
     func unboundRemotely() -> String { en ? "This Mac was unbound on the panel" : "此 Mac 已在面板端解除绑定" }
     func routingSwitched(_ mode: RoutingMode) -> String { en ? "Switched to \(routingTitle(mode))" : "已切换至\(routingTitle(mode))" }

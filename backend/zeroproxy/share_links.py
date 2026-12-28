@@ -1331,10 +1331,8 @@ def _groups_for(  # noqa: PLR0913, PLR0917
             )
         # 落地组在所有出口模式下均保留全部链式节点 + 🚪 入口服务器:
         # 无需修改订阅 URL, 客户端内随时可在链式落地与入口服务器之间自由互切。
-        if exit_mode == "entry":
-            landing_members = _dedup([G_ENTRY, *landing, G_SELECT])
-        else:
-            landing_members = _dedup([*landing, G_ENTRY, G_SELECT])
+        # 注意: 绝不能再把 G_SELECT 放进 G_LANDING (G_SELECT 已含 G_LANDING, 互指成环)。
+        landing_members = _dedup([G_ENTRY, *landing]) if exit_mode == "entry" else _dedup([*landing, G_ENTRY])
         landing_group = {"name": G_LANDING, "type": "select", "proxies": landing_members}
         streaming_members = (
             _dedup([G_ENTRY, G_LANDING] + ([G_AUTO] if has_auto else []) + names + [G_SELECT, "DIRECT"])
@@ -1986,10 +1984,13 @@ def singbox_profile(  # noqa: C901, PLR0912, PLR0915
         else:
             select_members = _dedup([G_ENTRY, G_LANDING] + ([G_AUTO] if auto_tags else []) + tags + ["direct"])
             select_default = G_ENTRY
+        # 注意: 绝不能把 G_SELECT 放进 G_LANDING (G_SELECT 已含 G_LANDING,
+        # 双向引用会触发 sing-box 1.14+ FATAL circular outbound dependency)。
+        # G_ENTRY 已含全部入口节点与直连回退, 无需再回指 G_SELECT。
         landing_members = (
-            _dedup([G_ENTRY, *landing_tags, G_SELECT])
+            _dedup([G_ENTRY, *landing_tags])
             if mode == "entry"
-            else _dedup([*landing_tags, G_ENTRY, G_SELECT])
+            else _dedup([*landing_tags, G_ENTRY])
         )
         landing_default = G_ENTRY if mode == "entry" else landing_tags[0]
         streaming_members = (

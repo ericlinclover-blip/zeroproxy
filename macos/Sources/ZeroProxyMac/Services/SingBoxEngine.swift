@@ -438,6 +438,27 @@ final class SingBoxEngine {
         return nil
     }
 
+    /// 预检服务端下发的配置能否通过本地 `sing-box check`，不停止当前运行核心、不覆写 runtime-config.json。
+    /// 用于多面板一键切换的原子预检：新面板配置有误时零中断保留原连接。
+    func validateConfig(rawServerConfig: Data, panelHost: String, takeover: TakeoverMode) async throws {
+        guard let binary = locateBinary() else {
+            throw EngineError.binaryMissing
+        }
+        let patched = try patchConfig(
+            rawServerConfig,
+            panelHost: panelHost,
+            takeover: takeover,
+            secretOverride: "preflight-check"
+        )
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zp-preflight-\(UUID().uuidString).json")
+        try patched.write(to: tmpURL, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+        try await Task.detached(priority: .userInitiated) {
+            try self.checkConfig(binary: binary, config: tmpURL)
+        }.value
+    }
+
     func start(rawServerConfig: Data, panelHost: String, takeover: TakeoverMode) async throws {
         guard let binary = locateBinary() else {
             throw EngineError.binaryMissing
@@ -850,7 +871,12 @@ final class SingBoxEngine {
 
     // MARK: - Config Augmentation
 
-    func patchConfig(_ raw: Data, panelHost: String, takeover: TakeoverMode) throws -> Data {
+    func patchConfig(
+        _ raw: Data,
+        panelHost: String,
+        takeover: TakeoverMode,
+        secretOverride: String? = nil
+    ) throws -> Data {
         guard var obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else {
             throw EngineError.invalidConfig("服务器返回的不是有效的 JSON 配置")
         }
@@ -879,7 +905,7 @@ final class SingBoxEngine {
         obj["inbounds"] = inbounds
 
         // 2. Experimental: Clash API on loopback with per-session secret + rule-set cache file.
-        let secret = withStateLock { apiSecret }
+        let secret = secretOverride ?? withStateLock { apiSecret }
         var experimental = (obj["experimental"] as? [String: Any]) ?? [:]
         experimental["clash_api"] = [
             "external_controller": "127.0.0.1:\(clashAPIPort)",

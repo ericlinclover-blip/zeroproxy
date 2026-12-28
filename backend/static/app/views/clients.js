@@ -425,15 +425,19 @@ function scheduleDiagnostics() {
       const allDesktops = (data.devices?.items || []).filter((d) => d.kind === "desktop");
       const macCount = allDesktops.filter((d) => _IS_MAC(d) && !_IS_WINDOWS(d)).length;
       const winCount = allDesktops.filter((d) => _IS_WINDOWS(d)).length;
+      const macExpired = Boolean(macPairInfo && macPairInfo.expires_at * 1000 <= Date.now());
+      const winExpired = Boolean(winPairInfo && winPairInfo.expires_at * 1000 <= Date.now());
       if (macPairInfo && (!liveCodes.has(macPairInfo.code) || macCount > macPairBaseline)) {
+        const consumed = !macExpired && (!liveCodes.has(macPairInfo.code) || macCount > macPairBaseline);
         macPairInfo = null;
         bodySignature = "";
-        if (macCount > macPairBaseline) toast("Mac 客户端已完成零参数绑定");
+        if (consumed) toast("Mac 客户端已完成零参数绑定");
       }
       if (winPairInfo && (!liveCodes.has(winPairInfo.code) || winCount > winPairBaseline)) {
+        const consumed = !winExpired && (!liveCodes.has(winPairInfo.code) || winCount > winPairBaseline);
         winPairInfo = null;
         bodySignature = "";
-        if (winCount > winPairBaseline) toast("Windows 客户端已完成零参数绑定");
+        if (consumed) toast("Windows 客户端已完成零参数绑定");
       }
       if (!document.activeElement?.matches("input, textarea, select")) renderClients(S.dash);
     } catch (e) { /* Retry until the server marks the request expired. */ }
@@ -1028,7 +1032,23 @@ async function connectMacApp() {
     renderClients(S.dash);
     if (macPairInfo.deep_link) {
       toast("正在唤起 ZeroProxy for Mac 完成零参数绑定…");
-      window.location.href = macPairInfo.deep_link;
+      let handedOff = false;
+      const markHandedOff = () => { handedOff = true; };
+      window.addEventListener("blur", markHandedOff, { once: true });
+      document.addEventListener("visibilitychange", markHandedOff, { once: true });
+      const a = document.createElement("a");
+      a.href = macPairInfo.deep_link;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => {
+        window.removeEventListener("blur", markHandedOff);
+        document.removeEventListener("visibilitychange", markHandedOff);
+        if (!handedOff && !document.hidden) {
+          toast("若未自动弹出客户端，请在浏览器弹窗点「允许打开」，或点击「复制配对码」/「下载 .zpconnect 配对文件」完成绑定");
+        }
+      }, 2200);
     }
   } catch (e) {
     toast(e.message || "生成 Mac 配对信息失败");

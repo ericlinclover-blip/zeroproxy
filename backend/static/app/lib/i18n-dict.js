@@ -1878,6 +1878,8 @@ export const DICT = Object.freeze({
   "下载并运行安装包（按当前用户安装，无需管理员；首次运行如出现 SmartScreen 提示，点「更多信息 → 仍要运行」），安装完成后点击「一键连接 Windows」自动唤起绑定，或使用配对码 / 双击 .zpconnect 文件完成零参数绑定。": "Download and run the installer (installs per current user, no admin needed; if SmartScreen appears on first run, click \"More info → Run anyway\"), then click \"Connect Windows\" to wake and pair automatically, or use the pairing code / double-click the .zpconnect file for zero-parameter pairing.",
   "正在唤起 ZeroProxy for Windows 完成零参数绑定…": "Launching ZeroProxy for Windows for zero-parameter pairing…",
   "若未自动弹出客户端，请先安装新版客户端，或点击「复制配对码」/「下载 .zpconnect 配对文件」完成绑定": "If the client didn't open automatically, install the latest version first, or click \"Copy Pairing Code\" / \"Download .zpconnect File\" to pair.",
+  "若未自动弹出客户端，请在浏览器弹窗点「允许打开」，或点击「复制配对码」/「下载 .zpconnect 配对文件」完成绑定": "If the client didn't open automatically, click \"Open\" in your browser prompt, or click \"Copy Pairing Code\" / \"Download .zpconnect File\" to pair.",
+  "点击复制或直接选中该入口独立配对码": "Click to copy or select this entry's dedicated pairing code",
   "点击开启全屋代理": "Click to turn on the whole-home proxy",
   "点击关闭全屋代理": "Click to turn off the whole-home proxy",
   "全部检查已运行完毕, 结果见诊断卡与「目标服务端点检查」": "All checks finished — see the diagnostics card and \"Target service endpoint check\" for results",
