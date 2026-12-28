@@ -26,6 +26,7 @@
 | LuCI | 业界术语（OpenWrt Web 框架），仓库内无定义；使用处 `main.go:7`、`client/luci/cgi:214` | 业界用语 |
 | 引导令牌 bootstrap token | `config/store.py:9-12`「优先级: 环境变量 ZP_BOOTSTRAP_TOKEN > $ZP_HOME/data/bootstrap_token」；`:37-40` 初始化成功即作废防重放；校验 `routes/panel.py:38-60` | 代码精确定义 |
 | 分流模板 | `share_links.py:13`「同一 URL, `?rules=smart\|global\|direct`」；`:91` 四档 smart/precision/global/direct；优先级「设备独立模板 > 显式请求 > 面板全局模板」见 `docs/UPGRADE-2.16.0.md:8`；入口 `template_of`（`share_links.py:784`） | 代码精确定义 |
+| 出口模式 exit_mode | `share_links.EXIT_MODES`：`entry` 通用与 AI 都走入口；`smart` 通用走入口、AI/流媒体走落地；`landing` 默认路径走默认链式落地。未指定时面板有默认出口则 landing，否则 smart。主力节点始终从入口出网。订阅 `?exit=`、设备 `exit_mode`、官方客户端设置共用这一套 | 代码精确定义 |
 | GeoIP / GeoSite | `geodata.py:1`「数据管理与基于它的分流防护」；API `/api/geodata/*`（`routes/diagnostics.py:563-651`） | 代码精确定义 |
 | 性能模式 dae | `dae_config.py:1`「性能模式 (eBPF / dae) 的数据面配置 —— dae 用的是它自己的一套配置语言」；统一代理组边界见 `README.md:5` | 代码精确定义 |
 | MPTCP | `config/defaults.py:190`「Linux 6.x + Mihomo/sing-box 支持双网口/Wi-Fi+5G 并发与无感切换」；sysctl `install.sh:567` | 代码精确定义（注释级） |
@@ -56,11 +57,11 @@
 | KPI 卡片差分渲染（setHtml 签名守卫） | `lib/dom.js`（setHtml:19）、`views/status.js`（renderKpis:249/renderLatSpark:353） | 纯前端；`lib/api.js` markDisconnected:90 共享同一缓存 | `test_ui_redesign.py`（test_kpi_diff_render_guard） | `scripts/kpi_diff_check.cjs`（MutationObserver 零重建 + 阳性对照） |
 | 节点与协议（Xray/Hysteria2/共享 443） | `views/status.js` | `xray_config.py`、`hysteria_config.py`、`nginx_config.py`、`apply.py`（生成→真校验→重载闭环） | `test_panel.py`、`test_real_kernel_policy.py`、`test_hysteria_congestion.py`、`test_hardening_v540.py`、`test_reality_compatibility.py` | `scripts/verify.py`、`scripts/real_kernel_check.py`、CI 真内核门禁（check.yml:134 下载真实二进制） |
 | dae 性能模式 | `views/traffic.js`（系统卡片） | `dae_config.py` | `test_network_performance.py`、`test_audit_fixes.py` | `scripts/router_install_check.py`（四档数据面一致性矩阵） |
-| 订阅与分享（三格式、三档模板、二维码） | `views/traffic.js`、`views/clients.js` | `share_links.py`（模板:91、simulate_match:367、订阅 URL:2143）、`GET /sub/{token}`（panel.py:1357）、`POST /api/routing/preview`（:1253） | `test_routing_preview.py`、`test_client_profiles.py`、`test_leak_protection.py` | `scripts/clients_check.cjs`、`client_profiles_check.cjs` |
+| 订阅与分享（三格式、三档模板、三档出口、二维码） | `views/traffic.js`、`views/clients.js`、`views/dashboard.js`（订阅出口选择 / 设备页轮换） | `share_links.py`（模板:91、`EXIT_MODES`、simulate_match:367）、`GET /sub/{token}?exit=`（panel.py）、`POST /api/routing/preview`（:1253） | `test_routing_preview.py`、`test_client_profiles.py`、`test_leak_protection.py`、`test_exit_modes.py` | `scripts/clients_check.cjs`、`client_profiles_check.cjs` |
 | 流量统计 | `views/traffic.js` | Xray Stats API（仅 127.0.0.1）、Hysteria 2 统计 API（v5.4.0 接入）、`subscription-userinfo` 头 | `test_hardening_v540.py`、`test_nginx_logging.py` | — |
-| 链式代理 | `views/chain.js` | `chain.py`（默认出口 / fallback / 入口来源）、`chain_quic.py`、`xray_config.py`（`chain-hy-in`）、`hysteria_config.py`（默认出口时 Hy2 走本机 SOCKS）、`share_links.py`（落地组钉住默认出口）、`routes/chain_routes.py`（exit:21、entries:165、pair:430、probe:527） | `test_chain.py`、`test_chain_repairs.py`、`test_network_performance.py`、`test_panel.py` | `verify.py`（两台机器真跑一条链） |
+| 链式代理 | `views/chain.js` | `chain.py`（默认出口 / fallback / 入口来源）、`chain_quic.py`、`xray_config.py`（主力入站不再改写；cascade 只改 `chain-exit`）、`share_links.py`（`exit_mode`：entry/smart/landing；自动选择只含入口节点）、`routes/chain_routes.py`（exit:21、entries:165、pair:430、probe:527） | `test_chain.py`、`test_exit_modes.py`、`test_chain_repairs.py`、`test_network_performance.py`、`test_panel.py` | `verify.py`（两台机器真跑一条链） |
 | WireGuard / AWG | `views/wireguard.js` | `wireguard.py`、`routes/wireguard.py`（settings:147、peers CRUD:290-489、`/wg/one/{token}`:516） | `test_wireguard.py`、`test_guarded_network_mutations.py` | — |
-| 设备与路由器客户端 | `views/clients.js` | `devices.py`、`device_credentials.py`、`device_installation.py`、`router_client.py`、`routes/clients.py`（pair:165、`/c/{code}`:795、`/c/pair`:1083、`/c/sub`:1134、`/c/rt/bundle`:1036、`/c/report`:1298） | `test_devices.py`、`test_device_connection.py`、`test_router_onboarding.py` | 见 2.2 |
+| 设备与路由器客户端 | `views/clients.js`（官方 Mac/Windows 与第三方分列；设备卡片出口模式） | `devices.py`（`exit_mode`）、`device_credentials.py`、`device_installation.py`、`router_client.py`、`routes/clients.py`（pair、`/c/sub?exit=`、`/c/report` 的 `set_exit_mode`） | `test_devices.py`、`test_device_connection.py`、`test_router_onboarding.py`、`test_exit_modes.py` | 见 2.2 |
 | 诊断与自愈 | `views/diag.js` | `routes/diagnostics.py`（diagnose:241、repair:290、probe:332、geodata/update:563）、`services.py`、`device_diagnostics.py` | `test_field_probe.py`、`test_interaction_audit.py` | `scripts/browser_check.cjs`、`field_ui_check.cjs` |
 | 连接场域（逐跳检查） | `views/field.js`（connectionModel 纯模型:11） | `device_diagnostics.py`（一次性有界证据，不接受命令/探测目标） | `test_field_probe.py` | `scripts/field_model_check.mjs`、`field_ui_check.cjs` |
 | AI 小核心 / Network Copilot | `views/field-ai.js`、`views/diag.js`（诊断卡 `renderAiDiagnosisCards`、确认切换、暂不采纳、影子卡、RouteNet 规则排序分、决策账本）、`views/traffic.js`（AI 开关）、`views/field.js` | `ai.py`、`ai_observe.py`、`ai_core.py`、`ai_brain.py`、`routes/ai.py`（`/api/ai/shadow` `/diagnosis` `/routenet` `/preference`）、`scripts/ai/*`、`docs/AI-ALGORITHM.md` | `test_ai.py`、`test_ai_v2.py` | 诊断页走异常→解释→确认或拒绝→测量→回滚；数据不足显示未知。真机 Mac/Windows/OpenWrt 验收仍待补 |
@@ -136,7 +137,7 @@ zeroproxy/
 │   │                        #   geodata/share_links/chain/chain_quic/router_client/devices/...
 │   │   └── client/          # 路由器端：router-install.sh、agent/(Go zpcore)、runtime/、luci/
 │   ├── static/              # 零构建前端（JS 17,286 行 / CSS 3,144 行）：app/{lib,views,style}
-│   ├── tests/               # pytest 35 文件（993 passed + 17 skipped，2026-12-26 实测）
+│   ├── tests/               # pytest（1110 passed + 17 skipped，2026-12-28 实测）
 │   └── requirements*.lock   # 运行时/开发依赖锁（CI 有漂移检查）
 ├── macos/                   # Swift 客户端（Sources 5,564 行 + Tests 481 行 XCTest）+ dist/ 制品
 ├── scripts/                 # 27 个：发布(bump/release/gen_sha256sums)、演练(router_install_check/
@@ -148,7 +149,7 @@ zeroproxy/
 ## 5. 测试与演练入口（怎么验）
 
 ```bash
-# 内环（本地全绿基线：993 passed + 17 skipped，2026-12-26 实测）
+# 内环（本地全绿基线：1110 passed + 17 skipped，2026-12-28 实测）
 .venv/bin/pytest backend/tests -q
 .venv/bin/ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py scripts/sync_versions.py
 .venv/bin/mypy backend/zeroproxy/

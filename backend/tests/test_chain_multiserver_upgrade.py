@@ -207,23 +207,25 @@ def test_cascade_routing_and_dns_self_loop_detection(
     entry = _add_entry(client, monkeypatch, label="US-Exit")
     client.post(f"/api/chain/entries/{entry['id']}", json={"default_out": True})
 
-    # Cascade off by default: chain-exit does not enter default_out rule
+    # Cascade off by default: chain-exit does not follow default_out
     cfg_off = xray_config.build_xray_config(config.load_state())
-    default_rule_off = next(
+    assert not any("chain-exit" in (r.get("inboundTag") or []) for r in cfg_off["routing"]["rules"])
+    reality_rules = [
         r for r in cfg_off["routing"]["rules"]
-        if r.get("outboundTag") == f"chain-out-{entry['id']}" and "vless-reality" in r.get("inboundTag", [])
-    )
-    assert "chain-exit" not in default_rule_off["inboundTag"]
+        if "vless-reality" in (r.get("inboundTag") or [])
+    ]
+    assert reality_rules == []
 
-    # Cascade on: chain-exit enters default_out rule (A -> B -> C)
+    # Cascade on: chain-exit follows default_out (A -> B -> C)
     res = client.post("/api/chain/exit", json={"action": "generate", "cascade": True})
     assert res.status_code == 200, res.text
     cfg_on = xray_config.build_xray_config(config.load_state())
     default_rule_on = next(
         r for r in cfg_on["routing"]["rules"]
-        if r.get("outboundTag") == f"chain-out-{entry['id']}" and "vless-reality" in r.get("inboundTag", [])
+        if r.get("outboundTag") == f"chain-out-{entry['id']}" and "chain-exit" in r.get("inboundTag", [])
     )
     assert "chain-exit" in default_rule_on["inboundTag"]
+    assert "vless-reality" not in default_rule_on["inboundTag"]
 
     # DNS alias resolving to our own public IP must be blocked by points_at_self
     monkeypatch.setattr(services, "public_ip", lambda: {"ip": "198.51.100.88", "at": 1})

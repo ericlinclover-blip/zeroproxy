@@ -497,7 +497,7 @@ def chain_entry_update(entry_id: str, payload: ChainEntryPatch, request: Request
             # 用户手动指定/取消默认出口后, 清除先前的自动故障转移记录
             state.setdefault("chain", {})["failover_from"] = ""
             changed.append(
-                f"{label} 设为默认出口 (本机 Xray 节点与 Hysteria 2 改走它)" if entry["default_out"]
+                f"{label} 设为默认出口 (客户端默认走这条链, 主力节点仍从本机出网)" if entry["default_out"]
                 else f"{label} 取消默认出口",
             )
         if payload.label is not None:

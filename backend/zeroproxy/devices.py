@@ -243,6 +243,7 @@ def register(state: dict, info: dict) -> tuple[dict | None, str, str]:  # noqa: 
         "actual": False,
         "actual_at": 0,
         "template": "",          # 空 = 跟随面板全局分流模板
+        "exit_mode": "",         # 空 = 跟随面板默认出口 / smart
         "rev": "",               # 设备已生效的配置版本
         "report": {},            # 设备上报的细节 (内核版本 / 运行时长 / 当前节点)
         "deleted": False,
@@ -516,10 +517,12 @@ def _chain_subscription_view(state: dict) -> list[dict]:
     ]
 
 
-def _rev_payload(state: dict) -> dict:
+def _rev_payload(state: dict, *, include_exit_modes: bool = True) -> dict:
     payload = {key: state.get(key) for key in REV_FIELDS if key != "chain"}
     payload["chain"] = _chain_subscription_view(state)
     payload["device_templates"] = sorted((d.get("id", ""), d.get("template")) for d in items(state) if d.get("template"))
+    if include_exit_modes:
+        payload["device_exit_modes"] = sorted((d.get("id", ""), d.get("exit_mode")) for d in items(state) if d.get("exit_mode"))
     payload["device_credentials"] = sorted((d.get("id", ""), (d.get("dataplane") or {}).get("uuid", ""))
                                            for d in items(state) if d.get("dataplane"))
     return payload
@@ -527,7 +530,7 @@ def _rev_payload(state: dict) -> dict:
 
 def config_rev(state: dict) -> str:
     """config_rev。."""
-    payload = _rev_payload(state)
+    payload = _rev_payload(state, include_exit_modes=True)
     # P1-10: 纳入 AI 主节点切换与订阅刷新版本, 确保路由器/桌面端心跳立即感知 AI 选路变更
     raw_ai = state.get("ai")
     ai_cfg: dict = raw_ai if isinstance(raw_ai, dict) else {}
@@ -540,13 +543,14 @@ def config_rev(state: dict) -> str:
 
 
 def config_rev_structural(state: dict) -> str:
-    """结构化配置版本 (Phase A 零断流热切): 不含 ai.preferred_node。.
+    """结构化配置版本 (Phase A 零断流热切): 不含 ai.preferred_node 与单设备 exit_mode。.
 
-    当仅 AI 切换首选节点/回滚时 structural_rev 保持不变, 支持 ai_hint 的端侧
-    直接走本地 Clash API PUT /proxies/{group} 零断流热切新连接, 既不拉配置也
-    不重启内核; 仅当端口/节点/分流/凭据或显式 subscription_rev 变化时才重载。
+    当仅 AI 切换首选节点/回滚, 或某台设备切换出口模式时, structural_rev 保持不变:
+    端侧直接走本地 Clash API PUT /proxies/{group} 零断流热切新连接, 既不拉配置也
+    不重启内核, 更不会连带触发其他设备重载; 仅当端口/节点/分流/链式条目/凭据或显式
+    subscription_rev 变化时才重载。
     """
-    payload = _rev_payload(state)
+    payload = _rev_payload(state, include_exit_modes=False)
     raw_ai = state.get("ai")
     ai_cfg: dict = raw_ai if isinstance(raw_ai, dict) else {}
     payload["ai_routing"] = {
@@ -572,7 +576,10 @@ def device_view(device: dict, *, now: int | None = None) -> dict:
     report_fresh = report_at > 0 and 0 <= now - report_at <= ONLINE_WINDOW
     state_fresh = actual_fresh and (not actual or report_fresh)
     running = is_online and actual_fresh and actual
-    managed = running and report_fresh and covered in {"full", "lan", "lan_tcp"}
+    managed = running and report_fresh and (
+        covered in {"full", "lan", "lan_tcp"}
+        or (device.get("kind") == "desktop" and covered == "apps")
+    )
     override = str(report.get("override") or "").lower()
     return {
         "id": device.get("id", ""),
@@ -606,6 +613,7 @@ def device_view(device: dict, *, now: int | None = None) -> dict:
         "credentials_independent": bool(device.get("dataplane")),
         "staged_rev": str(device.get("staged_rev") or ""),
         "template": device.get("template", ""),
+        "exit_mode": device.get("exit_mode", ""),
         # 设备自己上报的最后一版 (旧客户端字段, 不代表已应用)  # noqa: ERA001
         "rev": device.get("rev", ""),
         # 面板最近一次把订阅发给它的配置版本 (只证明"已下载")

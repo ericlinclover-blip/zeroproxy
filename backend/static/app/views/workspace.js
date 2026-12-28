@@ -2,6 +2,7 @@
 import { $, esc, escAttr, copyText, toast } from "../lib/dom.js";
 import { openDialog, closeDialog } from "../lib/dialog.js";
 import { S } from "../lib/state.js";
+import { withSubExit } from "./clients.js";
 
 const WORKSPACES = {
   network: { title: "网络总览", description: "实时链路状态、节点启停、流量趋势与链式出口管理。", ids: ["network-summary", "first-device-card", "connection-field", "sec-nodes", "sec-traffic", "chain-intro"] },
@@ -69,7 +70,7 @@ const QUICK_COMMANDS = [
     hint: "复制到剪贴板",
     keywords: "复制 clash mihomo sub 订阅",
     run: () => {
-      const url = S.dash?.subscription_formats?.clash;
+      const url = withSubExit(S.dash?.subscription_formats?.clash || "");
       if (url) copyText(url); else toast("暂无 Clash 订阅链接");
     },
   },
@@ -79,7 +80,7 @@ const QUICK_COMMANDS = [
     hint: "复制到剪贴板",
     keywords: "复制 singbox sing-box sub 订阅",
     run: () => {
-      const url = S.dash?.subscription_formats?.singbox;
+      const url = withSubExit(S.dash?.subscription_formats?.singbox || "");
       if (url) copyText(url); else toast("暂无 sing-box 订阅链接");
     },
   },
@@ -89,7 +90,7 @@ const QUICK_COMMANDS = [
     hint: "Shadowrocket / v2rayN",
     keywords: "复制 base64 shadowrocket v2ray sub 订阅",
     run: () => {
-      const url = S.dash?.subscription_formats?.base64;
+      const url = withSubExit(S.dash?.subscription_formats?.base64 || "");
       if (url) copyText(url); else toast("暂无 Base64 订阅链接");
     },
   },

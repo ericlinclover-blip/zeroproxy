@@ -28,12 +28,22 @@ impl DeviceCredential {
     /// 全安全字符 (行为不变, 测试钉住), 但未来字符集若引入 `&`/`=`/`?`/`#`
     /// 也不会破坏查询串。
     pub fn subscription_url(&self, rules: &str) -> String {
-        format!(
+        self.subscription_url_with_exit(rules, "")
+    }
+
+    /// 跟随面板时 `exit` 为空, 不附加查询参数, 旧 URL 契约保持不变。
+    pub fn subscription_url_with_exit(&self, rules: &str, exit: &str) -> String {
+        let mut url = format!(
             "{}/c/sub/{}?format=singbox-next&rules={}",
             self.panel_url,
             pct_encode_path_segment(&self.device_id),
             rules
-        )
+        );
+        if matches!(exit, "entry" | "smart" | "landing") {
+            url.push_str("&exit=");
+            url.push_str(exit);
+        }
+        url
     }
 
     /// 面板主机名 (对齐 Mac `URL(string: cred.panelURL)?.host ?? cred.domain`):
@@ -143,6 +153,14 @@ mod tests {
         let url = cred.subscription_url("smart");
         assert_eq!(
             url,
+            "https://p.example.com/c/sub/dv0a1b2c3d?format=singbox-next&rules=smart"
+        );
+        assert_eq!(
+            cred.subscription_url_with_exit("smart", "entry"),
+            "https://p.example.com/c/sub/dv0a1b2c3d?format=singbox-next&rules=smart&exit=entry"
+        );
+        assert_eq!(
+            cred.subscription_url_with_exit("smart", "follow"),
             "https://p.example.com/c/sub/dv0a1b2c3d?format=singbox-next&rules=smart"
         );
     }

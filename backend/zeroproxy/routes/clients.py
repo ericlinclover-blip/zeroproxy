@@ -38,6 +38,7 @@ class DevicePatchIn(BaseModel):  # noqa: D101
     name: str | None = None
     template: str | None = None
     desired: bool | None = None
+    exit_mode: str | None = None
 
 class DeviceProxyIn(BaseModel):  # noqa: D101
     on: bool = True
@@ -76,6 +77,8 @@ class DeviceReportIn(BaseModel):
     diagnostic: dict | None = None
     installation: dict | None = None
     set_desired: bool | None = None
+    #: 路由器本机切换出口: 空串 = 跟随面板默认; entry / smart / landing
+    set_exit_mode: str | None = None
     #: Phase A 端侧节点级聚合遥测 (仅每节点 delay_ms/fail_rate/ok/fail, 绝不含域名或源连接明细)
     node_metrics: list[dict[str, Any]] | None = None
     #: Phase A 端侧网络类型 (wifi / ethernet / cellular / unknown)
@@ -502,7 +505,7 @@ def _resolve_mac_app_archive(arch: str, fmt: str = "dmg") -> Path | None:  # noq
 
 
 @router.get("/api/mac-app/download")
-def mac_app_download(request: Request, arch: str = "arm64", format: str = "dmg") -> Any:  # noqa: A002, ANN401
+def mac_app_download(request: Request, arch: str = "arm64", format: str = "dmg", prepare: int = 0) -> Any:  # noqa: A002, ANN401
     """一键下载 ZeroProxy for Mac 原生客户端 DMG 安装包 (服务端本地缓存 + Release 自动拉取)。."""
     state = load_state()
     if not _require_auth(state, request):
@@ -512,6 +515,12 @@ def mac_app_download(request: Request, arch: str = "arm64", format: str = "dmg")
     archive = _resolve_mac_app_archive(safe_arch, safe_fmt)
     if archive is None:
         return _err("Mac 客户端安装包暂未发布到服务器，请先在本机执行 scripts/build-macos-app.sh 或发布对应 Release。", 404)  # noqa: RUF001
+    if prepare:
+        return {
+            "ready": True,
+            "filename": f"ZeroProxy-macOS-{safe_arch}.{safe_fmt}",
+            "size": archive.stat().st_size,
+        }
     media_type = "application/x-apple-diskimage" if safe_fmt == "dmg" else "application/zip"
     return FileResponse(
         str(archive),
@@ -805,6 +814,7 @@ def _warm_desktop_archives() -> None:
         (_resolve_windows_app_archive, ()),
         (_resolve_mac_app_archive, ("arm64", "zip")),
         (_resolve_mac_app_archive, ("arm64", "dmg")),
+        (_resolve_mac_app_archive, ("amd64", "zip")),
         (_resolve_mac_app_archive, ("amd64", "dmg")),
     ]
     for attempt in range(2):
@@ -828,7 +838,7 @@ def start_desktop_prewarm() -> threading.Thread | None:
 
 
 @router.get("/api/windows-app/download")
-def windows_app_download(request: Request) -> Any:  # noqa: ANN401
+def windows_app_download(request: Request, prepare: int = 0) -> Any:  # noqa: ANN401
     """一键下载 ZeroProxy for Windows NSIS 安装包 (服务端本地缓存 + Release 自动拉取)。."""
     state = load_state()
     if not _require_auth(state, request):
@@ -840,6 +850,12 @@ def windows_app_download(request: Request) -> Any:  # noqa: ANN401
             "windows/dist/ZeroProxy-windows-x64.exe，或发布对应 GitHub Release (服务端会自动拉取)。",  # noqa: RUF001
             404,
         )
+    if prepare:
+        return {
+            "ready": True,
+            "filename": _WINDOWS_APP_NAME,
+            "size": archive.stat().st_size,
+        }
     return FileResponse(
         str(archive),
         media_type="application/vnd.microsoft.portable-executable",
@@ -1027,7 +1043,7 @@ def device_proxy(device_id: str, payload: DeviceProxyIn, request: Request) -> An
         return {"device": devices.device_view(device)}
 
 @router.post("/api/devices/{device_id}")
-def device_update(device_id: str, payload: DevicePatchIn, request: Request) -> Any:  # noqa: ANN401
+def device_update(device_id: str, payload: DevicePatchIn, request: Request) -> Any:  # noqa: ANN401, C901
     """改名 / 覆盖分流模板 / 直接设定期望开关。."""
     with config.locked():
         state = load_state()
@@ -1049,6 +1065,12 @@ def device_update(device_id: str, payload: DevicePatchIn, request: Request) -> A
                 return _err("未知分流模板", 400)
             device["template"] = tpl
             notes.append(f"分流 {tpl or '跟随面板'}")
+        if payload.exit_mode is not None:
+            mode = payload.exit_mode.strip().lower()
+            if mode and mode not in share_links.EXIT_MODES:
+                return _err("未知出口模式", 400)
+            device["exit_mode"] = mode
+            notes.append(f"出口 {mode or '跟随面板'}")
         if payload.desired is not None:
             device["desired"] = bool(payload.desired)
             notes.append("开启" if payload.desired else "关闭")
@@ -1158,6 +1180,7 @@ def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "
         # `?tpl=` 会原样进配置头部那行注释; 以前直接拼用户输入, 换行就能注入配置行
         # (P3-16)。这里走 share_links 的白名单 (template_of), 未知值回退面板默认。
         template = share_links.template_of(state, (device.get("template") or tpl or "").strip().lower())
+        exit_mode = (device.get("exit_mode") or "").strip().lower()
         try:
             served = apply.subscription_state(state)
         except apply.SubscriptionUnavailableError as exc:
@@ -1169,6 +1192,7 @@ def client_perf_config(request: Request, id: str = "", k: str = "", lan: str = "
                 lan_interface=ifaces or "br-lan",
                 template=template,
                 geo=bool(geo),
+                exit_mode=exit_mode or None,
             )
         except ValueError as exc:
             # 没有 dae 能用的节点: 给设备一句人话并让它**留在 mihomo 上**,
@@ -1686,6 +1710,7 @@ async def client_subscription(  # noqa: PLR0913, PLR0917
     ipv6: int = 0,
     mtu: int = 1500,
     expected_rev: str = "",
+    exit: str = "",  # noqa: A002
 ) -> Any:  # noqa: ANN401
     """设备专属订阅。设备不该拿到主订阅令牌, 所以它走自己的凭据。.
 
@@ -1711,7 +1736,7 @@ async def client_subscription(  # noqa: PLR0913, PLR0917
     """
     return await to_thread.run_sync(
         partial(_client_subscription, device_id, request, k, format, rules, prefix,
-                geo, tproxy, datapath, ipv6, mtu, expected_rev),
+                geo, tproxy, datapath, ipv6, mtu, expected_rev, exit),
         limiter=request.app.state.router_subscriptions,
     )
 
@@ -1734,7 +1759,7 @@ def _router_subscription_snapshot(state: dict, device_id: str, secret: str, expe
         return _err("独立代理授权尚未确认应用，请等待服务器任务完成后重试", 503)  # noqa: RUF001
     return device, effective, served_revision
 
-def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rules: Any, prefix: Any, geo: Any, tproxy: Any, datapath: Any, ipv6: Any, mtu: Any, expected_rev: Any) -> Any:  # noqa: A002, ANN401, PLR0913, PLR0917
+def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rules: Any, prefix: Any, geo: Any, tproxy: Any, datapath: Any, ipv6: Any, mtu: Any, expected_rev: Any, exit: Any = "") -> Any:  # noqa: A002, ANN401, PLR0913, PLR0917
     secret = _device_secret(request, k)
     with config.locked():
         snapshot = _router_subscription_snapshot(load_state(), device_id, secret, expected_rev)
@@ -1742,8 +1767,12 @@ def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rule
             return snapshot
         device, effective, served_revision = snapshot
 
-    # 设备自己的模板覆盖优先于全局设置
+    # 设备自己的模板优先于 URL。出口: 客户端显式 ?exit= 优先 (官方 App 可随时切回入口),
+    # 否则用面板给这台设备设的 exit_mode, 再否则跟随面板默认出口。
     tpl = (device or {}).get("template") or ""
+    url_exit = (exit or "").strip().lower()
+    device_exit = ((device or {}).get("exit_mode") or "").strip().lower()
+    exit_mode = url_exit if url_exit in share_links.EXIT_MODES else device_exit
     fmt = (format or "clash").strip().lower()
     if fmt not in (
         "clash", "mihomo", "yaml", "yml",
@@ -1756,7 +1785,7 @@ def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rule
     is_desktop = (device or {}).get("kind", "") == "desktop"
     sub_state = device_credentials.subscription_state(effective, device)
     if is_desktop and fmt in ("singbox-next", "singbox14", "singbox-1.14", "singbox-new"):
-        body = share_links.singbox_desktop_profile(sub_state, tpl or rules)
+        body = share_links.singbox_desktop_profile(sub_state, tpl or rules, exit_mode or None)
         media_type = "application/json; charset=utf-8"
     else:
         body, media_type = share_links.subscription_body(
@@ -1771,6 +1800,7 @@ def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rule
             datapath=(datapath or "").strip().lower(),
             ipv6=bool(ipv6),
             mtu=int(mtu),
+            exit_mode=exit_mode or None,
             # 分流数据库的下载地址指向面板自己 (路由器只需要能访问面板)  # noqa: ERA001
             base=share_links.panel_base_url(request, effective),
         )
@@ -1901,7 +1931,7 @@ def _attach_desktop_update_hint(
 
 
 @router.post("/c/report")
-def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0912
+def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: ANN401, C901, PLR0912, PLR0915
     """设备心跳: 上报实际状态, 取回期望开关与配置版本。."""
     with config.locked():
         state = load_state()
@@ -1924,6 +1954,19 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
                 detail_params={"name": device["name"]},
             )
             changed = True
+        if payload.set_exit_mode is not None:
+            mode = payload.set_exit_mode.strip().lower()
+            if mode and mode not in share_links.EXIT_MODES:
+                return _err("未知出口模式", 400)
+            if (device.get("exit_mode") or "") != mode:
+                device["exit_mode"] = mode
+                config.audit(
+                    state,
+                    "device_template",
+                    f"{device['name']}: 出口 {mode or '跟随面板'} (设备端操作)",
+                    actor="device",
+                )
+                changed = True
         info: dict = {
             "ip": _client_ip(request),
             "version": payload.version,
@@ -1960,6 +2003,13 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
         if changed:
             save_state(state)
         ai_hint = _ingest_client_ai_and_hint(state, device, payload)
+        chain_entries = [
+            e for e in ((state.get("chain") or {}).get("entries") or [])
+            if isinstance(e, dict) and e.get("enabled", True) and e.get("local_port")
+        ]
+        default_chain = share_links.default_chain_node_name(state)
+        if not default_chain and chain_entries:
+            default_chain = share_links.chain_node_name(chain_entries[0])
         reply: dict[str, Any] = {
             "diagnostic_request": device_diagnostics.request_id(device),
             "installation_ack": installation_ack,
@@ -1970,6 +2020,10 @@ def client_report(payload: DeviceReportIn, request: Request) -> Any:  # noqa: AN
             "applied_rev": device.get("applied_rev", ""),
             "name": device["name"],
             "template": (device.get("template") or share_links.template_of(state)),
+            "exit_mode": (device.get("exit_mode") or ""),
+            "exit_effective": share_links.exit_mode_of(state, (device.get("exit_mode") or None)),
+            "has_chain": bool(chain_entries),
+            "default_chain": default_chain,
             # 面板看到的这台设备的公网地址。设备端拿它做一件事: 判断"性能模式的出口探针
             # 是不是其实从本机直连出去的" —— 那条心跳是直连 (分流规则里面板域名走 direct),
             # 所以这个值就是本机 WAN 的出口地址。相等 = 探针没走代理 (见 README 8.86)。

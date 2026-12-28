@@ -250,8 +250,18 @@ build_config() {
     _block="$ZP_DIR/.providers.$$.block"
     providers_yaml > "$_block" || { rm -f "$_block"; return 1; }
     _has_chain=0
-    providers_have_chain && _has_chain=1
-    printf '%s\n' "$_skel" | awk -v keys="$(provider_keys)" -v blockfile="$_block" -v has_chain="$_has_chain" '
+    if providers_have_chain && printf '%s\n' "$_skel" | grep -q 'filter: (?i)链式'; then
+        _has_chain=1
+    fi
+    _landing_entry=0
+    if printf '%s\n' "$_skel" | awk '
+        /^[[:space:]]*-[[:space:]]+name:/ { in_l = (index($0, "落地节点") > 0) }
+        in_l && index($0, "入口服务器") > 0 { found = 1 }
+        END { exit !found }
+    '; then
+        _landing_entry=1
+    fi
+    printf '%s\n' "$_skel" | awk -v keys="$(provider_keys)" -v blockfile="$_block" -v has_chain="$_has_chain" -v landing_entry="$_landing_entry" '
         BEGIN { in_landing = 0 }
         /^proxy-providers: \{\}[[:space:]]*$/ {
             print "proxy-providers:"
@@ -272,13 +282,20 @@ build_config() {
             print
             next
         }
-        in_landing && has_chain == 1 && /^[[:space:]]*use:[[:space:]]*\[\][[:space:]]*$/ {
+        in_landing && /^[[:space:]]*use:[[:space:]]*\[\][[:space:]]*$/ {
             next
         }
-        in_landing && has_chain == 1 && /^[[:space:]]*filter:/ {
+        in_landing && /^[[:space:]]*filter:/ {
             next
         }
-        in_landing && has_chain == 1 && /^[[:space:]]*proxies:[[:space:]]*$/ {
+        in_landing && has_chain == 1 && landing_entry == 0 && /^[[:space:]]*proxies:[[:space:]]*$/ {
+            match($0, /^[[:space:]]*/)
+            pind = substr($0, 1, RLENGTH)
+            print
+            print pind "- 🌐 链式落地池"
+            next
+        }
+        in_landing && has_chain == 1 && landing_entry == 1 && index($0, "入口服务器") > 0 {
             match($0, /^[[:space:]]*/)
             pind = substr($0, 1, RLENGTH)
             print
@@ -1016,12 +1033,17 @@ apply_ai_hint() {
     _ah_prev="$(cat "$_ah_ep_file" 2>/dev/null | tr -d '\r\n')"
     case "$_ah_prev" in ''|*[!0-9]*) _ah_prev=0 ;; esac
     [ "$_ah_ep" -gt "$_ah_prev" ] 2>/dev/null || return 0
-    _ah_target="$(printf '%s' "$_ah_resp" | jsonfilter -e '@.ai_hint.targets["🚀 节点选择"]' 2>/dev/null | head -n1)"
+    _ah_group="🚪 入口服务器"
+    _ah_target="$(printf '%s' "$_ah_resp" | jsonfilter -e '@.ai_hint.targets["🚪 入口服务器"]' 2>/dev/null | head -n1)"
+    if [ -z "$_ah_target" ]; then
+        _ah_group="🚀 节点选择"
+        _ah_target="$(printf '%s' "$_ah_resp" | jsonfilter -e '@.ai_hint.targets["🚀 节点选择"]' 2>/dev/null | head -n1)"
+    fi
     [ -n "$_ah_target" ] || return 0
-    if zeroproxy select-node "🚀 节点选择" "$_ah_target" >/dev/null 2>&1; then
+    if zeroproxy select-node "$_ah_group" "$_ah_target" >/dev/null 2>&1; then
         mkdir -p "$ZP_DIR/revisions" 2>/dev/null || true
         (umask 077; printf '%s\n' "$_ah_ep" > "$_ah_ep_file.tmp" && mv "$_ah_ep_file.tmp" "$_ah_ep_file")
-        log "AI 零断流热切新连接至「${_ah_target}」(epoch=${_ah_ep}, 存量长连接不中断)"
+        log "AI 零断流热切「${_ah_group}」新连接至「${_ah_target}」(epoch=${_ah_ep}, 存量长连接不中断)"
     fi
 }
 
@@ -1227,6 +1249,30 @@ while true; do
         installation_ack "$_b" "$RESP"
         _d="$(json_get_bool "$RESP" desired)"
         remember_control "$_b" "$_d" || true
+        _exit_mode="$(json_get "$RESP" exit_mode)"
+        if [ -n "$_exit_mode" ]; then
+            printf '%s\n' "$_exit_mode" > "$ZP_DIR/exit.mode"
+        else
+            printf '%s\n' "follow" > "$ZP_DIR/exit.mode"
+        fi
+        _exit_eff="$(json_get "$RESP" exit_effective)"
+        _def_chain="$(json_get "$RESP" default_chain)"
+        _prev_eff="$(cat "$ZP_DIR/exit.effective" 2>/dev/null | tr -d '\r\n')"
+        if [ -n "$_exit_eff" ] && [ "$_exit_eff" != "$_prev_eff" ]; then
+            printf '%s\n' "$_exit_eff" > "$ZP_DIR/exit.effective"
+            if [ -n "$_prev_eff" ]; then
+                if [ -f "$ZP_DIR/perf.on" ]; then
+                    # 性能模式 (dae) 无 Clash API, 出口变更需重新拉取 dae 配置
+                    STRUCT_CHANGED=1
+                elif core_up; then
+                    if zeroproxy apply-exit "$_exit_eff" "$_def_chain" >/dev/null 2>&1; then
+                        log "出口模式已零断流热切至「${_exit_eff}」(存量长连接不中断)"
+                    else
+                        STRUCT_CHANGED=1
+                    fi
+                fi
+            fi
+        fi
         [ "$_d" = "false" ] && DESIRED_ALL="false"
         _own_desired="$(json_get "$RESP" rev)"
         _own_srev="$(json_get "$RESP" structural_rev)"

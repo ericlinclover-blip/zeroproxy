@@ -167,6 +167,15 @@ struct ZPStrings {
         }
     }
 
+    func exitTitle(_ mode: ExitMode) -> String {
+        switch mode {
+        case .follow: return en ? "Follow Panel" : "跟随面板"
+        case .entry: return en ? "Entry" : "入口直出"
+        case .smart: return en ? "Smart Exit" : "智能出口"
+        case .landing: return en ? "Landing" : "落地出口"
+        }
+    }
+
     func takeoverTitle(_ mode: TakeoverMode) -> String {
         switch mode {
         case .smartProxy: return en ? "Smart Proxy" : "无感智能代理"
@@ -194,6 +203,7 @@ struct ZPStrings {
     var dropHint: String { en ? "Drop to pair automatically" : "松开即自动完成零参数绑定" }
     var standbyBadge: String { en ? "Standby" : "待机" }
     var routingSection: String { en ? "ROUTING POLICY" : "分流策略" }
+    var exitSection: String { en ? "EXIT PATH" : "出口路径" }
     var takeoverSection: String { en ? "TRAFFIC TAKEOVER" : "接管方式" }
     var syncConfig: String { en ? "Sync" : "同步配置" }
     var syncingConfig: String { en ? "Syncing…" : "同步中…" }
@@ -236,6 +246,7 @@ struct ZPStrings {
     func unbound() -> String { en ? "Unpaired · local keychain credential cleared" : "已解除绑定并清除本机密钥" }
     func unboundRemotely() -> String { en ? "This Mac was unbound on the panel" : "此 Mac 已在面板端解除绑定" }
     func routingSwitched(_ mode: RoutingMode) -> String { en ? "Switched to \(routingTitle(mode))" : "已切换至\(routingTitle(mode))" }
+    func exitSwitched(_ mode: ExitMode) -> String { en ? "Exit switched to \(exitTitle(mode))" : "出口已切换至\(exitTitle(mode))" }
     func syncFailed(_ detail: String) -> String { en ? "Sync failed: \(detail)" : "同步暂未成功：\(detail)" }
     func configHotSynced() -> String { en ? "Server config updated · hot-synced seamlessly" : "服务器配置已更新，已无感热同步" }
     func networkRecovered() -> String { en ? "Reconnected seamlessly after network shift" : "网络切换后已自动恢复连接" }

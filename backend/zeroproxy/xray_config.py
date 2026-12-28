@@ -536,10 +536,10 @@ def build_xray_config(state: dict) -> dict:  # noqa: C901, PLR0912, PLR0915
     if cfg["inbounds"]:
         cfg["inbounds"].append(_api_inbound(state))
 
-    # 路由顺序即优先级: API 处理 → geo 拦截 → 链式默认出口 → 各链式入口。
-    # "设为默认出口"会把本机 4 个主力节点的流量整体改道到落地端 —— 这正是
-    # "拿香港机器给美国落地加速"的用法; 放在 geo 拦截之后, 保证广告/私有地址
-    # 的拦截规则依然优先。
+    # 路由顺序即优先级: API 处理 → geo 拦截 → 级联 / 默认链式入口 → 各链式入口。
+    # 主力节点始终从本机出网, 名称与真实出口一致。面板「默认出口」只决定订阅与
+    # 客户端的默认路径, 不再改写 Reality / XHTTP / WS / Trojan / Hysteria 2 入站。
+    # 用户因此可以随时在客户端切回入口网络, 同时仍能选手动链式节点体验落地。
     default_entry = default_chain_entry(state)
     failover = chain_failover_mode(state)
     use_balancer = (
@@ -547,9 +547,6 @@ def build_xray_config(state: dict) -> dict:  # noqa: C901, PLR0912, PLR0915
         and failover in ("leastPing", "leastLoad")
         and len(entries) >= 2  # noqa: PLR2004
     )
-    hy_enabled = bool(nodes.get("hysteria2", True))
-    if default_entry is not None and hy_enabled:
-        cfg["inbounds"].append(chain_hy_bridge_inbound())
     if use_balancer:
         cfg["observatory"] = {
             "subjectSelector": ["chain-out-"],
@@ -566,29 +563,28 @@ def build_xray_config(state: dict) -> dict:  # noqa: C901, PLR0912, PLR0915
             },
         ]
     if default_entry is not None:
-        tags = list(local_inbound_tags(state))
-        if hy_enabled:
-            tags.append("chain-hy-in")
         exit_cfg = (state.get("chain") or {}).get("exit") or {}
         if chain_exit_enabled(state) and exit_cfg.get("cascade"):
             # 允许三跳级联 (A → B → C): 显式开启 cascade 时, 进入本机 chain-exit 的流量
             # 同样跟随本机默认出口转发到下一跳落地端。
-            tags.append("chain-exit")
-        if tags:
-            rule = {"type": "field", "inboundTag": tags}
+            rule = {"type": "field", "inboundTag": ["chain-exit"]}
             if use_balancer:
                 rule["balancerTag"] = "chain-balancer"
             else:
                 rule["outboundTag"] = f"chain-out-{default_entry['id']}"
             cfg["routing"]["rules"].append(rule)
     for entry in entries:
-        cfg["routing"]["rules"].append(
-            {
-                "type": "field",
-                "inboundTag": [chain_node_id(entry)],
-                "outboundTag": f"chain-out-{entry['id']}",
-            },
-        )
+        rule = {
+            "type": "field",
+            "inboundTag": [chain_node_id(entry)],
+        }
+        if use_balancer and default_entry is not None and entry.get("id") == default_entry.get("id"):
+            # 多落地优选只作用在默认链式节点上: 选这条节点的客户端跟随 balancer,
+            # 选入口主力节点的客户端仍从本机出网。
+            rule["balancerTag"] = "chain-balancer"
+        else:
+            rule["outboundTag"] = f"chain-out-{entry['id']}"
+        cfg["routing"]["rules"].append(rule)
     # Add independent identities to ordinary and chain-entry client-facing
     # inbounds only. Chain-exit service credentials remain isolated.
     client_tags = set(config.XRAY_NODE_IDS) | {chain_node_id(entry) for entry in entries}

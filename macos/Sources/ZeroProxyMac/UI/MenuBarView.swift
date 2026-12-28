@@ -30,6 +30,7 @@ struct MenuBarView: View {
                 if controller.credential != nil {
                     telemetryOrStandbyDeck
                     glidingRoutingTrack
+                    glidingExitTrack
                     takeoverBentoRow
                 } else {
                     unpairedMiniCard
@@ -353,6 +354,41 @@ struct MenuBarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+            }
+        }
+        .padding(3.5)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(palette.trackFill)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(palette.borderSoft, lineWidth: 0.7)
+                )
+        )
+    }
+
+    private var glidingExitTrack: some View {
+        HStack(spacing: 3) {
+            ForEach(ExitMode.allCases) { mode in
+                let selected = controller.exitMode == mode
+                Button {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
+                        controller.setExitMode(mode)
+                    }
+                } label: {
+                    Text(str.exitTitle(mode))
+                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? palette.ink : palette.sub)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.cardFillStrong)
+                    }
+                }
             }
         }
         .padding(3.5)

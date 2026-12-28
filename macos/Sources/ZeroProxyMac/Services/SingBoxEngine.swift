@@ -770,6 +770,70 @@ final class SingBoxEngine {
         }
     }
 
+    /// 通过本地 Clash API 零断流热切出口模式 (entry / smart / landing), 不重启内核、不中断存量连接、离线可用。
+    /// 返回 true 表示本地配置已具备「🚪 入口服务器」策略组并完成热切；false 表示需回退配置重载。
+    func applyExitMode(_ effectiveMode: String, defaultChain: String? = nil) async -> Bool {
+        let secret = withStateLock { apiSecret }
+        guard !secret.isEmpty,
+              let listURL = URL(string: "http://127.0.0.1:\(clashAPIPort)/proxies") else {
+            return false
+        }
+        let session = Self.loopbackSession
+        let proxies: [String: [String: Any]]
+        do {
+            var listReq = URLRequest(url: listURL)
+            listReq.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+            listReq.timeoutInterval = 3
+            let (data, resp) = try await session.data(for: listReq)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let map = root["proxies"] as? [String: [String: Any]] else {
+                return false
+            }
+            proxies = map
+        } catch {
+            return false
+        }
+
+        let gEntry = "🚪 入口服务器"
+        let gSelect = "🚀 节点选择"
+        let gLanding = "🌍 落地节点"
+        let gStreaming = "🎬 国际流媒体"
+        guard proxies[gEntry] != nil else { return false }
+
+        let landingAll = proxies[gLanding]?["all"] as? [String] ?? []
+        let chainCandidates = landingAll.filter { $0.contains("链式") }
+        let preferredLanding: String? = {
+            if let dc = defaultChain, !dc.isEmpty, landingAll.contains(dc) { return dc }
+            return chainCandidates.first
+        }()
+
+        switch effectiveMode {
+        case "entry":
+            let okSelect = await selectProxy(group: gSelect, target: gEntry, fallbackOrder: ["♻️ 自动选择"]) != nil
+            let okLanding = await selectProxy(group: gLanding, target: gEntry, fallbackOrder: [gSelect]) != nil
+            _ = await selectProxy(group: gStreaming, target: gEntry, fallbackOrder: [gSelect])
+            return okSelect && okLanding
+        case "smart":
+            let okSelect = await selectProxy(group: gSelect, target: gEntry, fallbackOrder: ["♻️ 自动选择"]) != nil
+            let okLanding = preferredLanding == nil
+                ? true
+                : (await selectProxy(group: gLanding, target: preferredLanding!, fallbackOrder: [gEntry, gSelect]) != nil)
+            _ = await selectProxy(group: gStreaming, target: gLanding, fallbackOrder: [gEntry, gSelect])
+            return okSelect && okLanding
+        case "landing":
+            let selectTarget = preferredLanding ?? gLanding
+            let okSelect = await selectProxy(group: gSelect, target: selectTarget, fallbackOrder: [gLanding, gEntry]) != nil
+            let okLanding = preferredLanding == nil
+                ? true
+                : (await selectProxy(group: gLanding, target: preferredLanding!, fallbackOrder: [gEntry, gSelect]) != nil)
+            _ = await selectProxy(group: gStreaming, target: gLanding, fallbackOrder: [gEntry, gSelect])
+            return okSelect && okLanding
+        default:
+            return false
+        }
+    }
+
     func triggerDelayProbe() async {
         let secret = withStateLock { apiSecret }
         guard !secret.isEmpty,

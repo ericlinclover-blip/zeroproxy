@@ -15,7 +15,7 @@ import { waitPendingApply, settleApply, applyAction, confirmationNotice, reportD
  *   落地端: 生成专用凭据 (独立 UUID + 独立端口, 与订阅凭据分开, 可单独作废) → 配对码
  *   入口端: 粘贴配对码 → 真实握手探测 → 新增入站 + 出站 + 路由规则, 订阅里随即多一个节点
  * 对客户端只是"多了一个普通节点", 链式链路完全透明 (不用手写 Clash relay / sing-box detour)。
- * 可选「设为默认出口」: 本机 4 个主力节点的流量整体改道到落地端 —— 这才是"链式加速"。 */
+ * 可选「设为默认出口」: 客户端默认路径走落地端; 主力节点仍从本机出网, 可随时切回入口。 */
 export function renderChain(d) {
   const grid = $("#chain-grid");
   if (!grid) return;
@@ -356,7 +356,7 @@ function chainPeerCard(d, entries) {
         粘贴配对码后这里会告诉你能不能选 QUIC。</div>
     </div>
     <label class="chk mt-1"><input type="checkbox" id="chain-default-out">
-      设为默认出口: 本机 Xray 节点与 Hysteria 2 改走这条链 (WireGuard 仍从本机出网)</label>
+      设为默认出口: 客户端默认走这条链; 主力节点仍从本机出网, 可随时切回入口</label>
     <div class="row mt-4">
       <button class="btn small" id="btn-chain-connect">连接并测试</button>
       <span class="muted fs-sm">会真的穿过去出一次网并读回落地出口 IP (约 3-10 秒)</span>
@@ -749,8 +749,8 @@ function bindChainEntries(entries) {
       openConfirm({
         title: `把「${entry.label || entry.host}」设为默认出口?`,
         okLabel: "设为默认出口",
-        html: `<div class="qr-sub">本机 Xray 主力节点与 Hysteria 2 的流量会整体改道,
-          从这台落地服务器出网 —— 客户端不用换节点。WireGuard 仍从本机出网。<br>
+        html: `<div class="qr-sub">客户端默认路径会走这台落地服务器。主力节点仍从本机出网,
+          可在客户端切到「入口直出」或手选主力节点回到入口网络。<br>
           分流模板里的广告 / 私有地址拦截规则优先级更高, 不受影响。</div>`,
         onOk: doIt,
       });
@@ -800,7 +800,7 @@ function bindChainEntries(entries) {
         html: `<div class="qr-sub">在落地端复制最新配对码。将先验证新连接，再更新凭据；
           节点身份、本机端口、名称和默认出口设置保留。验证失败时保留原条目。<br>
           继续使用当前内层 ${entry.transport === "hysteria2" ? "QUIC" : "Reality"}。
-          ${entry.default_out ? "此条目为默认出口，本机 Xray 节点与 Hysteria 2 会跟随新配对码的落地出网。<br>" : ""}
+          ${entry.default_out ? "此条目为默认出口，客户端默认路径会跟随新配对码的落地出网。<br>" : ""}
           不必为了复制配对码而轮换落地端共享凭据，轮换会影响其它入口。</div>
           <label for="chain-repair-code">新的配对码</label>
           <textarea id="chain-repair-code" rows="4" spellcheck="false" placeholder="ZPC1~…"></textarea>

@@ -5,12 +5,13 @@ import SwiftUI
 
 @MainActor
 final class ConnectionController: ObservableObject {
-    static let appVersion = "1.3.22"
+    static let appVersion = "1.3.23"
 
     @Published var phase: ConnectionPhase = .unpaired
     @Published var credential: DeviceCredential?
     @Published var telemetry = TelemetrySnapshot()
     @Published var routingMode: RoutingMode = .smart
+    @Published var exitMode: ExitMode = .follow
     @Published var takeoverMode: TakeoverMode = .smartProxy
     @Published var noticeBanner: String?
     /// 切模式或重连时，旧核心已停但本地端口还在释放。
@@ -35,6 +36,10 @@ final class ConnectionController: ObservableObject {
     private var proxyPollTimer: Timer?
     private var lastStructuralRev: String = ""
     private var lastAppliedHintEpoch: Int = 0
+    private var lastEffectiveExit: String = ""
+    private var lastDefaultChain: String = ""
+    private var lastHasChain: Bool = false
+    private var pendingExitPush: String? = nil
     private var noticeTask: Task<Void, Never>?
     private var isRecovering = false
     /// P1-23: 异步串行操作锁 (对齐 Windows op_lock), 防止 connect/disconnect/hotReload/unpair/revoked 竞态。
@@ -81,6 +86,10 @@ final class ConnectionController: ObservableObject {
         if let rawRoute = UserDefaults.standard.string(forKey: "zp.routingMode"),
            let savedRoute = RoutingMode(rawValue: rawRoute) {
             routingMode = savedRoute
+        }
+        if let rawExit = UserDefaults.standard.string(forKey: "zp.exitMode"),
+           let savedExit = ExitMode(rawValue: rawExit) {
+            exitMode = savedExit
         }
         if let rawTakeover = UserDefaults.standard.string(forKey: "zp.takeoverMode"),
            let savedTakeover = TakeoverMode(rawValue: rawTakeover) {
@@ -199,7 +208,7 @@ final class ConnectionController: ObservableObject {
                 // Normalize BEFORE the keychain save: the persisted copy must carry the same
                 // rev the heartbeat reports, otherwise a restart replays an empty applied_rev.
                 cred.configRev = cred.configRev.isEmpty ? "initial" : cred.configRev
-                let configData = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
+                let configData = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode, exit: exitMode)
                 try writeCachedConfig(configData)
                 try KeychainStore.shared.save(cred)
                 credential = cred
@@ -265,7 +274,7 @@ final class ConnectionController: ObservableObject {
         do {
             let configData: Data
             do {
-                let fetched = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
+                let fetched = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode, exit: exitMode)
                 try? writeCachedConfig(fetched)
                 configData = fetched
             } catch PanelClient.ClientError.revoked {
@@ -420,6 +429,48 @@ final class ConnectionController: ObservableObject {
             await withOpLock { }
             if self.phase == .connected {
                 await self.hotReloadConfig(reason: reason)
+            }
+        }
+    }
+
+    func setExitMode(_ mode: ExitMode) {
+        guard mode != exitMode else { return }
+        let previous = exitMode
+        exitMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "zp.exitMode")
+        pendingExitPush = mode.queryValue ?? ""
+        haptic(.alignment)
+        let reason = ZPStrings(lang: lang).exitSwitched(mode)
+        Task {
+            await withOpLock { }
+            if self.phase == .connected {
+                let targetEffective: String = {
+                    switch mode {
+                    case .entry: return "entry"
+                    case .smart: return "smart"
+                    case .landing: return "landing"
+                    case .follow: return self.lastEffectiveExit
+                    }
+                }()
+                if !targetEffective.isEmpty,
+                   await self.engine.applyExitMode(targetEffective, defaultChain: self.lastDefaultChain) {
+                    self.lastEffectiveExit = targetEffective
+                    await self.refreshProxyTelemetry()
+                    self.showNotice(reason)
+                    await self.sendHeartbeatTick()
+                    return
+                }
+                let ok = await self.hotReloadConfig(reason: reason)
+                if !ok && self.phase == .connected {
+                    // 失败且已回滚到旧配置: UI 选项同步回退, 绝不展示未生效的出口模式
+                    self.exitMode = previous
+                    UserDefaults.standard.set(previous.rawValue, forKey: "zp.exitMode")
+                    self.pendingExitPush = nil
+                } else {
+                    await self.sendHeartbeatTick()
+                }
+            } else {
+                await self.sendHeartbeatTick()
             }
         }
     }
@@ -614,16 +665,17 @@ final class ConnectionController: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    private func hotReloadConfig(reason: String) async {
-        await withOpLock {
-            guard let cred = credential, !isSyncingConfig else { return }
+    @discardableResult
+    private func hotReloadConfig(reason: String) async -> Bool {
+        return await withOpLock {
+            guard let cred = credential, !isSyncingConfig else { return false }
             isSyncingConfig = true
             defer { isSyncingConfig = false }
             let wasConnected = (phase == .connected)
             let previousConfig = try? Data(contentsOf: cachedConfigURL)
             let panelHost = URL(string: cred.panelURL)?.host ?? cred.domain
             do {
-                let fresh = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode)
+                let fresh = try await panelClient.fetchSingBoxConfig(credential: cred, mode: routingMode, exit: exitMode)
                 if phase == .connected {
                     try await engine.start(rawServerConfig: fresh, panelHost: panelHost, takeover: takeoverMode)
                     try? writeCachedConfig(fresh)
@@ -645,6 +697,7 @@ final class ConnectionController: ObservableObject {
                     try? writeCachedConfig(fresh)
                 }
                 showNotice(reason)
+                return true
             } catch PanelClient.ClientError.revoked {
                 await disconnectInternal(silent: true)
                 KeychainStore.shared.clear()
@@ -652,11 +705,12 @@ final class ConnectionController: ObservableObject {
                 credential = nil
                 phase = .unpaired
                 showNotice(ZPStrings(lang: lang).unboundRemotely())
+                return false
             } catch {
                 // P1-23: 离线态 syncNow 失败不把 .disconnected 覆盖成 .error
                 guard wasConnected && phase == .connected else {
                     showNotice(ZPStrings(lang: lang).syncFailed(noticeFor(error)))
-                    return
+                    return false
                 }
                 var recovered = false
                 if let previousConfig, !previousConfig.isEmpty {
@@ -678,6 +732,7 @@ final class ConnectionController: ObservableObject {
                     phase = .error(ZPStrings(lang: lang).syncFailed(noticeFor(error)))
                 }
                 showNotice(ZPStrings(lang: lang).syncFailed(noticeFor(error)))
+                return false
             }
         }
     }
@@ -786,6 +841,7 @@ final class ConnectionController: ObservableObject {
             }
             nodeMetricsPayload = snap.metrics.map { $0.toJSON() }
         }
+        let exitPush = pendingExitPush
         do {
             let reply = try await panelClient.sendHeartbeat(
                 credential: cred,
@@ -795,17 +851,40 @@ final class ConnectionController: ObservableObject {
                 takeoverMode: takeoverMode,
                 appVersion: Self.appVersion,
                 nodeMetrics: nodeMetricsPayload,
-                netType: networkWatcher.currentNetType
+                netType: networkWatcher.currentNetType,
+                setExitMode: exitPush
             )
+            if exitPush != nil && pendingExitPush == exitPush {
+                pendingExitPush = nil
+            }
+            if let hasChain = reply.has_chain {
+                lastHasChain = hasChain
+            }
+            if let dc = reply.default_chain {
+                lastDefaultChain = dc
+            }
+            // 面板侧修改本机出口模式时双向同步, 并走 Clash API 零断流热切
+            if exitPush == nil, let remoteExit = reply.exit_mode {
+                let mapped: ExitMode = ExitMode(rawValue: remoteExit.isEmpty ? "follow" : remoteExit) ?? .follow
+                if mapped != exitMode {
+                    exitMode = mapped
+                    UserDefaults.standard.set(mapped.rawValue, forKey: "zp.exitMode")
+                }
+            }
+            let remoteEffective = reply.exit_effective ?? ""
+            let exitChangedRemotely = !remoteEffective.isEmpty && remoteEffective != lastEffectiveExit
+            if !remoteEffective.isEmpty {
+                lastEffectiveExit = remoteEffective
+            }
             // Phase A 零断流热切: 仅当 structural_rev 真正变化 (端口/节点/分流/订阅代际)
-            // 才拉配置并重启内核; 仅 preferred_node / ai_hint 变化时走 Clash API PUT 零断流切换。
+            // 才拉配置并重启内核; 仅 preferred_node / ai_hint / exit_mode 变化时走 Clash API PUT 零断流切换。
             let remoteRev = reply.rev ?? ""
             let remoteStructural = reply.structural_rev ?? ""
             var needReload = false
             if !remoteStructural.isEmpty {
                 if lastStructuralRev.isEmpty {
                     lastStructuralRev = remoteStructural
-                    if !remoteRev.isEmpty && remoteRev != cred.configRev && reply.ai_hint?.enabled != true {
+                    if !remoteRev.isEmpty && remoteRev != cred.configRev && reply.ai_hint?.enabled != true && !exitChangedRemotely {
                         needReload = true
                     }
                 } else if remoteStructural != lastStructuralRev {
@@ -822,14 +901,23 @@ final class ConnectionController: ObservableObject {
             }
             if needReload && phase == .connected {
                 await hotReloadConfig(reason: ZPStrings(lang: lang).configHotSynced())
-            } else if phase == .connected,
-                      let hint = reply.ai_hint,
-                      hint.enabled == true,
-                      let epoch = hint.epoch,
-                      epoch > lastAppliedHintEpoch,
-                      let targets = hint.targets,
-                      !targets.isEmpty {
-                await applyAiHint(hint, epoch: epoch, targets: targets)
+            } else if phase == .connected {
+                if exitChangedRemotely && lastHasChain {
+                    let applied = await engine.applyExitMode(remoteEffective, defaultChain: lastDefaultChain)
+                    if applied {
+                        await refreshProxyTelemetry()
+                    } else {
+                        await hotReloadConfig(reason: ZPStrings(lang: lang).exitSwitched(exitMode))
+                    }
+                }
+                if let hint = reply.ai_hint,
+                   hint.enabled == true,
+                   let epoch = hint.epoch,
+                   epoch > lastAppliedHintEpoch,
+                   let targets = hint.targets,
+                   !targets.isEmpty {
+                    await applyAiHint(hint, epoch: epoch, targets: targets)
+                }
             }
             if let macApp = reply.mac_app,
                macApp.isReadyForUpdate,

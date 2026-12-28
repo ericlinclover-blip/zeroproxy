@@ -448,6 +448,11 @@ final class DeviceCredentialCodableTests: XCTestCase {
         XCTAssertEqual(url.host, "panel.example.com")
         XCTAssertEqual(url.path, "/c/sub/dev-1")
         XCTAssertEqual(url.query, "format=singbox-next&rules=smart")
+        let withExit = "\(c.panelURL)/c/sub/\(c.deviceId)?format=singbox-next&rules=\(RoutingMode.smart.rawValue)&exit=\(ExitMode.entry.rawValue)"
+        let exitURL = try XCTUnwrap(URL(string: withExit))
+        XCTAssertEqual(exitURL.query, "format=singbox-next&rules=smart&exit=entry")
+        XCTAssertNil(ExitMode.follow.queryValue)
+        XCTAssertEqual(ExitMode.entry.queryValue, "entry")
     }
 }
 
@@ -481,6 +486,8 @@ final class WireEnumTests: XCTestCase {
         XCTAssertEqual(RoutingMode.smart.rawValue, "smart")
         XCTAssertEqual(RoutingMode.precision.rawValue, "precision")
         XCTAssertEqual(RoutingMode.global.rawValue, "global")
+        XCTAssertEqual(ExitMode.follow.rawValue, "follow")
+        XCTAssertEqual(ExitMode.landing.rawValue, "landing")
         let data = try JSONEncoder().encode(RoutingMode.precision)
         XCTAssertEqual(try JSONDecoder().decode(RoutingMode.self, from: data), .precision)
     }

@@ -1034,6 +1034,116 @@ impl SingBoxEngine {
         }
     }
 
+    /// 通过本地 Clash API 零断流热切出口模式 (entry / smart / landing), 不重启内核、不中断存量连接、离线可用。
+    /// 返回 true 表示本地配置已具备「🚪 入口服务器」策略组并完成热切；false 表示需回退配置重载。
+    pub async fn apply_exit_mode(
+        &self,
+        effective_mode: &str,
+        default_chain: Option<&str>,
+    ) -> bool {
+        let secret = self.lock().api_secret.clone();
+        if secret.is_empty() {
+            return false;
+        }
+        let list_url = format!("http://127.0.0.1:{CLASH_API_PORT}/proxies");
+        let Ok(resp) = self
+            .local_http
+            .get(&list_url)
+            .timeout(Duration::from_secs(3))
+            .bearer_auth(&secret)
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let Ok(value) = resp.json::<Value>().await else {
+            return false;
+        };
+        let Some(proxies) = value.get("proxies").and_then(Value::as_object) else {
+            return false;
+        };
+        let g_entry = "🚪 入口服务器";
+        let g_select = "🚀 节点选择";
+        let g_landing = "🌍 落地节点";
+        let g_streaming = "🎬 国际流媒体";
+        if !proxies.contains_key(g_entry) {
+            return false;
+        }
+        let landing_all: Vec<String> = proxies
+            .get(g_landing)
+            .and_then(|g| g.get("all"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let preferred_landing: Option<String> = default_chain
+            .filter(|dc| !dc.is_empty() && landing_all.iter().any(|x| x == dc))
+            .map(str::to_string)
+            .or_else(|| landing_all.iter().find(|x| x.contains("链式")).cloned());
+
+        let auto_fallback = ["♻️ 自动选择".to_string()];
+        let select_fallback = [g_select.to_string()];
+        let entry_select_fallback = [g_entry.to_string(), g_select.to_string()];
+        let landing_entry_fallback = [g_landing.to_string(), g_entry.to_string()];
+
+        match effective_mode {
+            "entry" => {
+                let ok_select = self
+                    .select_proxy(g_select, g_entry, &auto_fallback)
+                    .await
+                    .is_some();
+                let ok_landing = self
+                    .select_proxy(g_landing, g_entry, &select_fallback)
+                    .await
+                    .is_some();
+                let _ = self
+                    .select_proxy(g_streaming, g_entry, &select_fallback)
+                    .await;
+                ok_select && ok_landing
+            }
+            "smart" => {
+                let ok_select = self
+                    .select_proxy(g_select, g_entry, &auto_fallback)
+                    .await
+                    .is_some();
+                let ok_landing = match preferred_landing.as_deref() {
+                    Some(target) => self
+                        .select_proxy(g_landing, target, &entry_select_fallback)
+                        .await
+                        .is_some(),
+                    None => true,
+                };
+                let _ = self
+                    .select_proxy(g_streaming, g_landing, &entry_select_fallback)
+                    .await;
+                ok_select && ok_landing
+            }
+            "landing" => {
+                let select_target = preferred_landing.as_deref().unwrap_or(g_landing);
+                let ok_select = self
+                    .select_proxy(g_select, select_target, &landing_entry_fallback)
+                    .await
+                    .is_some();
+                let ok_landing = match preferred_landing.as_deref() {
+                    Some(target) => self
+                        .select_proxy(g_landing, target, &entry_select_fallback)
+                        .await
+                        .is_some(),
+                    None => true,
+                };
+                let _ = self
+                    .select_proxy(g_streaming, g_landing, &entry_select_fallback)
+                    .await;
+                ok_select && ok_landing
+            }
+            _ => false,
+        }
+    }
+
     /// 手动触发最快节点探测 (对齐 Mac triggerDelayProbe; 结果由下一次轮询读出)。
     pub async fn trigger_delay_probe(&self) {
         let secret = self.lock().api_secret.clone();

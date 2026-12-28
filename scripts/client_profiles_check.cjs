@@ -36,7 +36,8 @@ function check(name,ok,detail=''){console.log(`${ok?'✓':'✗'} ${name}${detail
       await page.setViewportSize({width,height:1000});
       for(const tab of ['phone','desktop']){
         await page.click(`[data-client-tab="${tab}"]`);
-        check(`${theme} ${width}px ${tab} 三卡片`,await page.locator('#client-body .mini-card').count()===3);
+        const expectedCards = tab === 'phone' ? 4 : 3;
+        check(`${theme} ${width}px ${tab} 客户端卡片`,await page.locator('#client-body .mini-card').count()===expectedCards);
         check(`${theme} ${width}px ${tab} 按钮不越界`,(await overflow()).length===0,(await overflow()).join('; '));
         check(`${theme} ${width}px ${tab} 页面不横向溢出`,await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
         check(`${theme} ${width}px ${tab} 点击区域至少44px`,await page.locator('#client-body .mini-actions').evaluateAll(rows=>rows.every(row=>[...row.querySelectorAll('button,a')].every(el=>el.getBoundingClientRect().height>=43.9))));
@@ -93,8 +94,15 @@ function check(name,ok,detail=''){console.log(`${ok?'✓':'✗'} ${name}${detail
       check(`${id} 关闭二维码恢复触发按钮焦点`,await card.locator('[data-sub-qr]').evaluate(el=>document.activeElement===el));
       const importer=card.locator('[data-client-import]');
       if(await importer.count()){
-        const target=new URL(await importer.getAttribute('href'));
-        check(`${id} 导入地址与复制一致`,target.searchParams.get('url')===url);
+        const href = await importer.getAttribute('href');
+        if (href.startsWith('shadowrocket://add/sub://')) {
+          const b64 = href.slice('shadowrocket://add/sub://'.length).split('?')[0].replace(/-/g, '+').replace(/_/g, '/');
+          const decoded = Buffer.from(b64 + '='.repeat((4 - (b64.length % 4)) % 4), 'base64').toString('utf8');
+          check(`${id} 导入地址与复制一致`,decoded===url);
+        } else {
+          const target=new URL(href);
+          check(`${id} 导入地址与复制一致`,target.searchParams.get('url')===url);
+        }
         await importer.click();check(`${id} 唤起提示不冒充成功`,(await page.locator('#toast').textContent()).includes('若未打开'));
       }
       const downloader=card.locator('a[download]');
@@ -102,8 +110,10 @@ function check(name,ok,detail=''){console.log(`${ok?'✓':'✗'} ${name}${detail
         const [download]=await Promise.all([page.waitForEvent('download'),downloader.click()]);
         const saved=path.join(shot,id+'.json');await download.saveAs(saved);
         const config=JSON.parse(fs.readFileSync(saved,'utf8'));
-        check(`${id} 下载实际JSON且命名正确`,download.suggestedFilename()===(id==='sfa'?'zeroproxy-android.json':'zeroproxy-singbox.json'));
-        check(`${id} 运行方式匹配平台`,config.inbounds[0].type===(id==='sfa'?'tun':'mixed'));
+        const wantFile = id==='sfa'?'zeroproxy-android.json':id==='sfi'?'zeroproxy-ios.json':'zeroproxy-singbox.json';
+        const wantInbound = (id==='sfa'||id==='sfi')?'tun':'mixed';
+        check(`${id} 下载实际JSON且命名正确`,download.suggestedFilename()===wantFile);
+        check(`${id} 运行方式匹配平台`,config.inbounds[0].type===wantInbound);
       }
       await card.locator('summary').click();check(`${id} 操作指南可展开`,await card.locator('details').evaluate(el=>el.open));
     }

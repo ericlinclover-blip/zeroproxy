@@ -975,7 +975,7 @@ html[data-embedded="1"] body { min-height:0; padding:24px 32px 32px; font-family
       <aside class="rf-inspector" aria-label="路由器接管详情">
         <div class="rf-inspector-title"><span class="eyebrow">GATEWAY / 接管详情</span><span id="rf-scope-tag">待确认</span></div>
         <h3 id="rf-coverage">等待状态回报</h3>
-        <dl><div><dt>接管方式</dt><dd id="rf-mode">—</dd></div><div><dt>IPv6 流量</dt><dd id="rf-ipv6">尚未报告</dd></div><div><dt>分流策略</dt><dd id="rf-policy">尚未报告</dd></div><div><dt>订阅来源</dt><dd id="rf-sources">—</dd></div><div><dt>应用记录</dt><dd id="rf-applied">尚未报告</dd></div><div><dt>最近读取</dt><dd id="rf-updated">尚未读取</dd></div></dl>
+        <dl><div><dt>接管方式</dt><dd id="rf-mode">—</dd></div><div><dt>IPv6 流量</dt><dd id="rf-ipv6">尚未报告</dd></div><div><dt>分流策略</dt><dd id="rf-policy">尚未报告</dd></div><div><dt>出口模式</dt><dd id="rf-exit">尚未报告</dd></div><div><dt>订阅来源</dt><dd id="rf-sources">—</dd></div><div><dt>应用记录</dt><dd id="rf-applied">尚未报告</dd></div><div><dt>最近读取</dt><dd id="rf-updated">尚未读取</dd></div></dl>
         <p class="rf-note" id="rf-evidence">核对接管和分流状态；需要判断出口是否可用时，请执行网络体检。</p>
         <div class="rf-actions"><button class="btn primary" data-open-tab="nodes">选择出网路线 ↗</button><button class="btn" id="rf-doctor">检查网络连接</button><button class="btn" id="rf-offload-fix" style="display:none">修复转发卸载</button></div>
       </aside>
@@ -1009,6 +1009,25 @@ html[data-embedded="1"] body { min-height:0; padding:24px 32px 32px; font-family
         <button type="button" class="mode-card" data-mode="direct" id="mode-direct" aria-pressed="false" disabled>
           <span class="mc-head">全局直连 / Direct <span class="dot"></span></span>
           <span class="mc-desc">已接管流量使用直连策略；不关闭代理服务进程。</span>
+        </button>
+      </div>
+
+      <div class="mode-selector" id="exit-selector" aria-label="出口模式">
+        <button type="button" class="mode-card" data-exit="follow" id="exit-follow" aria-pressed="false">
+          <span class="mc-head">跟随面板 <span class="dot"></span></span>
+          <span class="mc-desc">面板设了默认出口时走落地，否则智能分流。</span>
+        </button>
+        <button type="button" class="mode-card" data-exit="entry" id="exit-entry" aria-pressed="false">
+          <span class="mc-head">入口直出 <span class="dot"></span></span>
+          <span class="mc-desc">通用流量与 AI 都从入口服务器出网。</span>
+        </button>
+        <button type="button" class="mode-card" data-exit="smart" id="exit-smart" aria-pressed="false">
+          <span class="mc-head">智能出口 <span class="dot"></span></span>
+          <span class="mc-desc">通用走入口，AI / 流媒体走落地。</span>
+        </button>
+        <button type="button" class="mode-card" data-exit="landing" id="exit-landing" aria-pressed="false">
+          <span class="mc-head">落地出口 <span class="dot"></span></span>
+          <span class="mc-desc">默认路径走链式落地；仍可手选入口节点。</span>
         </button>
       </div>
 

@@ -812,6 +812,7 @@ function renderTelemetryNumbers() {
 }
 
 const ROUTING_MODES = ["smart", "precision", "global"];
+const EXIT_MODES = ["follow", "entry", "smart", "landing"];
 const TAKEOVER_MODES = [
   { wire: "system-proxy", cmd: "smartProxy" },
   { wire: "tun", cmd: "enhancedTun" },
@@ -819,6 +820,7 @@ const TAKEOVER_MODES = [
 
 function renderDrawer(s) {
   $("label-routing").textContent = s.routingSection;
+  $("label-exit").textContent = s.exitSection;
   $("label-takeover").textContent = s.takeoverSection;
 
   const segR = $("seg-routing");
@@ -850,6 +852,31 @@ function renderDrawer(s) {
     b.appendChild(hint);
     b.addEventListener("click", () => invokeCmd("set_routing_mode", { mode: m }));
     segR.appendChild(b);
+  }
+
+  const segE = $("seg-exit");
+  if (segE) {
+    segE.innerHTML = "";
+    const currentExit = state.exit_mode || "follow";
+    for (const m of EXIT_MODES) {
+      const selected = currentExit === m || (m === "follow" && !state.exit_mode);
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "seg-btn" + (selected ? " selected" : "");
+      b.setAttribute("aria-pressed", selected ? "true" : "false");
+      const head = document.createElement("span");
+      head.className = "seg-head";
+      const label = document.createElement("span");
+      label.textContent = (s.exitTitle && s.exitTitle[m]) || m;
+      head.appendChild(label);
+      const hint = document.createElement("span");
+      hint.className = "seg-hint";
+      hint.textContent = (s.exitHint && s.exitHint[m]) || "";
+      b.appendChild(head);
+      b.appendChild(hint);
+      b.addEventListener("click", () => invokeCmd("set_exit_mode", { mode: m }));
+      segE.appendChild(b);
+    }
   }
 
   const segT = $("seg-takeover");

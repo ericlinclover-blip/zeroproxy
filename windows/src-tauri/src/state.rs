@@ -32,6 +32,8 @@ pub struct AppState {
     pub phase: Mutex<ConnectionPhase>,
     pub credential: Mutex<Option<DeviceCredential>>,
     pub routing_mode: Mutex<RoutingMode>,
+    /// "" | entry | smart | landing ；空 = 跟随面板
+    pub exit_mode: Mutex<String>,
     pub takeover_mode: Mutex<TakeoverMode>,
     /// "dark" | "light" (对齐 Mac zp.theme, 默认夜间)
     pub theme: Mutex<String>,
@@ -63,6 +65,7 @@ impl Default for AppState {
             phase: Mutex::default(),
             credential: Mutex::new(None),
             routing_mode: Mutex::default(),
+            exit_mode: Mutex::new(String::new()),
             takeover_mode: Mutex::default(),
             theme: Mutex::new("dark".to_string()),
             lang: Mutex::new("zh".to_string()),
@@ -92,6 +95,7 @@ pub struct StateView {
     pub panel_url: Option<String>,
     pub domain: Option<String>,
     pub routing_mode: String,
+    pub exit_mode: String,
     pub takeover_mode: String,
     pub theme: String,
     pub lang: String,
@@ -142,6 +146,7 @@ impl AppState {
             panel_url: credential.as_ref().map(|c| c.panel_url.clone()),
             domain: credential.as_ref().map(|c| c.domain.clone()),
             routing_mode: self.routing_mode.lock().unwrap().as_wire().to_string(),
+            exit_mode: self.exit_mode.lock().unwrap().clone(),
             takeover_mode: self
                 .takeover_mode
                 .lock()
@@ -299,6 +304,7 @@ mod tests {
         let state = AppState::default();
         let view = state.snapshot();
         assert_eq!(view.routing_mode, "smart");
+        assert_eq!(view.exit_mode, "");
         assert_eq!(view.takeover_mode, "system-proxy");
         assert_eq!(view.lang, "zh");
         assert_eq!(view.theme, "dark");

@@ -95,6 +95,7 @@ DEFAULT_TEMPLATE = "smart"
 
 #: 策略组名 (Clash 与 sing-box 共用, 保证两种格式语义一致)
 G_SELECT = "🚀 节点选择"
+G_ENTRY = "🚪 入口服务器"
 G_AUTO = "♻️ 自动选择"
 G_AI = "🤖 AI 服务"
 G_STREAMING = "🎬 国际流媒体"
@@ -137,10 +138,10 @@ PURITY_LANDING_DOMAINS = (
     # 人机验证 / 边缘风控 (Cloudflare Turnstile, Arkose 等)
     "challenges.cloudflare.com", "turnstile.cloudflare.com",
     "arkoselabs.com", "hcaptcha.com",
-    # IP 纯净度 / 欺诈分 / 泄漏检测平台
+    # IP 纯净度 / 欺诈分 / 泄漏检测平台 (常规快捷查 IP 站如 ip.sb / ip-api.com 跟随 🚀 节点选择,
+    # 保证用户在客户端切回入口网络时所见即所得; 仅严格欺诈分与风控检测站走落地)
     "scamalytics.com", "iphey.com", "browserleaks.com", "whoer.net",
-    "ipinfo.io", "ipdata.co", "ipqualityscore.com", "maxmind.com",
-    "ip-api.com", "ipapi.co", "ip.sb",
+    "ipinfo.io", "ipqualityscore.com", "maxmind.com",
     # 国际支付与风控
     "stripe.com", "paypal.com", "paypalobjects.com",
 )
@@ -881,6 +882,55 @@ def landing_names_for(state: dict, names: list[str]) -> list[str]:
     return landing
 
 
+#: 客户端出口模式。entry = 通用与 AI 都走入口; smart = 通用走入口、AI/流媒体走落地;
+#: landing = 通用流量也走默认落地。未显式指定时, 面板设了默认出口则跟随 landing,
+#: 否则 smart —— 这样旧客户端在「设为默认出口」后仍默认走落地, 同时主力节点本身
+#: 始终从入口出网, 用户随时能切回入口。
+EXIT_MODES = ("entry", "smart", "landing")
+
+
+def default_chain_node_name(state: dict) -> str:
+    """当前默认出口对应的链式节点名; 没有默认出口时返回空串。."""
+    for entry in (state.get("chain") or {}).get("entries") or []:
+        if entry.get("enabled", True) and entry.get("default_out"):
+            return chain_node_name(entry)
+    return ""
+
+
+def exit_mode_of(state: dict, override: str | None = None) -> str:
+    """生效的出口模式: 显式参数 > 设备覆盖 > 面板默认出口 > smart。."""
+    candidate = (override or "").strip().lower()
+    if candidate in EXIT_MODES:
+        return candidate
+    return "landing" if default_chain_node_name(state) else "smart"
+
+
+def entry_names_of(names: list[str]) -> list[str]:
+    """自动选择池只含入口节点。链式节点延迟含落地一跳, 混进 url-test 会悄悄换出口。."""
+    found = [n for n in names if "链式" not in n]
+    return found or list(names)
+
+
+def ordered_links_for_exit(state: dict, exit_mode: str) -> list[tuple[str, str]]:
+    """base64 / 节点清单顺序。landing 模式把默认链式节点放第一位, 方便只能选手动节点的客户端。."""
+    links = enabled_links(state)
+    if exit_mode != "landing":
+        return links
+    default_name = default_chain_node_name(state)
+    if not default_name:
+        return links
+    head: list[tuple[str, str]] = []
+    for nid, link in links:
+        entry = chain_entry_of(state, nid)
+        if entry is not None and chain_node_name(entry) == default_name:
+            head.append((nid, link))
+            break
+    if not head:
+        return links
+    taken = {nid for nid, _ in head}
+    return head + [(nid, link) for nid, link in links if nid not in taken]
+
+
 def _hysteria_ports(state: dict) -> list[int]:
     """Hysteria 2 实际监听的 UDP 端口列表。."""
     if state.get("nodes", {}).get("hysteria2") and state.get("hysteria_hopping", False):
@@ -1053,14 +1103,15 @@ def enabled_links(state: dict) -> list[tuple[str, str]]:
 
 # ---------------------------------------------------------------- 订阅: base64
 
-def subscription_content(state: dict) -> str:
+def subscription_content(state: dict, exit_mode: str | None = None) -> str:
     """仅包含启用节点的链接 (换行分隔)。."""
-    return "\n".join(link for _, link in enabled_links(state))
+    mode = exit_mode_of(state, exit_mode)
+    return "\n".join(link for _, link in ordered_links_for_exit(state, mode))
 
 
-def subscription_b64(state: dict) -> str:
+def subscription_b64(state: dict, exit_mode: str | None = None) -> str:
     """subscription_b64。."""
-    return base64.b64encode(subscription_content(state).encode("utf-8")).decode("ascii")
+    return base64.b64encode(subscription_content(state, exit_mode).encode("utf-8")).decode("ascii")
 
 
 # ---------------------------------------------------------------- 订阅: Clash
@@ -1220,7 +1271,15 @@ def _clash_proxy(state: dict, node_id: str) -> dict | None:  # noqa: C901, PLR09
     return None
 
 
-def _groups_for(names: list[str], tpl: str, preferred_name: str = "", landing: list[str] | None = None) -> list[dict]:
+def _groups_for(  # noqa: PLR0913, PLR0917
+    names: list[str],
+    tpl: str,
+    preferred_name: str = "",
+    landing: list[str] | None = None,
+    exit_mode: str = "smart",
+    auto_names: list[str] | None = None,
+    default_chain: str = "",
+) -> list[dict]:
     """节点直接内联时的策略组 (手机/电脑端订阅, 以及单服务器的路由器配置)。.
 
     节点全关时也要产出可用的配置: 策略组退化为只含 DIRECT。
@@ -1231,12 +1290,12 @@ def _groups_for(names: list[str], tpl: str, preferred_name: str = "", landing: l
     首位 (位于 `♻️ 自动选择` 之前), 使 Clash/mihomo 遵循 AI 主节点切换。.
     .
     """
-    if preferred_name and preferred_name in names:
-        select_members = _dedup([preferred_name] + ([G_AUTO] if names else []) + names + ["DIRECT"])
-    else:
-        select_members = _dedup(([G_AUTO] if names else []) + names + ["DIRECT"])
+    auto_names = list(auto_names) if auto_names is not None else entry_names_of(names)
+    landing = list(landing) if landing is not None else [n for n in names if "链式" in n]
+    has_auto = bool(auto_names)
+    has_chain = bool(landing)
     groups: list[dict] = []
-    if names:
+    if has_auto:
         groups.append(
             {
                 "name": G_AUTO,
@@ -1248,22 +1307,49 @@ def _groups_for(names: list[str], tpl: str, preferred_name: str = "", landing: l
                 "interval": 60,
                 "lazy": False,
                 "tolerance": 50,
-                "proxies": names,
+                "proxies": auto_names,
             },
         )
-    # 落地组: 成员是链式节点 (中转→落地)。始终用 select, 默认成员是默认出口
-    # (调用方已把该节点排到第一位)。不再用 fallback 自动换出口 —— 登录态 /
-    # 风控看到的公网 IP 必须跟面板上的默认出口一致; 要换出口由用户手选。
-    # 没有链式节点时兜底成员是"节点选择", 没配落地的用户行为与从前完全一致。
-    landing = list(landing) if landing is not None else [n for n in names if "链式" in n]
-    landing_group = {"name": G_LANDING, "type": "select", "proxies": ([*landing, G_SELECT]) if landing else [G_SELECT]}
+    if has_chain:
+        # 独立「🚪 入口服务器」纯入口协议池:
+        #   1) 仅含入口主力协议 (绝不混入链式节点), 让用户随时一键回到纯入口网络;
+        #   2) AI 零断流热切仅调整本组, 不会把用户已选的链式落地出口误切回入口。
+        entry_members = _dedup(
+            ([preferred_name] if preferred_name and preferred_name in auto_names else [])
+            + ([G_AUTO] if has_auto else [])
+            + auto_names
+            + ["DIRECT"],
+        )
+        groups.append({"name": G_ENTRY, "type": "select", "proxies": entry_members})
+        if exit_mode == "landing" and default_chain and default_chain in names:
+            select_members = _dedup(
+                [default_chain, G_ENTRY, G_LANDING] + ([G_AUTO] if has_auto else []) + names + ["DIRECT"],
+            )
+        else:
+            select_members = _dedup(
+                [G_ENTRY, G_LANDING] + ([G_AUTO] if has_auto else []) + names + ["DIRECT"],
+            )
+        # 落地组在所有出口模式下均保留全部链式节点 + 🚪 入口服务器:
+        # 无需修改订阅 URL, 客户端内随时可在链式落地与入口服务器之间自由互切。
+        if exit_mode == "entry":
+            landing_members = _dedup([G_ENTRY, *landing, G_SELECT])
+        else:
+            landing_members = _dedup([*landing, G_ENTRY, G_SELECT])
+        landing_group = {"name": G_LANDING, "type": "select", "proxies": landing_members}
+        streaming_members = (
+            _dedup([G_ENTRY, G_LANDING] + ([G_AUTO] if has_auto else []) + names + [G_SELECT, "DIRECT"])
+            if exit_mode == "entry"
+            else _dedup([G_LANDING, G_ENTRY] + ([G_AUTO] if has_auto else []) + names + [G_SELECT, "DIRECT"])
+        )
+    else:
+        if preferred_name and preferred_name in names and "链式" not in preferred_name:
+            select_members = _dedup([preferred_name] + ([G_AUTO] if has_auto else []) + names + ["DIRECT"])
+        else:
+            select_members = _dedup(([G_AUTO] if has_auto else []) + names + ["DIRECT"])
+        landing_group = {"name": G_LANDING, "type": "select", "proxies": [G_SELECT]}
+        streaming_members = _dedup(([G_AUTO] if has_auto else []) + names + [G_SELECT, "DIRECT"])
     # AI 与验证码只维护一个落地选择，不能独立测速后选出两个不同的公网 IP。  # noqa: RUF003
     ai_group = {"name": G_AI, "type": "select", "proxies": [G_LANDING]}
-    streaming_members = (
-        _dedup([G_LANDING] + ([G_AUTO] if names else []) + names + [G_SELECT, "DIRECT"])
-        if landing
-        else _dedup(([G_AUTO] if names else []) + names + [G_SELECT, "DIRECT"])
-    )
     streaming_group = {
         "name": G_STREAMING,
         "type": "select",
@@ -1415,6 +1501,7 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
     datapath: str = "tun",
     ipv6: bool = False,  # noqa: FBT001, FBT002
     mtu: int = 1500,
+    exit_mode: str | None = None,
 ) -> str:
     """Clash / mihomo 配置。.
 
@@ -1451,7 +1538,10 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
             skipped.append(_node_name(node_id))
 
     tpl = template_of(state, template)
+    mode = exit_mode_of(state, exit_mode)
     names = [p["name"] for p in proxies]
+    auto_names = entry_names_of(names)
+    default_chain = default_chain_node_name(state)
     # 多服务器模式 (skeleton): 节点不在这份配置里, 而是由路由器挂成若干个
     # proxy-provider。这里只出"骨架" —— 端口 / DNS / tun / 嗅探 / 规则都在,
     # 唯独 providers 与组的成员留空, 由路由器按行填 (见 router-install.sh)。
@@ -1462,20 +1552,22 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
             {
                 "name": G_AUTO, "type": "url-test", "url": HEALTH_URL,
                 "interval": 60, "lazy": False, "tolerance": 50, "use": [],
+                "filter": "^((?!链式).)*$",
+            },
+            {
+                "name": G_ENTRY, "type": "select", "use": [],
+                "filter": "^((?!链式).)*$",
+                "proxies": [G_AUTO, "DIRECT"],
             },
             # 注意成员顺序: mihomo 组装 select 组时**先把内联 proxies 放前面**, provider
-            # 的节点跟在后面, 而 select 的默认值就是第一个成员。这里若只写 [DIRECT],
-            # 多服务器模式的默认选择就变成"直连"—— 真机表现: 节点全在, 但所有流量直连、
-            # 境外全超时。把自动选择组放在首位, DIRECT 仍然可选。
-            {"name": G_SELECT, "type": "select", "use": [], "proxies": [G_AUTO, "DIRECT"]},
+            # 的节点跟在后面, 而 select 的默认值就是第一个成员。这里把 🚪 入口服务器 /
+            # 🌍 落地节点 显式前置, 用户在路由器 LuCI 或 Clash 面板里随时一键互切。
+            {"name": G_SELECT, "type": "select", "use": [], "proxies": (
+                [G_LANDING, G_ENTRY, G_AUTO, "DIRECT"] if mode == "landing" else [G_ENTRY, G_LANDING, G_AUTO, "DIRECT"]
+            )},
             # 落地组: 从各 provider 的节点里挑名字含"链式"的 (多服务器模式的节点名
             # 带面板域名前缀, 但"链式"这个标记保留)。filter 匹配不到任何节点时,
             # 兜底成员"节点选择"保证这个组永远可用。
-            #
-            # 用 select 代替 url-test: 当用户挂载的节点中没有"链式"节点时,
-            # url-test 会因为 filter 结果为空且仅含 G_SELECT (策略组而非直连节点)
-            # 而在真机上测活失败, 导致落地组被判定为不可用, 访问 OpenAI/Claude 等落地域名
-            # 出现"无法连接"。用 select 组则能在无链式节点时无缝 fallback 到 G_SELECT。
             {
                 "name": G_AI,
                 "type": "select",
@@ -1485,14 +1577,18 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
                 "name": G_STREAMING,
                 "type": "select",
                 "use": [],
-                "proxies": [G_LANDING, G_AUTO, G_SELECT, "DIRECT"],
+                "proxies": (
+                    [G_ENTRY, G_LANDING, G_AUTO, G_SELECT, "DIRECT"]
+                    if mode == "entry"
+                    else [G_LANDING, G_ENTRY, G_AUTO, G_SELECT, "DIRECT"]
+                ),
             },
             {
                 "name": G_LANDING,
                 "type": "select",
                 "use": [],
                 "filter": "(?i)链式",
-                "proxies": [G_SELECT],
+                "proxies": [G_ENTRY, G_SELECT] if mode == "entry" else [G_SELECT],
             },
             {"name": G_DIRECT, "type": "select", "proxies": ["DIRECT", G_SELECT]},
             {"name": G_ADS, "type": "select", "proxies": ["REJECT", "REJECT-DROP", "DIRECT"]},
@@ -1505,6 +1601,7 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
     else:
         groups = _groups_for(
             names, tpl, preferred_name=preferred_name, landing=landing_names_for(state, names),
+            exit_mode=mode, auto_names=auto_names, default_chain=default_chain,
         )
 
     rules = clash_rules(state, tpl, geo=geo, base=base if router else "")
@@ -1606,6 +1703,7 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
         }
     tpl_note = (
         " (国内直连 + 广告拦截)" if tpl == "smart"
+        else " (精细业务分流 + 广告拦截)" if tpl == "precision"
         else " (全部走代理)" if tpl == "global"
         else " (全部直连, 不下载 geo 数据)"
     )
@@ -1620,6 +1718,7 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
             "# ZeroProxy 路由器客户端配置 — mihomo",
             "# 由面板自动生成, 请勿手改: 节点启停 / 端口变更 / 分流切换都会自动同步",
             f"# 分流模板: {tpl}{tpl_note}",
+            f"# 出口模式: {mode}",
             dp_head,
             "# dnsmasq / 防火墙都不需要改动, 停掉内核即完全恢复原状",
         ]
@@ -1639,7 +1738,9 @@ def clash_profile(  # noqa: C901, PLR0912, PLR0913, PLR0917
             "# ZeroProxy 订阅 — Clash / mihomo",
             "# 直接导入 App 或保存为 config.yaml 使用; 订阅内容会随面板配置自动更新",
             f"# 分流模板: {tpl}{tpl_note}",
+            f"# 出口模式: {mode}",
             "# 切换模板: 面板「高级设置 → 分流模板」, 或在订阅 URL 后加 ?rules=smart|global|direct",
+            "# 切换出口: 订阅 URL 后加 ?exit=entry|smart|landing; entry 从入口出网, landing 走默认落地",
         ]
     if tpl != "direct" and not router:
         head.append("# 分流依赖客户端 geo 数据; 已内置 geox-url 镜像, 首次导入会自动下载")
@@ -1821,24 +1922,38 @@ def _singbox_rule_set(tag: str, name: str, next_gen: bool = False) -> dict:  # n
     return ruleset
 
 
-def singbox_profile(state: dict, template: str | None = None, next_gen: bool = False) -> str:  # noqa: C901, FBT001, FBT002, PLR0912, PLR0915
+def singbox_profile(  # noqa: C901, PLR0912, PLR0915
+    state: dict,
+    template: str | None = None,
+    next_gen: bool = False,  # noqa: FBT001, FBT002
+    exit_mode: str | None = None,
+) -> str:
     """sing-box 单文件配置。next_gen=True 面向 sing-box ≥1.14 (零废弃警告)。."""
+    mode = exit_mode_of(state, exit_mode)
     outbounds: list[dict] = []
-    for node_id, _ in enabled_links(state):
+    preferred_id = str((state.get("ai") or {}).get("preferred_node") or "").strip()
+    preferred_tag = ""
+    for node_id, _ in ordered_links_for_exit(state, mode):
         out = _singbox_outbound(state, node_id)
         if out:
             outbounds.append(out)
+            if preferred_id and node_id == preferred_id:
+                preferred_tag = str(out["tag"])
 
     tags = [o["tag"] for o in outbounds]
+    auto_tags = entry_names_of(tags)
+    landing_tags = landing_names_for(state, tags)
+    has_chain = bool(landing_tags)
+    default_chain = default_chain_node_name(state)
     tpl = template_of(state, template)
     outbounds.append({"type": "direct", "tag": "direct"})
 
-    if tags:
+    if auto_tags:
         outbounds.append(
             {
                 "type": "urltest",
                 "tag": G_AUTO,
-                "outbounds": tags,
+                "outbounds": auto_tags,
                 "url": "http://www.gstatic.com/generate_204",
                 # 1m 探活 + 50ms 容忍阈值: 相比原先 5m 故障切换快 5 倍, 同时避免微抖动频繁切节点
                 "interval": "1m",
@@ -1846,14 +1961,62 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
                 "idle_timeout": "30m",
             },
         )
-    # 同 Clash: 没有节点时 `♻️ 自动选择` 不存在, 选择组里不能引用它 (sing-box 会拒绝启动)
-    select_members = _dedup(([G_AUTO] if tags else []) + tags + ["direct"])
+    if has_chain:
+        entry_members = _dedup(
+            ([preferred_tag] if preferred_tag and preferred_tag in auto_tags else [])
+            + ([G_AUTO] if auto_tags else [])
+            + auto_tags
+            + ["direct"],
+        )
+        entry_default = (
+            preferred_tag if preferred_tag and preferred_tag in auto_tags
+            else (G_AUTO if auto_tags else (auto_tags[0] if auto_tags else "direct"))
+        )
+        outbounds.append(
+            {
+                "type": "selector",
+                "tag": G_ENTRY,
+                "outbounds": entry_members,
+                "default": entry_default,
+            },
+        )
+        if mode == "landing" and default_chain and default_chain in tags:
+            select_members = _dedup([default_chain, G_ENTRY, G_LANDING] + ([G_AUTO] if auto_tags else []) + tags + ["direct"])
+            select_default = default_chain
+        else:
+            select_members = _dedup([G_ENTRY, G_LANDING] + ([G_AUTO] if auto_tags else []) + tags + ["direct"])
+            select_default = G_ENTRY
+        landing_members = (
+            _dedup([G_ENTRY, *landing_tags, G_SELECT])
+            if mode == "entry"
+            else _dedup([*landing_tags, G_ENTRY, G_SELECT])
+        )
+        landing_default = G_ENTRY if mode == "entry" else landing_tags[0]
+        streaming_members = (
+            _dedup([G_ENTRY, G_LANDING] + ([G_AUTO] if auto_tags else []) + tags + [G_SELECT, "direct"])
+            if mode == "entry"
+            else _dedup([G_LANDING, G_ENTRY] + ([G_AUTO] if auto_tags else []) + tags + [G_SELECT, "direct"])
+        )
+        streaming_default = G_ENTRY if mode == "entry" else G_LANDING
+    else:
+        # 同 Clash: 没有节点时 `♻️ 自动选择` 不存在, 选择组里不能引用它 (sing-box 会拒绝启动)
+        if preferred_tag and preferred_tag in auto_tags:
+            select_members = _dedup([preferred_tag] + ([G_AUTO] if auto_tags else []) + tags + ["direct"])
+            select_default = preferred_tag
+        else:
+            select_members = _dedup(([G_AUTO] if auto_tags else []) + tags + ["direct"])
+            select_default = G_AUTO if auto_tags else (tags[0] if tags else "direct")
+        landing_members = [G_SELECT]
+        landing_default = G_SELECT
+        streaming_members = _dedup(([G_AUTO] if auto_tags else []) + tags + [G_SELECT, "direct"])
+        streaming_default = G_AUTO if auto_tags else (tags[0] if tags else "direct")
+
     outbounds.append(
         {
             "type": "selector",
             "tag": G_SELECT,
             "outbounds": select_members,
-            "default": tags[0] if tags else "direct",
+            "default": select_default,
         },
     )
     outbounds.append(
@@ -1863,15 +2026,6 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "outbounds": ["direct", G_SELECT],
             "default": "direct",
         },
-    )
-    # 落地组: 成员是链式节点 (名字里带"链式"), 没有时兜底到"节点选择"。
-    # 与 Clash 侧同义 —— 之前 sing-box 侧漏了这一组, 结果同一个订阅在手机上
-    # 打开 ChatGPT 会走最快的直连节点 (不是落地), 属于"三端一致"的缺口。
-    landing_tags = landing_names_for(state, tags)
-    streaming_members = (
-        _dedup([G_LANDING] + ([G_AUTO] if tags else []) + tags + [G_SELECT, "direct"])
-        if landing_tags
-        else _dedup(([G_AUTO] if tags else []) + tags + [G_SELECT, "direct"])
     )
     outbounds.append(
         {
@@ -1886,15 +2040,15 @@ def singbox_profile(state: dict, template: str | None = None, next_gen: bool = F
             "type": "selector",
             "tag": G_STREAMING,
             "outbounds": streaming_members,
-            "default": G_LANDING if landing_tags else (G_AUTO if tags else (tags[0] if tags else "direct")),
+            "default": streaming_default,
         },
     )
     outbounds.append(
         {
             "type": "selector",
             "tag": G_LANDING,
-            "outbounds": landing_tags + [G_SELECT],  # noqa: RUF005
-            "default": landing_tags[0] if landing_tags else G_SELECT,
+            "outbounds": landing_members,
+            "default": landing_default,
         },
     )
     outbounds.append(
@@ -2066,6 +2220,7 @@ def router_skeleton(  # noqa: PLR0913, PLR0917
     datapath: str = "tun",
     ipv6: bool = False,  # noqa: FBT001, FBT002
     mtu: int = 1500,
+    exit_mode: str | None = None,
 ) -> str:
     """路由器端多服务器模式的骨架 (`?format=skeleton`)。.
 
@@ -2075,7 +2230,7 @@ def router_skeleton(  # noqa: PLR0913, PLR0917
     """
     return clash_profile(
         state, template, router=True, device=device, skeleton=True, geo=geo, base=base,
-        tproxy=tproxy, datapath=datapath, ipv6=ipv6, mtu=mtu,
+        tproxy=tproxy, datapath=datapath, ipv6=ipv6, mtu=mtu, exit_mode=exit_mode,
     )
 
 
@@ -2109,26 +2264,31 @@ def _singbox_dns_block(state: dict, template: str | None = None) -> dict:
     }
 
 
-def singbox_desktop_profile(state: dict, template: str | None = None) -> str:
+def singbox_desktop_profile(state: dict, template: str | None = None, exit_mode: str | None = None) -> str:
     """Official macOS/Windows desktop sing-box >=1.14 profile with AI/landing/CN DNS alignment."""
-    profile = json.loads(singbox_profile(state, template, next_gen=True))
+    profile = json.loads(singbox_profile(state, template, next_gen=True, exit_mode=exit_mode))
     profile["dns"] = _singbox_dns_block(state, template)
     profile["route"]["default_domain_resolver"] = "local-dns"
     return json.dumps(profile, ensure_ascii=False, indent=2)
 
 
-def singbox_android_profile(state: dict, template: str | None = None) -> str:
-    """SFA >=1.14 VPN profile; Android owns the TUN interface and permissions."""
-    profile = json.loads(singbox_profile(state, template, next_gen=True))
+def singbox_mobile_profile(state: dict, template: str | None = None, exit_mode: str | None = None) -> str:
+    """SFA / SFI >=1.14 mobile VPN profile; OS owns the TUN interface and permissions."""
+    profile = json.loads(singbox_profile(state, template, next_gen=True, exit_mode=exit_mode))
     profile["inbounds"] = [{
         "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
         "mtu": 1500, "auto_route": True, "stack": "system",
     }]
     profile["dns"] = _singbox_dns_block(state, template)
-    # Node hostnames bootstrap through Android's local resolver, not their own tunnel.
+    # Node hostnames bootstrap through the mobile OS local resolver, not their own tunnel.
     profile["route"]["default_domain_resolver"] = "local-dns"
     profile["route"]["rules"].insert(1, {"protocol": "dns", "action": "hijack-dns"})
     return json.dumps(profile, ensure_ascii=False, indent=2)
+
+
+def singbox_android_profile(state: dict, template: str | None = None, exit_mode: str | None = None) -> str:
+    """SFA >=1.14 VPN profile; Android owns the TUN interface and permissions."""
+    return singbox_mobile_profile(state, template, exit_mode=exit_mode)
 
 
 def is_singbox_format(fmt: str) -> bool:
@@ -2150,6 +2310,7 @@ def subscription_body(  # noqa: PLR0913, PLR0917
     datapath: str = "tun",
     ipv6: bool = False,  # noqa: FBT001, FBT002
     mtu: int = 1500,
+    exit_mode: str | None = None,
 ) -> tuple[str, str]:
     """返回 (响应体, media_type)。.
 
@@ -2163,19 +2324,19 @@ def subscription_body(  # noqa: PLR0913, PLR0917
     if fmt in ("skeleton", "router-skeleton"):
         return router_skeleton(
             state, template, device=device, geo=geo, base=base, tproxy=tproxy,
-            datapath=datapath, ipv6=ipv6, mtu=mtu,
+            datapath=datapath, ipv6=ipv6, mtu=mtu, exit_mode=exit_mode,
         ), "text/yaml; charset=utf-8"
     if fmt in ("clash", "mihomo", "yaml", "yml"):
         return clash_profile(
             state, template, router=router, device=device, geo=geo, base=base,
-            tproxy=tproxy, datapath=datapath, ipv6=ipv6, mtu=mtu,
+            tproxy=tproxy, datapath=datapath, ipv6=ipv6, mtu=mtu, exit_mode=exit_mode,
         ), "text/yaml; charset=utf-8"
     if fmt in ("singbox-next", "singbox14", "singbox-1.14", "singbox-new"):
         # 面向 sing-box ≥1.14: 用 http_clients 指定下载出口 (无废弃警告)
-        return singbox_profile(state, template, next_gen=True), "application/json; charset=utf-8"
+        return singbox_profile(state, template, next_gen=True, exit_mode=exit_mode), "application/json; charset=utf-8"
     if fmt in ("singbox", "sing-box", "singbox-json", "json"):
-        return singbox_profile(state, template), "application/json; charset=utf-8"
-    return subscription_b64(state), "text/plain; charset=utf-8"
+        return singbox_profile(state, template, exit_mode=exit_mode), "application/json; charset=utf-8"
+    return subscription_b64(state, exit_mode), "text/plain; charset=utf-8"
 
 
 def subscription_userinfo(traffic: dict | None) -> str | None:
@@ -2253,8 +2414,10 @@ def subscription_url(request: Any, state: dict) -> str:  # noqa: ANN401
 def deep_links(sub_url: str) -> dict[str, str]:
     """生成主流客户端的一键导入深度链接 (Deep Link / Scheme)。.
 
-    - clash: Clash Verge / Clash Nyanpasu / Flclash / Clash Meta for Android
-    - singbox: sing-box (iOS/macOS/Android/GUI)
+    - clash: Clash Verge / Clash Nyanpasu / Flclash / Clash Meta for Android / Stash
+    - singbox: sing-box (desktop/Linux)
+    - singbox_android: sing-box for Android (SFA 1.14+ TUN)
+    - singbox_ios: sing-box for iOS / Apple (SFI/SFM 1.14+ TUN)
     - shadowrocket: Shadowrocket (iOS)
     - surge: Surge (iOS/macOS)
     - quantumultx: Quantumult X (iOS).
@@ -2263,11 +2426,13 @@ def deep_links(sub_url: str) -> dict[str, str]:
     clash_url = f"{sub_url}?format=clash"
     singbox_url = f"{sub_url}?format=singbox"
     android_url = f"{singbox_url}&client=android"
+    ios_url = f"{singbox_url}&client=ios"
     sr_payload = base64.urlsafe_b64encode(sub_url.encode("utf-8")).decode("ascii").rstrip("=")
     return {
         "clash": f"clash://install-config?url={quote(clash_url, safe='')}&name=ZeroProxy",
         "singbox": f"sing-box://import-remote-profile?url={quote(singbox_url, safe='')}#ZeroProxy",
         "singbox_android": f"sing-box://import-remote-profile?url={quote(android_url, safe='')}#ZeroProxy",
+        "singbox_ios": f"sing-box://import-remote-profile?url={quote(ios_url, safe='')}#ZeroProxy",
         "shadowrocket": f"shadowrocket://add/sub://{sr_payload}?title=ZeroProxy",
         "surge": f"surge:///install-config?url={quote(clash_url, safe='')}&name=ZeroProxy",
         "quantumultx": f"quantumult-x:///add-resource?remote-resource={quote(sub_url, safe='')}",

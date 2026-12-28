@@ -459,26 +459,10 @@ def restart_services(  # noqa: C901, PLR0912, PLR0915
         mark = "✓" if ok else ("↷" if "跳过" in detail else "✗")
         results[name] = f"{name} {mark} {detail}"
 
-    # 默认出口开启且 Xray 与 Hysteria 2 同时需要重启时: Hysteria 2 依赖 Xray 提供的
-    # 127.0.0.1:39880 回环桥接 SOCKS5, 必须先让 Xray 完成重启再启动 Hysteria 2。
-    job_names = {name for name, _, _ in jobs}
-    ordered_bridge = (
-        xray_config.default_chain_entry(state) is not None
-        and {"xray", "hysteria2"} <= job_names
-    )
-    if ordered_bridge:
-        xray_job = next(j for j in jobs if j[0] == "xray")
-        other_jobs = [j for j in jobs if j[0] != "xray"]
-        run_one(*xray_job)
-        threads = [
-            threading.Thread(target=run_one, args=job, name=f"zp-restart-{job[0]}", daemon=True)
-            for job in other_jobs
-        ]
-    else:
-        threads = [
-            threading.Thread(target=run_one, args=job, name=f"zp-restart-{job[0]}", daemon=True)
-            for job in jobs
-        ]
+    threads = [
+        threading.Thread(target=run_one, args=job, name=f"zp-restart-{job[0]}", daemon=True)
+        for job in jobs
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:

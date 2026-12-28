@@ -1396,6 +1396,93 @@ EOF
             exit 1
         fi
         ;;
+    apply-exit)
+        _eff="${2:-}"
+        _dc="${3:-}"
+        case "$_eff" in
+            entry|smart|landing) ;;
+            *) echo "用法: zeroproxy apply-exit <entry|smart|landing> [default_chain]"; exit 2 ;;
+        esac
+        _has_entry=0
+        if command -v curl >/dev/null 2>&1; then
+            _eenc="$(uri_component "🚪 入口服务器")"
+            _ec="$(curl -s -m 3 -o /dev/null -w "%{http_code}" "http://127.0.0.1:9090/proxies/$_eenc" 2>/dev/null)"
+            [ "$_ec" = "200" ] && _has_entry=1
+        fi
+        [ "$_has_entry" = "1" ] || exit 1
+        _land_target="$_dc"
+        if [ -z "$_land_target" ] && command -v curl >/dev/null 2>&1; then
+            _lenc="$(uri_component "🌍 落地节点")"
+            _ljson="$(curl -s -m 3 "http://127.0.0.1:9090/proxies/$_lenc" 2>/dev/null)"
+            if printf '%s' "$_ljson" | grep -q '🌐 链式落地池'; then
+                _land_target="🌐 链式落地池"
+            fi
+        fi
+        if [ "$_eff" = "entry" ]; then
+            "$0" select-node "🚀 节点选择" "🚪 入口服务器" >/dev/null 2>&1 || exit 1
+            "$0" select-node "🌍 落地节点" "🚪 入口服务器" >/dev/null 2>&1 || exit 1
+            "$0" select-node "🎬 国际流媒体" "🚪 入口服务器" >/dev/null 2>&1 || true
+        elif [ "$_eff" = "smart" ]; then
+            "$0" select-node "🚀 节点选择" "🚪 入口服务器" >/dev/null 2>&1 || exit 1
+            [ -n "$_land_target" ] && "$0" select-node "🌍 落地节点" "$_land_target" >/dev/null 2>&1 || true
+            "$0" select-node "🎬 国际流媒体" "🌍 落地节点" >/dev/null 2>&1 || true
+        else
+            if [ -n "$_land_target" ]; then
+                "$0" select-node "🚀 节点选择" "$_land_target" >/dev/null 2>&1 || "$0" select-node "🚀 节点选择" "🌍 落地节点" >/dev/null 2>&1 || exit 1
+                "$0" select-node "🌍 落地节点" "$_land_target" >/dev/null 2>&1 || true
+            else
+                "$0" select-node "🚀 节点选择" "🌍 落地节点" >/dev/null 2>&1 || exit 1
+            fi
+            "$0" select-node "🎬 国际流媒体" "🌍 落地节点" >/dev/null 2>&1 || true
+        fi
+        echo "已零断流切换出口模式: $_eff"
+        exit 0
+        ;;
+    exit)
+        _e="${2:-}"
+        if [ -z "$_e" ]; then
+            _cur="$(sed -n '1p' "$ZP_DIR/exit.mode" 2>/dev/null | tr -d '\r\n')"
+            echo "${_cur:-follow}"
+            exit 0
+        fi
+        case "$_e" in
+            follow|entry|smart|landing) ;;
+            *) echo "不支持的出口模式: $_e (仅支持 follow / entry / smart / landing)"; exit 2 ;;
+        esac
+        [ -n "$FIRST" ] || { echo "还没有接入任何服务器"; exit 1; }
+        _base="$(field_of "$FIRST" base)"
+        ID="$(field_of "$FIRST" id)"
+        KEY="$(field_of "$FIRST" secret)"
+        _wire="$_e"
+        [ "$_e" = "follow" ] && _wire=""
+        BODY='{"device":"'"$ID"'","k":"'"$KEY"'","set_exit_mode":"'"$_wire"'"}'
+        _resp="$(http_post_out "$_base/c/report" 15 "$BODY" "$KEY" 2>/dev/null || true)"
+        if [ -n "$_resp" ]; then
+            umask 077
+            printf '%s\n' "$_e" > "$ZP_DIR/exit.mode"
+            _eff="$(printf '%s' "$_resp" | sed -n 's/.*"exit_effective"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+            _dc="$(printf '%s' "$_resp" | sed -n 's/.*"default_chain"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)"
+            [ -n "$_eff" ] && printf '%s\n' "$_eff" > "$ZP_DIR/exit.effective"
+            umask 022
+            if [ -n "$_eff" ] && [ ! -f "$ZP_DIR/perf.on" ] && "$0" apply-exit "$_eff" "$_dc" >/dev/null 2>&1; then
+                echo "出口已零断流切换至「${_e}」(立即生效，不中断现有连接)"
+            else
+                echo "已请求面板把出口设为「${_e}」, 约 15 秒内生效 (zeroproxy status 查看)"
+            fi
+            exit 0
+        fi
+        # 面板不可达时, 仍允许本机立即用 Clash API 切回入口救急 (不依赖面板在线)
+        if [ "$_e" != "follow" ] && [ ! -f "$ZP_DIR/perf.on" ] && "$0" apply-exit "$_e" "" >/dev/null 2>&1; then
+            umask 077
+            printf '%s\n' "$_e" > "$ZP_DIR/exit.mode"
+            printf '%s\n' "$_e" > "$ZP_DIR/exit.effective"
+            umask 022
+            echo "面板暂时不可达，已本地零断流切换出口至「${_e}」"
+            exit 0
+        fi
+        echo "面板不可达, 出口模式未改"
+        exit 1
+        ;;
     clients)
         _leases="/tmp/dhcp.leases"
         [ -f "$_leases" ] || _leases="/var/dhcp.leases"
@@ -1643,5 +1730,5 @@ EOF
         rm -rf "$ZP_DIR" /etc/init.d/zeroproxy /etc/init.d/zeroproxy-agent /etc/init.d/zeroproxy-ui /usr/bin/zeroproxy
         echo "已卸载。这台设备在面板上仍然存在, 请在面板「客户端」里一并移除。"
         ;;
-    *) echo "用法: zeroproxy [doctor|status|ui|servers|add <链接>|drop <键>|refresh|offload|offload-fix|geo|on|off|mode [模式]|proxies|select-node <组> <节点>|test-delay <节点>|clients|local-auto|revert|bench|update|update-log|log|uninstall]" ;;
+    *) echo "用法: zeroproxy [doctor|status|ui|servers|add <链接>|drop <键>|refresh|offload|offload-fix|geo|on|off|mode [模式]|exit [模式]|proxies|select-node <组> <节点>|test-delay <节点>|clients|local-auto|revert|bench|update|update-log|log|uninstall]" ;;
 esac

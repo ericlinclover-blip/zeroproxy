@@ -5,7 +5,7 @@
  *    - 卡片上的颜色取自设备回报的 actual —— 所以"显示已连接"永远是真的连上了,
  *      而不是前端点了一下变绿。desired ≠ actual 的那段时间显示「同步中…」。
  *
- *  手机 / 电脑端不做自己的 App: 给出扫码与一键导入, 复用已有的订阅接口。
+ *  手机 / 电脑: 官方 Mac / Windows 客户端优先, 第三方 App 走对应格式订阅。
  */
 import { $, esc, escAttr, toast, copyText } from "../lib/dom.js";
 import { api } from "../lib/api.js";
@@ -19,6 +19,8 @@ let bodySignature = "";
 let pairInfo = null;      // 刚生成的配对码 (含命令与有效期)
 let macPairInfo = null;   // 刚生成的 Mac 零参数配对信息 (Deep Link / .zpconnect / ZPM1 码)
 let winPairInfo = null;   // 刚生成的 Windows 零参数配对信息 (同上)
+let macPairBaseline = 0;  // 生成 Mac 配对码时已绑定的 Mac 数量
+let winPairBaseline = 0;  // 生成 Windows 配对码时已绑定的 Windows 数量
 let busy = false;         // 生成命令 / 切换开关期间禁用按钮
 let syncTimers = {};      // device_id -> 轮询定时器
 const syncGenerations = {};
@@ -26,7 +28,66 @@ const pendingToggles = new Set();
 let coreTimer = null;     // "准备内核"期间的轮询定时器
 
 const KIND_LABEL = { router: "路由器", phone: "手机", desktop: "电脑" };
-const TPL_LABEL = { "": "跟随面板", smart: "智能分流", global: "全局代理", direct: "全部直连" };
+const TPL_LABEL = { "": "跟随面板", smart: "智能分流", precision: "精细分流", global: "全局代理", direct: "全部直连" };
+const EXIT_LABEL = { "": "跟随面板", entry: "入口直出", smart: "智能出口", landing: "落地出口" };
+const SUB_EXIT_KEY = "zp-sub-exit";
+
+export function currentSubExit() {
+  try { return localStorage.getItem(SUB_EXIT_KEY) || ""; } catch { return ""; }
+}
+
+export function withSubExit(url) {
+  const mode = currentSubExit();
+  if (!url || !mode) return url;
+  return url + (url.includes("?") ? "&" : "?") + "exit=" + encodeURIComponent(mode);
+}
+
+function encodeBase64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function decodeBase64Url(b64) {
+  const std = b64.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = std.length % 4 ? "=".repeat(4 - (std.length % 4)) : "";
+  const bin = atob(std + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+/** 一键导入深链里的订阅 URL 也要带上当前出口。覆盖 Clash / sing-box / Surge / QX / Shadowrocket。 */
+export function withSubExitDeep(deep) {
+  if (!deep) return deep;
+  const raw = String(deep);
+  const mode = currentSubExit();
+  if (!mode) return raw;
+  if (raw.startsWith("shadowrocket://add/sub://")) {
+    const rest = raw.slice("shadowrocket://add/sub://".length);
+    const qIdx = rest.indexOf("?");
+    const payload = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
+    const tail = qIdx >= 0 ? rest.slice(qIdx) : "";
+    try {
+      const nextUrl = withSubExit(decodeBase64Url(payload));
+      return "shadowrocket://add/sub://" + encodeBase64Url(nextUrl) + tail;
+    } catch {
+      return raw;
+    }
+  }
+  const hash = raw.indexOf("#");
+  const head = hash >= 0 ? raw.slice(0, hash) : raw;
+  const frag = hash >= 0 ? raw.slice(hash) : "";
+  const next = head.replace(/([?&](?:url|remote-resource)=)([^&]*)/, (_, prefix, encoded) => {
+    try {
+      return prefix + encodeURIComponent(withSubExit(decodeURIComponent(encoded)));
+    } catch {
+      return prefix + encoded;
+    }
+  });
+  return next + frag;
+}
 
 let diagnosticTimer, diagnosticPolling = false;
 export function renderClients(dash) {
@@ -45,10 +106,20 @@ export function renderClients(dash) {
       ? `${dev.online || 0} 台在线 · 共 ${dev.count} 台已登记（在线 = 最近有心跳回报）`
       : "尚未登记设备";
   }
+  const desktops = dev.items.filter((d) => d.kind === "desktop");
+  const phones = dev.items.filter((d) => d.kind === "phone");
   $("#client-count").textContent = dev.count
     ? `${dev.on} 台已接管 · ${dev.online || 0} 台在线 · 共 ${dev.count} 台`
-    : "尚未登记路由器";
-  if (tab !== "router") $("#client-count").textContent = "订阅导入 · 在线状态由客户端查看";
+    : "尚未登记设备";
+  if (tab === "desktop") {
+    $("#client-count").textContent = desktops.length
+      ? `已绑定 ${desktops.length} 台电脑 · 第三方订阅在线状态由客户端查看`
+      : "订阅导入 · 在线状态由客户端查看";
+  } else if (tab === "phone") {
+    $("#client-count").textContent = phones.length
+      ? `已绑定 ${phones.length} 台手机 · 第三方订阅在线状态由客户端查看`
+      : "订阅导入 · 在线状态由客户端查看";
+  }
 
   document.querySelectorAll("[data-client-tab]").forEach((btn) => {
     const selected = btn.dataset.clientTab === tab;
@@ -69,11 +140,21 @@ export function renderClients(dash) {
   });
 
   box.setAttribute("aria-labelledby", `client-tab-${tab}`);
-  const desktops = dev.items.filter((d) => d.kind === "desktop");
-  const signature = tab === "router" ? "" : JSON.stringify([tab, dash.subscription_formats, dash.deep_links, macPairInfo?.code || "", winPairInfo?.code || "", desktops.map((d) => [d.id, d.name, d.online, d.actual, d.version])]);
+  const hasChain = Boolean((dash.chain?.entries || []).some((e) => e.enabled !== false));
+  const signature = tab === "router" ? "" : JSON.stringify([
+    tab,
+    hasChain,
+    dash.subscription_formats,
+    dash.deep_links,
+    currentSubExit(),
+    macPairInfo?.code || "",
+    winPairInfo?.code || "",
+    desktops.map((d) => [d.id, d.name, d.online, d.actual, d.version, d.template || "", d.exit_mode || "", Boolean(d.credentials_independent)]),
+    phones.map((d) => [d.id, d.name, d.online, d.actual, d.version, d.template || "", d.exit_mode || "", Boolean(d.credentials_independent)]),
+  ]);
   const focusedId = box.contains(document.activeElement) ? document.activeElement.id : "";
   if (tab === "router") box.innerHTML = routerTab(dash, routers);
-  else if (signature !== bodySignature) box.innerHTML = mobileTab(dash, tab, desktops);
+  else if (signature !== bodySignature) box.innerHTML = mobileTab(dash, tab, desktops, phones);
   bodySignature = signature;
   bind(dash, routers);
   if (focusedId && document.activeElement === document.body) {
@@ -302,7 +383,8 @@ function routerTab(dash, routers) {
     || "（面板还没给出更新命令 —— 刷新一下本页）";
   return `
     <div class="client-hint">
-      开启后, 连在这台路由器上的<b>所有设备</b> (手机 / 电脑 / 电视) 直接就能用, 不需要每台各装客户端。
+      开启后, 连在这台路由器上的<b>所有设备</b> (手机 / 电脑 / 电视) 直接就能用, 不需要每台各装客户端。<br>
+      出口模式可在设备卡片切换：入口直出会回到入口服务器网络，落地出口走链式落地。WireGuard 不走订阅，始终从本机出网。
     </div>
     ${routers.map(deviceCard).join("")}
     <div class="client-foot">
@@ -329,7 +411,9 @@ function scheduleDiagnostics() {
   const pairing = (S.dash?.devices?.pairing_sessions || []).find((p) => p.code === pairInfo?.code);
   const paired = items.find((d) => d.id === pairing?.device_id);
   const waitingForInstall = pairInfo && pairInfo.expires_at * 1000 > Date.now() && paired?.installation?.status !== "completed";
-  if (!waitingForInstall && !items.some((d) => d.diagnostic?.state === "queued" || d.installation?.status === "running")) return;
+  const waitingForMac = Boolean(macPairInfo && macPairInfo.expires_at * 1000 > Date.now());
+  const waitingForWin = Boolean(winPairInfo && winPairInfo.expires_at * 1000 > Date.now());
+  if (!waitingForInstall && !waitingForMac && !waitingForWin && !items.some((d) => d.diagnostic?.state === "queued" || d.installation?.status === "running")) return;
   diagnosticTimer = setTimeout(async () => {
     if (document.hidden) return scheduleDiagnostics();
     if (diagnosticPolling) return scheduleDiagnostics();
@@ -337,6 +421,20 @@ function scheduleDiagnostics() {
     try {
       const data = await api("/api/devices");
       S.dash.devices = data.devices;
+      const liveCodes = new Set((data.devices?.pair_codes || []).map((c) => c.code));
+      const allDesktops = (data.devices?.items || []).filter((d) => d.kind === "desktop");
+      const macCount = allDesktops.filter((d) => _IS_MAC(d) && !_IS_WINDOWS(d)).length;
+      const winCount = allDesktops.filter((d) => _IS_WINDOWS(d)).length;
+      if (macPairInfo && (!liveCodes.has(macPairInfo.code) || macCount > macPairBaseline)) {
+        macPairInfo = null;
+        bodySignature = "";
+        if (macCount > macPairBaseline) toast("Mac 客户端已完成零参数绑定");
+      }
+      if (winPairInfo && (!liveCodes.has(winPairInfo.code) || winCount > winPairBaseline)) {
+        winPairInfo = null;
+        bodySignature = "";
+        if (winCount > winPairBaseline) toast("Windows 客户端已完成零参数绑定");
+      }
       if (!document.activeElement?.matches("input, textarea, select")) renderClients(S.dash);
     } catch (e) { /* Retry until the server marks the request expired. */ }
     finally { diagnosticPolling = false; scheduleDiagnostics(); }
@@ -423,6 +521,7 @@ function deviceProgressBar(d) {
 
 function deviceCard(d) {
   const tpl = TPL_LABEL[d.template ?? ""] || d.template || "跟随面板";
+  const exit = EXIT_LABEL[d.exit_mode ?? ""] || d.exit_mode || "跟随面板";
   const meta = [d.os, d.arch, d.ip].filter(Boolean).join(" · ");
   return `
   <div class="dev-card ${d.connected ? "on" : ""} ${d.online ? "" : "off"}">
@@ -448,6 +547,7 @@ function deviceCard(d) {
       ${diagnosticCard(d)}
       <div class="dev-tags">
         <span class="tag-chip">分流 · ${esc(tpl)}</span>
+        <span class="tag-chip">出口 · ${esc(exit)}</span>
         <span class="tag-chip">${!d.online || d.state_fresh === false ? "运行状态待更新" : d.actual ? "内核运行中" : "内核已停止"}</span>
         ${coverageChip(d)}
         ${versionChip(d)}
@@ -473,6 +573,12 @@ function deviceCard(d) {
         <select aria-label="设备分流模板" data-dev-tpl="${escAttr(d.id)}">
           ${Object.entries(TPL_LABEL).map(([v, t]) =>
             `<option value="${escAttr(v)}" ${(d.template || "") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}
+        </select>
+      </label>
+      <label class="dev-tpl">
+        <select aria-label="设备出口模式" data-dev-exit="${escAttr(d.id)}">
+          ${Object.entries(EXIT_LABEL).map(([v, t]) =>
+            `<option value="${escAttr(v)}" ${(d.exit_mode || "") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}
         </select>
       </label>
       ${!d.credentials_independent ? `<button class="btn ghost small" data-dev-credentials="${escAttr(d.id)}">启用独立凭据</button>` : ""}
@@ -556,43 +662,71 @@ function pairCard(dash) {
 /* ---------------- 手机 / 电脑 */
 
 export const CLIENT_APPS = [
-  { id: "shadowrocket", kind: "phone", name: "iOS · Shadowrocket", format: "base64", tip: "添加订阅地址，更新节点后连接。", steps: ["在 Shadowrocket 的订阅管理中添加复制的地址，或扫描订阅二维码。", "更新订阅，选择节点并打开连接；首次连接允许系统添加 VPN。", "打开目标网站验证；之后在客户端更新订阅以同步面板变更。"] },
-  { id: "sfa", kind: "phone", name: "Android · sing-box", format: "singbox", profile: "singbox_android", client: "android", download: true, importKey: "singbox_android", tip: "适用于 sing-box for Android 1.14+，使用手机 VPN 配置。", steps: ["添加远程配置并粘贴订阅地址，也可尝试“导入客户端”。", "更新配置后选择并启动，按系统提示允许 VPN 连接。", "打开目标网站验证；仅导入配置不会自动连接。"] },
-  { id: "v2rayng", kind: "phone", name: "Android · v2rayNG", format: "base64", tip: "添加订阅分组，更新节点后启动连接。", steps: ["在订阅分组设置中添加复制的订阅地址，或扫描订阅二维码。", "更新当前分组，选择节点并启动；首次连接允许 VPN。", "打开目标网站验证；面板变更后重新更新订阅。"] },
-  { id: "clash-verge", kind: "desktop", name: "Windows · Clash Verge Rev", format: "clash", importKey: "clash", tip: "导入远程订阅，选中配置并开启系统代理或 TUN。", steps: ["在订阅页粘贴地址并导入，也可尝试“导入客户端”。", "选中该配置与节点，再开启系统代理；需要全局接管时使用客户端的 TUN。", "打开目标网站验证；若导入未唤起程序，使用复制的地址手动添加。"] },
-  { id: "mihomo", kind: "desktop", name: "macOS · Mihomo Party", format: "clash", importKey: "clash", tip: "导入远程订阅，选中配置并开启系统代理或 TUN。", steps: ["在订阅页粘贴地址并导入，也可尝试“导入客户端”。", "选中配置与节点，再开启系统代理或客户端的 TUN。", "导入链接会唤起已注册的兼容客户端；若没有打开，请手动添加订阅地址。"] },
+  { id: "shadowrocket", kind: "phone", name: "iOS · Shadowrocket", format: "base64", importKey: "shadowrocket", tip: "添加订阅地址，更新节点后连接；节点列表已同时包含入口与链式落地节点。", steps: ["在 Shadowrocket 的订阅管理中添加复制的地址，或扫描订阅二维码。", "更新订阅，选择入口或链式节点并打开连接；首次连接允许系统添加 VPN。", "打开目标网站验证；随时在节点列表点击即可在入口与链式落地间切换。"] },
+  { id: "sfi", kind: "phone", name: "iOS · sing-box", format: "singbox", profile: "singbox_ios", client: "ios", download: true, importKey: "singbox_ios", tip: "适用于 sing-box for iOS 1.14+，使用手机 VPN 配置，客户端内可一键切换入口与链式落地。", steps: ["添加远程配置并粘贴订阅地址，也可尝试“导入客户端”。", "更新配置后选择并启动，按系统提示允许 VPN 连接。", "如需在入口服务器与链式落地间切换，直接在策略组切换，无需重新导入订阅。"] },
+  { id: "sfa", kind: "phone", name: "Android · sing-box", format: "singbox", profile: "singbox_android", client: "android", download: true, importKey: "singbox_android", tip: "适用于 sing-box for Android 1.14+，使用手机 VPN 配置，客户端内可一键切换入口与链式落地。", steps: ["添加远程配置并粘贴订阅地址，也可尝试“导入客户端”。", "更新配置后选择并启动，按系统提示允许 VPN 连接。", "如需在入口服务器与链式落地间切换，直接在策略组切换，无需重新导入订阅。"] },
+  { id: "v2rayng", kind: "phone", name: "Android · v2rayNG", format: "base64", tip: "添加订阅分组，更新节点后启动连接；节点列表已同时包含入口与链式落地节点。", steps: ["在订阅分组设置中添加复制的订阅地址，或扫描订阅二维码。", "更新当前分组，选择入口或链式节点并启动；首次连接允许 VPN。", "打开目标网站验证；随时在节点列表点选即可切换入口或链式落地。"] },
+  { id: "clash-verge", kind: "desktop", name: "Windows · Clash Verge Rev", format: "clash", importKey: "clash", tip: "导入远程订阅，选中配置并开启系统代理或 TUN；客户端内随时切换入口与链式落地。", steps: ["在订阅页粘贴地址并导入，也可尝试“导入客户端”。", "选中该配置与节点，再开启系统代理；需要全局接管时使用客户端的 TUN。", "可在策略组中将「节点选择」或「落地节点」切到「入口服务器」随时回入口网络。"] },
+  { id: "mihomo", kind: "desktop", name: "macOS · Mihomo Party", format: "clash", importKey: "clash", tip: "导入远程订阅，选中配置并开启系统代理或 TUN；客户端内随时切换入口与链式落地。", steps: ["在订阅页粘贴地址并导入，也可尝试“导入客户端”。", "选中配置与节点，再开启系统代理或客户端的 TUN。", "可在策略组中将「节点选择」或「落地节点」切到「入口服务器」随时回入口网络。"] },
   { id: "singbox-linux", kind: "desktop", name: "Linux · sing-box", format: "singbox", download: true, tip: "提供本机 HTTP/SOCKS 代理配置，监听 127.0.0.1:2080。", steps: ["下载 JSON，执行 sing-box check -c zeroproxy-singbox.json 校验。", "执行 sing-box run -c zeroproxy-singbox.json 启动，并保持进程运行。", "将浏览器或应用代理设为 HTTP/SOCKS 127.0.0.1:2080；该配置不会自动接管整机。"] },
 ];
 
 const CLIENT_FORMATS = { base64: "通用订阅 · Base64", clash: "Clash YAML", singbox: "sing-box JSON" };
 const _IS_WINDOWS = (d) => /windows/i.test(d.os || "");
-function macNativeCard(desktops) {
-  const macs = (desktops || []).filter((d) => (!_IS_WINDOWS(d)) && (/mac/i.test(d.os || "") || d.kind === "desktop"));
-  const activePair = macPairInfo && macPairInfo.expires_at * 1000 > Date.now() ? macPairInfo : null;
-  const pairedHtml = macs.length
-    ? `<div class="mac-paired-list mt-2">${macs.map((d) => `
+const _IS_MAC = (d) => /mac/i.test(d.os || "") || /darwin/i.test(d.os || "");
+
+function pairedDeviceRow(d, fallbackLabel) {
+  const statusCls = d.online && d.actual ? "ok" : d.online ? "warn" : "other";
+  const statusText = d.online && d.actual ? "已连接" : d.online ? "待机" : "离线";
+  const meta = [d.os, d.arch, d.version ? "v" + d.version : "", d.report?.mode ? d.report.mode : ""].filter(Boolean).join(" · ");
+  return `
       <div class="row-between mac-paired-row">
-        <span><b>${esc(d.name || "Mac")}</b> <span class="muted fs-xs">${esc([d.os, d.arch, d.version ? "v" + d.version : ""].filter(Boolean).join(" · "))}</span></span>
+        <div>
+          <span><b>${esc(d.name || fallbackLabel)}</b> <span class="muted fs-xs">${esc(meta)}</span></span>
+          <div class="muted fs-xs">${d.credentials_independent ? "独立数据面凭据" : "共享节点凭据"}${d.online && d.control_seen ? ` · ${ago(d.control_seen)}同步` : ""}</div>
+        </div>
         <span class="row">
-          <span class="pill ${d.online && d.actual ? "ok" : d.online ? "warn" : "other"}">${d.online && d.actual ? "已连接" : d.online ? "待机" : "离线"}</span>
+          <span class="pill ${statusCls}">${statusText}</span>
+          <label class="dev-tpl">
+            <select aria-label="设备出口模式" data-dev-exit="${escAttr(d.id)}">
+              ${Object.entries(EXIT_LABEL).map(([v, t]) =>
+                `<option value="${escAttr(v)}" ${(d.exit_mode || "") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="dev-tpl">
+            <select aria-label="设备分流模板" data-dev-tpl="${escAttr(d.id)}">
+              ${Object.entries(TPL_LABEL).map(([v, t]) =>
+                `<option value="${escAttr(v)}" ${(d.template || "") === v ? "selected" : ""}>${esc(t)}</option>`).join("")}
+            </select>
+          </label>
+          ${!d.credentials_independent ? `<button type="button" class="btn ghost small" data-dev-credentials="${escAttr(d.id)}">启用独立凭据</button>` : ""}
+          <button type="button" class="btn ghost small" data-dev-rename="${escAttr(d.id)}">改名</button>
           <button type="button" class="btn ghost small danger" data-dev-remove="${escAttr(d.id)}">解绑</button>
         </span>
-      </div>`).join("")}</div>`
+      </div>`;
+}
+
+function macNativeCard(desktops) {
+  const macs = (desktops || []).filter((d) => _IS_MAC(d) && !_IS_WINDOWS(d));
+  const activePair = macPairInfo && macPairInfo.expires_at * 1000 > Date.now() ? macPairInfo : null;
+  const pairedHtml = macs.length
+    ? `<div class="mac-paired-list mt-2">${macs.map((d) => pairedDeviceRow(d, "Mac")).join("")}</div>`
     : "";
   return `<div class="cmd-card mac-hero-card mb-3" id="mac-native-card" tabindex="-1">
     <div class="mac-hero-head">
       <div class="mac-hero-brand">
         <span class="mac-hero-mark" aria-hidden="true">Z</span>
         <div>
-          <div class="mac-hero-title"><b>ZeroProxy for Mac</b><span class="mac-hero-badge">macOS 14+ · Apple Silicon</span></div>
-          <div class="muted fs-xs">与面板同源液态玻璃设计 · 无需填写任何参数 · 独立设备密钥自动热同步</div>
+          <div class="mac-hero-title"><b>ZeroProxy for Mac</b><span class="mac-hero-badge">macOS 14+ · Apple Silicon / Intel</span></div>
+          <div class="muted fs-xs">与面板同源液态玻璃设计 · 无需填写任何参数 · 菜单栏零断流秒切入口/链式出口</div>
         </div>
       </div>
     </div>
-    <p class="muted fs-sm mt-2">推荐点击「一键安装到 Mac（免弹窗）」，在终端粘贴回车 5 秒完成安装与零参数自动绑定；也可下载 DMG 拖入「应用程序」后一键唤起配对。</p>
+    <p class="muted fs-sm mt-2">推荐点击「一键安装到 Mac（免弹窗）」，在终端粘贴回车 5 秒完成安装与零参数自动绑定（自动识别芯片架构）；也可下载 DMG 拖入「应用程序」后一键唤起配对。</p>
     <div class="mini-actions mt-2">
       <button type="button" class="btn primary small" id="btn-mac-install">${activePair ? "刷新一键安装命令" : "一键安装到 Mac（免弹窗）"}</button>
-      <a class="btn ghost small" id="btn-mac-download" href="/api/mac-app/download" download="ZeroProxy-macOS-arm64.dmg"><svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载 .dmg 安装包</span></a>
+      <a class="btn ghost small" id="btn-mac-download" href="/api/mac-app/download?arch=arm64" download="ZeroProxy-macOS-arm64.dmg"><svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载 Apple Silicon (.dmg)</span></a>
+      <a class="btn ghost small" id="btn-mac-download-intel" href="/api/mac-app/download?arch=amd64" download="ZeroProxy-macOS-amd64.dmg"><span>Intel Mac (.dmg)</span></a>
       <button type="button" class="btn ghost small" id="btn-mac-connect">${activePair ? "重新唤起 Mac 绑定" : "已装过？一键连接 Mac"}</button>
       ${activePair ? `<a class="btn ghost small" id="btn-mac-profile" href="${escAttr(activePair.profile_url)}" download>下载 .zpconnect 配对文件</a>` : ""}
       ${activePair ? `<button type="button" class="btn ghost small" id="btn-mac-copy-code" data-copy-cmd="${escAttr(activePair.connect_code)}">复制配对码</button>` : ""}
@@ -601,7 +735,7 @@ function macNativeCard(desktops) {
       <code class="mono">${esc(activePair.mac_install_command)}</code>
       <button type="button" class="btn small" id="btn-mac-copy-install">复制命令</button>
     </div>` : ""}
-    ${activePair ? `<div class="muted fs-xs mt-2">一次性安装与绑定通道（30 分钟内有效）：打开 Mac「终端」粘贴上方命令回车，将自动下载、绕过浏览器隔离弹窗并完成零参数配对。</div>` : `<div class="muted fs-xs mt-2">提示：浏览器直接下载 .dmg 若遇 macOS「无法验证」弹窗，推荐改用「一键安装到 Mac（免弹窗）」，或在「系统设置 → 隐私与安全性」点一次「仍要打开」。</div>`}
+    ${activePair ? `<div class="muted fs-xs mt-2">一次性安装与绑定通道（30 分钟内有效）：打开 Mac「终端」粘贴上方命令回车，将自动下载、绕过浏览器隔离弹窗并完成零参数配对；绑定后本页自动更新。</div>` : `<div class="muted fs-xs mt-2">提示：浏览器直接下载 .dmg 若遇 macOS「无法验证」弹窗，推荐改用「一键安装到 Mac（免弹窗）」，或在「系统设置 → 隐私与安全性」点一次「仍要打开」。</div>`}
     ${pairedHtml}
   </div>`;
 }
@@ -609,14 +743,7 @@ function windowsNativeCard(desktops) {
   const wins = (desktops || []).filter((d) => _IS_WINDOWS(d));
   const activePair = winPairInfo && winPairInfo.expires_at * 1000 > Date.now() ? winPairInfo : null;
   const pairedHtml = wins.length
-    ? `<div class="mac-paired-list mt-2">${wins.map((d) => `
-      <div class="row-between mac-paired-row">
-        <span><b>${esc(d.name || "Windows")}</b> <span class="muted fs-xs">${esc([d.os, d.arch, d.version ? "v" + d.version : ""].filter(Boolean).join(" · "))}</span></span>
-        <span class="row">
-          <span class="pill ${d.online && d.actual ? "ok" : d.online ? "warn" : "other"}">${d.online && d.actual ? "已连接" : d.online ? "待机" : "离线"}</span>
-          <button type="button" class="btn ghost small danger" data-dev-remove="${escAttr(d.id)}">解绑</button>
-        </span>
-      </div>`).join("")}</div>`
+    ? `<div class="mac-paired-list mt-2">${wins.map((d) => pairedDeviceRow(d, "Windows")).join("")}</div>`
     : "";
   return `<div class="cmd-card mac-hero-card mb-3" id="windows-native-card">
     <div class="mac-hero-head">
@@ -624,7 +751,7 @@ function windowsNativeCard(desktops) {
         <span class="mac-hero-mark" aria-hidden="true">Z</span>
         <div>
           <div class="mac-hero-title"><b>ZeroProxy for Windows</b><span class="mac-hero-badge">Windows 10+ · x64</span></div>
-          <div class="muted fs-xs">与面板同源液态玻璃设计 · 无需填写任何参数 · 独立设备密钥自动热同步</div>
+          <div class="muted fs-xs">与面板同源液态玻璃设计 · 无需填写任何参数 · 客户端内零断流秒切入口/链式出口</div>
         </div>
       </div>
     </div>
@@ -635,19 +762,52 @@ function windowsNativeCard(desktops) {
       ${activePair ? `<a class="btn ghost small" id="btn-win-profile" href="${escAttr(activePair.profile_url)}" download>下载 .zpconnect 配对文件</a>` : ""}
       ${activePair ? `<button type="button" class="btn ghost small" id="btn-win-copy-code" data-copy-cmd="${escAttr(activePair.connect_code)}">复制配对码</button>` : ""}
     </div>
-    ${activePair ? `<div class="muted fs-xs mt-2">一次性配对通道（30 分钟内有效）：安装完成后点上方「重新唤起 Windows 绑定」，或把配对码粘贴进客户端主窗口的粘贴栏。</div>` : `<div class="muted fs-xs mt-2">提示：安装包暂未签名，SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息 → 仍要运行」即可；PowerShell 一键安装命令随后续版本提供。</div>`}
+    ${activePair ? `<div class="muted fs-xs mt-2">一次性配对通道（30 分钟内有效）：安装完成后点上方「重新唤起 Windows 绑定」，或把配对码粘贴进客户端主窗口的粘贴栏；绑定后本页自动更新。</div>` : `<div class="muted fs-xs mt-2">提示：安装包暂未签名，SmartScreen 提示「Windows 已保护你的电脑」时点「更多信息 → 仍要运行」即可；PowerShell 一键安装命令随后续版本提供。</div>`}
     ${pairedHtml}
   </div>`;
 }
-function mobileTab(dash, kind, desktops = []) {
+function extraPairedCard(list, title, fallbackLabel) {
+  if (!list.length) return "";
+  return `<div class="cmd-card mb-3">
+    <div class="cmd-head"><b>${esc(title)}</b><span class="muted fs-xs">共 ${list.length} 台</span></div>
+    <div class="mac-paired-list mt-2">${list.map((d) => pairedDeviceRow(d, fallbackLabel)).join("")}</div>
+  </div>`;
+}
+function chainExitCallout(dash) {
+  const hasChain = Boolean((dash.chain?.entries || []).some((e) => e.enabled !== false));
+  if (!hasChain) return "";
+  const cur = currentSubExit();
+  return `<div class="note mb-3 row-between">
+    <span><b>已启用链式代理</b>：Clash / sing-box 导入一份订阅即可，随时在客户端策略组「节点选择 / 落地节点」切回「入口服务器」；Base64 客户端直接在节点列表点选入口或链式节点即可切换。</span>
+    <label class="dev-tpl">
+      <select aria-label="订阅默认出口" data-sub-exit-inline>
+        ${Object.entries(EXIT_LABEL).map(([v, t]) => `<option value="${escAttr(v)}" ${cur === v ? "selected" : ""}>默认出口 · ${esc(t)}</option>`).join("")}
+      </select>
+    </label>
+  </div>`;
+}
+function mobileTab(dash, kind, desktops = [], phones = []) {
   const macBanner = kind === "desktop" ? macNativeCard(desktops) : "";
   const windowsBanner = kind === "desktop" ? windowsNativeCard(desktops) : "";
-  return `${macBanner}${windowsBanner}<div class="client-hint">选择正在使用的客户端，导入对应格式。面板变更后需在客户端更新并应用订阅；面板无法确认外部客户端是否在线。</div>
+  const otherDesktops = kind === "desktop" ? desktops.filter((d) => !_IS_MAC(d) && !_IS_WINDOWS(d)) : [];
+  const extraCard = kind === "desktop"
+    ? extraPairedCard(otherDesktops, "其他已绑定电脑", "电脑")
+    : extraPairedCard(phones, "已绑定手机设备", "手机");
+  const chainTip = chainExitCallout(dash);
+  const thirdPartyTitle = kind === "desktop"
+    ? `<div class="client-hint">第三方电脑客户端：按应用选择对应格式。官方 Mac / Windows 客户端请用上方入口，不必再导入订阅。</div>`
+    : `<div class="client-hint">选择正在使用的客户端，导入对应格式。面板变更后需在客户端更新并应用订阅；面板无法确认外部客户端是否在线。</div>`;
+  return `${macBanner}${windowsBanner}${extraCard}${chainTip}${thirdPartyTitle}
   <div class="dev-grid client-app-grid">${CLIENT_APPS.filter((app) => app.kind === kind).map((app) => {
-    const url = dash.subscription_formats?.[app.profile || app.format] || "";
-    const deep = dash.deep_links?.[app.importKey] || "";
-    const importUrl = /^(clash:\/\/install-config\?|sing-box:\/\/import-remote-profile\?)/.test(deep) ? deep : "";
+    const url = withSubExit(dash.subscription_formats?.[app.profile || app.format] || "");
+    const deep = withSubExitDeep(dash.deep_links?.[app.importKey] || "");
+    const importUrl = /^(clash:\/\/install-config\?|sing-box:\/\/import-remote-profile\?|shadowrocket:\/\/add\/sub:\/\/)/.test(deep) ? deep : "";
     const label = `client-app-${app.id}`;
+    const downloadFile = app.client === "android"
+      ? "zeroproxy-android.json"
+      : app.client === "ios"
+        ? "zeroproxy-ios.json"
+        : "zeroproxy-singbox.json";
     return `<article class="mini-card client-app-card" data-client-app="${app.id}" aria-labelledby="${label}">
       <div class="client-app-heading"><b id="${label}">${esc(app.name)}</b><span class="client-app-format">${CLIENT_FORMATS[app.format]}</span></div>
       <div><p class="client-app-tip">${esc(app.tip)}</p>${url ? "" : '<p class="client-app-unavailable" role="status">订阅尚未就绪，请刷新面板后重试。</p>'}</div>
@@ -655,7 +815,7 @@ function mobileTab(dash, kind, desktops = []) {
         <button type="button" class="btn primary small" id="client-copy-${app.id}" data-sub-copy="${escAttr(url)}" aria-label="复制订阅：${escAttr(app.name)}"${url ? "" : " disabled"}>复制订阅</button>
         <button type="button" class="btn ghost small" id="client-qr-${app.id}" data-sub-qr="${escAttr(url)}" data-sub-format="${app.format}" data-sub-client="${app.client || ""}" data-sub-name="${escAttr(app.name)}" aria-label="二维码：${escAttr(app.name)}"${url ? "" : " disabled"}>二维码</button>
         ${url && importUrl ? `<a class="btn ghost small" id="client-import-${app.id}" data-client-import href="${escAttr(importUrl)}" aria-label="导入客户端：${escAttr(app.name)}">导入客户端</a>` : ""}
-        ${url && app.download ? `<a class="btn ghost small" id="client-download-${app.id}" href="${escAttr(url)}" download="${app.client === "android" ? "zeroproxy-android.json" : "zeroproxy-singbox.json"}" aria-label="下载 JSON：${escAttr(app.name)}">下载 JSON</a>` : ""}
+        ${url && app.download ? `<a class="btn ghost small" id="client-download-${app.id}" href="${escAttr(url)}" download="${downloadFile}" aria-label="下载 JSON：${escAttr(app.name)}">下载 JSON</a>` : ""}
       </div>
       <details class="client-app-guide" id="client-guide-${app.id}"><summary id="client-guide-toggle-${app.id}">使用步骤</summary><ol>${app.steps.map((step) => `<li>${esc(step)}</li>`).join("")}</ol></details>
     </article>`;
@@ -693,6 +853,27 @@ function bind(dash, routers) {
       downloadDesktopInstaller(macDlBtn, "ZeroProxy-macOS-arm64.dmg");
     };
   }
+  const macIntelDlBtn = $("#btn-mac-download-intel");
+  if (macIntelDlBtn) {
+    macIntelDlBtn.onclick = (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      downloadDesktopInstaller(macIntelDlBtn, "ZeroProxy-macOS-amd64.dmg");
+    };
+  }
+  document.querySelectorAll("[data-sub-exit-inline]").forEach((el) => {
+    el.onchange = () => {
+      try { localStorage.setItem(SUB_EXIT_KEY, el.value); } catch {}
+      const mainSel = $("#sub-exit-mode");
+      if (mainSel) {
+        mainSel.value = el.value;
+        mainSel.dispatchEvent(new Event("change"));
+      } else {
+        bodySignature = "";
+        renderClients(S.dash);
+      }
+    };
+  });
   const copy = $("#btn-copy-cmd");
   if (copy) copy.onclick = () => copyText(pairInfo.command);
   const add = $("#btn-add-device");
@@ -724,6 +905,7 @@ function bind(dash, routers) {
       const fmt = el.dataset.subFormat || "base64";
       const params = new URLSearchParams({ format: fmt });
       if (el.dataset.subClient) params.set("client", el.dataset.subClient);
+      if (currentSubExit()) params.set("exit", currentSubExit());
       const q = params.toString();
       openQr({
         title: `${el.dataset.subName || "客户端"} · 订阅二维码`,
@@ -755,6 +937,21 @@ function bind(dash, routers) {
           body: JSON.stringify({ template: el.value }),
         });
         toast("服务器已保存，等待路由器下载并应用配置");
+        await refreshDevices();
+      } catch (e) {
+        toast(e.message || "修改失败");
+      }
+    };
+  });
+  document.querySelectorAll("[data-dev-exit]").forEach((el) => {
+    el.onchange = async () => {
+      try {
+        await api(`/api/devices/${encodeURIComponent(el.dataset.devExit)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ exit_mode: el.value }),
+        });
+        toast("服务器已保存出口模式，等待设备下载并应用配置");
         await refreshDevices();
       } catch (e) {
         toast(e.message || "修改失败");
@@ -797,6 +994,8 @@ async function installMacApp() {
   if (busy) return;
   busy = true;
   try {
+    const items = (S.dash?.devices?.items || []).filter((d) => d.kind === "desktop" && _IS_MAC(d) && !_IS_WINDOWS(d));
+    macPairBaseline = items.length;
     macPairInfo = await api("/api/devices/pair", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -818,6 +1017,8 @@ async function connectMacApp() {
   if (busy) return;
   busy = true;
   try {
+    const items = (S.dash?.devices?.items || []).filter((d) => d.kind === "desktop" && _IS_MAC(d) && !_IS_WINDOWS(d));
+    macPairBaseline = items.length;
     macPairInfo = await api("/api/devices/pair", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -840,6 +1041,8 @@ async function connectWindowsApp() {
   if (busy) return;
   busy = true;
   try {
+    const items = (S.dash?.devices?.items || []).filter((d) => d.kind === "desktop" && _IS_WINDOWS(d));
+    winPairBaseline = items.length;
     winPairInfo = await api("/api/devices/pair", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -906,11 +1109,11 @@ async function downloadDesktopInstaller(linkEl, fallbackName) {
   if (!url) return;
   linkEl.dataset.downloading = "1";
   linkEl.setAttribute("aria-busy", "true");
-  toast("正在准备安装包下载…");
+  toast("正在确认安装包缓存并准备下载…");
   try {
-    const resp = await fetch(url, { credentials: "same-origin" });
-    const ct = (resp.headers.get("content-type") || "").toLowerCase();
-    if (!resp.ok || ct.includes("application/json")) {
+    const prepareUrl = url + (url.includes("?") ? "&" : "?") + "prepare=1";
+    const resp = await fetch(prepareUrl, { credentials: "same-origin" });
+    if (!resp.ok) {
       let detail = "";
       try {
         const body = await resp.json();
@@ -921,15 +1124,13 @@ async function downloadDesktopInstaller(linkEl, fallbackName) {
       toast("安装包下载失败: " + (detail || `HTTP ${resp.status}`), { kind: "error", persistent: true });
       return;
     }
-    const blob = await resp.blob();
-    const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = objUrl;
+    a.href = url;
     a.download = linkEl.getAttribute("download") || fallbackName;
+    a.style.display = "none";
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
     toast("安装包已开始下载");
   } catch (e) {
     toast("安装包下载失败: " + (e?.message || "网络异常"), { kind: "error", persistent: true });
@@ -1061,11 +1262,14 @@ function renameDevice(id) {
 
 function removeDevice(id) {
   const item = (S.dash.devices.items || []).find((d) => d.id === id);
+  const isRouter = (item?.kind || "router") === "router";
   openConfirm({
     title: "移除这台设备？",
     html: `<b>${esc(item ? item.name : "")}</b> 将失去配置同步与管理权限。已缓存的代理配置可能仍能使用，需要轮换节点凭据才能彻底撤销访问。<br>
            ${item?.credentials_independent ? "独立授权移除后会重新应用服务器配置，可能短暂中断其他代理连接。<br>" : ""}
-           <span class="muted">设备上的程序不会自动卸载 —— 需要在路由器上执行 <code class="mono">zeroproxy uninstall</code> 才会清干净。</span>`,
+           <span class="muted">${isRouter
+             ? '设备上的程序不会自动卸载 —— 需要在路由器上执行 <code class="mono">zeroproxy uninstall</code> 才会清干净。'
+             : "客户端将在下一次心跳时自动退出绑定并清理本地缓存。"}</span>`,
     okLabel: "移除",
     onOk: async () => {
       try {

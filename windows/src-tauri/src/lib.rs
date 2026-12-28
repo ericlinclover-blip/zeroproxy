@@ -67,6 +67,20 @@ async fn set_routing_mode(app: AppHandle, mode: String) -> Result<state::StateVi
     Ok(state::snapshot_of(&app))
 }
 
+/// 出口切换 (follow | entry | smart | landing); connected 时热重载。
+#[tauri::command]
+async fn set_exit_mode(app: AppHandle, mode: String) -> Result<state::StateView, String> {
+    let parsed = services::connection_controller::parse_exit_mode(&mode)
+        .ok_or_else(|| format!("未知出口模式: {mode}"))?;
+    let app_bg = app.clone();
+    spawn_controller_work(async move {
+        if let Some(ctl) = app_bg.try_state::<ConnectionController>() {
+            ctl.set_exit_mode(&app_bg, parsed).await;
+        }
+    });
+    Ok(state::snapshot_of(&app))
+}
+
 /// 接管模式切换 (smartProxy | enhancedTun); connected 时静默断开重连。
 #[tauri::command]
 async fn set_takeover_mode(app: AppHandle, mode: String) -> Result<state::StateView, String> {
@@ -284,6 +298,7 @@ pub(crate) fn persist_prefs(app: &AppHandle) {
         theme: state.theme.lock().unwrap().clone(),
         lang: state.lang.lock().unwrap().clone(),
         routing_mode: state.routing_mode.lock().unwrap().as_wire().to_string(),
+        exit_mode: state.exit_mode.lock().unwrap().clone(),
         takeover_mode: takeover_wire.to_string(),
     };
     if let Err(e) = platform::prefs::save(&prefs) {
@@ -377,6 +392,7 @@ pub fn run() {
             clear_notice,
             toggle_connection,
             set_routing_mode,
+            set_exit_mode,
             set_takeover_mode,
             sync_now,
             reprobe_now,
@@ -418,6 +434,7 @@ pub fn run() {
                 if let Some(rm) = services::connection_controller::parse_routing_mode(&prefs.routing_mode) {
                     *state.routing_mode.lock().unwrap() = rm;
                 }
+                *state.exit_mode.lock().unwrap() = prefs.exit_mode.clone();
                 if let Some(tm) = services::connection_controller::parse_takeover_mode(&prefs.takeover_mode) {
                     *state.takeover_mode.lock().unwrap() = tm;
                 }

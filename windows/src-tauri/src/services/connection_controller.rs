@@ -153,6 +153,10 @@ pub struct ConnectionController {
     /// Phase A 零断流热切: 跟踪结构化配置版本与已应用的 ai_hint epoch。
     last_structural_rev: Mutex<String>,
     last_applied_hint_epoch: Mutex<i64>,
+    last_effective_exit: Mutex<String>,
+    last_default_chain: Mutex<String>,
+    last_has_chain: AtomicBool,
+    pending_exit_push: Mutex<Option<String>>,
 }
 
 impl ConnectionController {
@@ -182,6 +186,10 @@ impl ConnectionController {
             available_update_manifest_path: Mutex::new(None),
             last_structural_rev: Mutex::new(String::new()),
             last_applied_hint_epoch: Mutex::new(0),
+            last_effective_exit: Mutex::new(String::new()),
+            last_default_chain: Mutex::new(String::new()),
+            last_has_chain: AtomicBool::new(false),
+            pending_exit_push: Mutex::new(None),
         };
 
         // 流量回调: sing-box traffic WS 帧 {up,down} → 遥测 + 推前端。
@@ -436,12 +444,13 @@ impl ConnectionController {
         state.set_phase(app, ConnectionPhase::Connecting);
 
         let mode = *state.routing_mode.lock().unwrap();
+        let exit = state.exit_mode.lock().unwrap().clone();
         let takeover = *state.takeover_mode.lock().unwrap();
         let panel_host = cred.panel_host();
         let client = PanelClient::new(cred.insecure_tls);
 
         // 拉配置: revoked 单独识别; 其他错误回落缓存 (面板瞬时重启不断网)。
-        let config: Vec<u8> = match client.fetch_singbox_config(&cred, mode).await {
+        let config: Vec<u8> = match client.fetch_singbox_config(&cred, mode, &exit).await {
             Ok(fetched) => {
                 self.write_cached_config(&fetched);
                 state.set_last_sync_ts(app, Some(now_epoch_secs() as i64));
@@ -677,6 +686,80 @@ impl ConnectionController {
         }
     }
 
+    pub async fn set_exit_mode(&self, app: &AppHandle, mode: String) {
+        let state = app.state::<AppState>();
+        let previous = {
+            let mut cur = state.exit_mode.lock().unwrap();
+            if *cur == mode {
+                return;
+            }
+            let prev = cur.clone();
+            *cur = mode.clone();
+            prev
+        };
+        {
+            let mut push = self
+                .pending_exit_push
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *push = Some(mode.clone());
+        }
+        crate::persist_prefs(app);
+        state.emit(app);
+        let phase_after = {
+            let _guard = self.op_lock.lock().await;
+            state.current_phase()
+        };
+        let lang = self.lang(app);
+        let title = exit_title(&lang, &mode);
+        let reason = strings::routing_switched(&lang, title);
+        if phase_after == ConnectionPhase::Connected {
+            let target_effective = if mode.is_empty() {
+                self.last_effective_exit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            } else {
+                mode.clone()
+            };
+            let default_chain = self
+                .last_default_chain
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if !target_effective.is_empty()
+                && self
+                    .engine
+                    .apply_exit_mode(&target_effective, Some(default_chain.as_str()))
+                    .await
+            {
+                *self
+                    .last_effective_exit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = target_effective;
+                self.refresh_proxy_telemetry(app).await;
+                self.show_notice(app, reason);
+                self.heartbeat_tick(app).await;
+                return;
+            }
+            let ok = self.hot_reload_config(app, reason).await;
+            if !ok && state.current_phase() == ConnectionPhase::Connected {
+                // 失败且已回滚到旧配置: UI 选项同步回退, 绝不展示未生效的出口模式
+                *state.exit_mode.lock().unwrap() = previous;
+                *self
+                    .pending_exit_push
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                crate::persist_prefs(app);
+                state.emit(app);
+            } else {
+                self.heartbeat_tick(app).await;
+            }
+        } else {
+            self.heartbeat_tick(app).await;
+        }
+    }
+
     /// 对齐 Mac setTakeoverMode: busy 守卫 + 持久化; connected → 静默断开+重连。
     /// 审查 M1: 全程持锁 —— 内部 disconnect_internal / connect_internal 均为持锁变体。
     pub async fn set_takeover_mode(&self, app: &AppHandle, mode: TakeoverMode) {
@@ -865,19 +948,20 @@ impl ConnectionController {
     /// 新配置起不来时内核已停, 必须拉回来, 拉不回就拆代理如实 error)。
     /// 审查 M1: 全程持锁。注意 refresh→recover 要再取 op_lock, 所以成功后的
     /// 遥测刷新移到锁外 (tokio Mutex 不可重入)。
-    async fn hot_reload_config(&self, app: &AppHandle, reason: String) {
+    async fn hot_reload_config(&self, app: &AppHandle, reason: String) -> bool {
         let _guard = self.op_lock.lock().await;
         let state = app.state::<AppState>();
         let Some(cred) = state.current_credential() else {
-            return;
+            return false;
         };
         if self.is_syncing.swap(true, Ordering::SeqCst) {
-            return; // 已有一份同步在跑
+            return false; // 已有一份同步在跑
         }
 
         let previous_config = self.read_cached_config().filter(|c| !c.is_empty());
         let panel_host = cred.panel_host();
         let mode = *state.routing_mode.lock().unwrap();
+        let exit = state.exit_mode.lock().unwrap().clone();
         let takeover = *state.takeover_mode.lock().unwrap();
         let client = PanelClient::new(cred.insecure_tls);
 
@@ -889,7 +973,7 @@ impl ConnectionController {
         let was_connected = state.current_phase() == ConnectionPhase::Connected;
         let outcome: Result<(), ReloadErr> = async {
             let fresh = client
-                .fetch_singbox_config(&cred, mode)
+                .fetch_singbox_config(&cred, mode, &exit)
                 .await
                 .map_err(|e| match e {
                     PanelError::Revoked => ReloadErr::Revoked,
@@ -922,6 +1006,7 @@ impl ConnectionController {
         self.is_syncing.store(false, Ordering::SeqCst);
         let lang = self.lang(app);
         let reprobe;
+        let succeeded = outcome.is_ok();
         match outcome {
             Ok(()) => {
                 state.set_last_sync_ts(app, Some(now_epoch_secs() as i64));
@@ -966,6 +1051,7 @@ impl ConnectionController {
         if reprobe {
             self.refresh_proxy_telemetry(app).await;
         }
+        succeeded
     }
 
     // ─────────────────────────────────────────────── 自愈 & 心跳
@@ -1167,6 +1253,11 @@ impl ConnectionController {
             .clone();
         let client = PanelClient::new(cred.insecure_tls);
 
+        let exit_push = self
+            .pending_exit_push
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let reply = match client
             .send_heartbeat(
                 &cred,
@@ -1180,6 +1271,7 @@ impl ConnectionController {
                 crate::APP_VERSION,
                 &node_metrics,
                 "unknown",
+                exit_push.as_deref(),
             )
             .await
         {
@@ -1194,8 +1286,50 @@ impl ConnectionController {
             Err(_) => return,
         };
 
+        if exit_push.is_some() {
+            let mut push = self
+                .pending_exit_push
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *push == exit_push {
+                *push = None;
+            }
+        }
+        if let Some(has_chain) = reply.has_chain {
+            self.last_has_chain.store(has_chain, Ordering::Relaxed);
+        }
+        if let Some(dc) = reply.default_chain.as_deref() {
+            *self
+                .last_default_chain
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = dc.to_string();
+        }
+        if exit_push.is_none() {
+            if let Some(remote_exit) = reply.exit_mode.as_deref() {
+                let mut cur = state.exit_mode.lock().unwrap();
+                if *cur != remote_exit {
+                    *cur = remote_exit.to_string();
+                    drop(cur);
+                    crate::persist_prefs(app);
+                    state.emit(app);
+                }
+            }
+        }
+        let remote_effective = reply.exit_effective.as_deref().unwrap_or("");
+        let exit_changed_remotely = {
+            let mut guard = self
+                .last_effective_exit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let changed = !remote_effective.is_empty() && *guard != remote_effective;
+            if !remote_effective.is_empty() {
+                *guard = remote_effective.to_string();
+            }
+            changed
+        };
+
         // Phase A 零断流热切: 仅 structural_rev 变更才拉配置并重启内核;
-        // 仅 preferred_node / ai_hint 变更时直接走 Clash API PUT /proxies/{group} 切新连接。
+        // 仅 preferred_node / ai_hint / exit_mode 变更时直接走 Clash API PUT /proxies/{group} 切新连接。
         let remote_rev = reply.rev.as_deref().unwrap_or("");
         let remote_srev = reply.structural_rev.as_deref().unwrap_or("");
         let hint_enabled = reply
@@ -1210,7 +1344,10 @@ impl ConnectionController {
                 .unwrap_or_else(|e| e.into_inner());
             if guard.is_empty() {
                 *guard = remote_srev.to_string();
-                !remote_rev.is_empty() && remote_rev != cred.config_rev && !hint_enabled
+                !remote_rev.is_empty()
+                    && remote_rev != cred.config_rev
+                    && !hint_enabled
+                    && !exit_changed_remotely
             } else if *guard != remote_srev {
                 *guard = remote_srev.to_string();
                 true
@@ -1229,9 +1366,31 @@ impl ConnectionController {
         }
         if need_reload && state.current_phase() == ConnectionPhase::Connected {
             let lang = self.lang(app);
-            self.hot_reload_config(app, strings::config_hot_synced(&lang))
+            let _ = self
+                .hot_reload_config(app, strings::config_hot_synced(&lang))
                 .await;
         } else if state.current_phase() == ConnectionPhase::Connected {
+            if exit_changed_remotely && self.last_has_chain.load(Ordering::Relaxed) {
+                let default_chain = self
+                    .last_default_chain
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let applied = self
+                    .engine
+                    .apply_exit_mode(remote_effective, Some(default_chain.as_str()))
+                    .await;
+                if applied {
+                    self.refresh_proxy_telemetry(app).await;
+                } else {
+                    let lang = self.lang(app);
+                    let cur_exit = state.exit_mode.lock().unwrap().clone();
+                    let title = exit_title(&lang, &cur_exit);
+                    let _ = self
+                        .hot_reload_config(app, strings::routing_switched(&lang, title))
+                        .await;
+                }
+            }
             if let Some(hint) = reply.ai_hint.as_ref() {
                 let epoch = hint.epoch.unwrap_or(0);
                 let prev_epoch = *self
@@ -1512,6 +1671,48 @@ fn disable_proxy_or_log() {
 }
 
 /// 前端命令字符串 → 枚举 (容忍 serde 名与 report 名两种写法)。
+pub fn parse_exit_mode(s: &str) -> Option<String> {
+    match s.trim() {
+        "" | "follow" => Some(String::new()),
+        "entry" | "smart" | "landing" => Some(s.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn exit_title<'a>(lang: &str, mode: &str) -> &'a str {
+    let en = lang == "en";
+    match mode {
+        "entry" => {
+            if en {
+                "Entry"
+            } else {
+                "入口直出"
+            }
+        }
+        "smart" => {
+            if en {
+                "Smart Exit"
+            } else {
+                "智能出口"
+            }
+        }
+        "landing" => {
+            if en {
+                "Landing"
+            } else {
+                "落地出口"
+            }
+        }
+        _ => {
+            if en {
+                "Follow Panel"
+            } else {
+                "跟随面板"
+            }
+        }
+    }
+}
+
 pub fn parse_routing_mode(s: &str) -> Option<RoutingMode> {
     match s.trim() {
         "smart" | "smartProxy" => Some(RoutingMode::Smart),

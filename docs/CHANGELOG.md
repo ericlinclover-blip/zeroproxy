@@ -6169,3 +6169,17 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
   - 修复 `updateChainTransportHint()` 按钮状态判断、首次启用落地/新增授权跳过 90 秒二次确认、未设默认出口禁用故障转移下拉并补确认弹窗与 `failover_from` 恢复横幅；新增多入口授权管理、三级级联开关、QUIC 在线对端徽标、入口重命名、Brutal 带宽配置、修复弹窗一步切换 QUIC 与 `reality_sni` 联动告警，全量补齐中英文译文。
 - **测试**: 新增 `test_chain_multiserver_upgrade.py`（11 项端到端回归）、Rust `config_patch` 2 项单测与 Swift `SingBoxEngine` 1 项单测；全量门禁 `pytest` 1106 / `cargo` 146 / `swift` 73 / `go` / `ruff` / `mypy` 全绿。
 - **版本**: 面板 5.7.1 → **5.8.0**；Mac 客户端 1.3.21 → **1.3.22**；Windows 客户端 1.0.13 → **1.0.14**；路由器脚本 1.4.71 → **1.4.72**；zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
+
+### 8.242 v5.8.1: 设备与订阅全面升级 & 链式代理全端零断流自由切回入口 (Mac 1.3.23 / Windows 1.0.15 / 路由器 1.4.73 / zpcore 1.4.5) (2026-12-28)
+- **链式代理出口自由切换与策略组解耦 (`share_links.py`, `xray_config.py`, `hysteria_config.py`, `ai_brain.py`, `devices.py`, `dae_config.py`)**:
+  - **主力入站保持纯入口身份**: 主力协议入站（Reality / XHTTP / WS / Trojan / Hysteria 2）不再被服务端默认出口改道，始终从入口服务器出网；链式代理走独立中转入站，默认出口仅决定客户端默认路径。
+  - **策略组 DAG 重构**: Clash / sing-box / OpenWrt 骨架新增纯入口选择组 **`🚪 入口服务器`**；`🌍 落地节点` 在 `entry` / `smart` / `landing` 三档模式下均完整保留链式节点与 `🚪 入口服务器`，一套订阅无需换链即可随时在客户端内自由切回入口网络或链式落地；快捷查 IP 域名（`ip.sb` / `ip-api.com` / `ipapi.co` / `ipdata.co`）移回 `🚀 节点选择` 实现所见即所得；修复 `precision` 模板头注释误标注。
+  - **AI 热切解耦与结构化版本豁免**: 启用链式代理时 `ai_brain.build_ai_hint()` 仅作用于 `🚪 入口服务器`，不再把用户已选的链式落地覆盖回入口；`devices.config_rev_structural()` 剔除单设备 `exit_mode`，单机切出口不再触发自身或全网设备重启；桌面端系统代理（`covered=apps`）正确计入 `taking_over` / `connected`。
+- **三大官方客户端零断流出口热切与双向同步 (Mac `1.3.23` / Windows `1.0.15` / OpenWrt `1.4.73` & `zpcore 1.4.5`)**:
+  - **macOS (`1.3.23`) & Windows (`1.0.15`)**: 新增本地 Clash API `applyExitMode` / `apply_exit_mode` 零断流热切出口（`<10ms`、不重启内核、不中断存量连接、离线可用），通过心跳双向同步 `set_exit_mode` / `exit_mode` / `exit_effective` / `has_chain` / `default_chain`，重载回退失败时自动还原 UI 选中态。
+  - **OpenWrt (`1.4.73`) & `zpcore 1.4.5`**: `agent.sh` 修复多服务器骨架 `entry` 模式注入并支持心跳零断流热切出口（`dae` 性能模式自动重拉配置）及 `🚪 入口服务器` AI 热切；`cli` 新增 `apply-exit` 与面板离线本地应急切回入口；LuCI (`app.js` / `cgi` / `index.html`) 与 `zpcore` (`serve.go`) 补齐出口模式展示与切换接口。
+- **「设备与订阅」前后端体验与兼容修复 (`clients.js`, `dashboard.js`, `workspace.js`, `index.html`, `routes/panel.py`, `routes/clients.py`, `i18n-dict.js`)**:
+  - **移动端与深链补齐**: 新增 `client=ios`（`singbox_mobile_profile`，1.14+ `http_clients` + TUN + 防泄漏 DNS），订阅区拆分 `sing-box`（桌面/Linux）与 `sing-box · 手机`（Android/iOS TUN）；手机页新增 `iOS · sing-box` 卡片与 Shadowrocket 一键导入；修复 `withSubExitDeep()` 覆盖 Shadowrocket Base64 / Quantumult X / Clash / sing-box 全系深链；`⌘K` 快捷复制同步遵循出口参数。
+  - **设备管理与下载闭环**: Mac / Windows 已绑定列表补齐出口模式、分流模板（含 `precision`）、独立凭据、改名与解绑，解绑弹窗按设备类型区分文案，非 Mac/Windows 桌面端及已绑定手机均补齐兜底展示不再隐身；Mac / Windows 配对码自动轮询完成即时刷新收起；Mac 卡片补充 Intel (`amd64`) DMG 下载与 `amd64 zip` 预热；安装包下载升级为 `?prepare=1` 校验 + 浏览器原生流式下载；全量补齐中英文词典并通过 `test_i18n_guard`。
+- **测试**: 新增 `test_exit_modes.py`（6 项端到端回归，含 Node.js 实跑深链注入校验）与更新 `client_profiles_check.cjs`；门禁 `pytest` 1113 / `cargo` 145 / `swift` 73 / `go` / `ruff` / `mypy` / `i18n_guard` 全绿。
+- **版本**: 面板 5.8.0 → **5.8.1**；Mac 客户端 1.3.22 → **1.3.23**；Windows 客户端 1.0.14 → **1.0.15**；路由器脚本 1.4.72 → **1.4.73**；zpcore 1.4.4 → **1.4.5**；`SHA256SUMS` 重生成。

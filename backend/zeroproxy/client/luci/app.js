@@ -26,6 +26,7 @@ let routeAttempted = false;
 let routeReadAt = 0;
 let lastProxySignature = null;
 let modeChanging = false;
+let exitChanging = false;
 let toggleChanging = false;
 let pendingToggle = null;
 let statusRead = null;
@@ -73,6 +74,7 @@ function renderField(state) {
   $('rf-scope-tag').textContent = info.busy ? '切换中' : info.state === 'ready' ? '范围已回报' : info.state === 'partial' ? '部分接管' : '待就绪';
   $('rf-ipv6').textContent = !info.running ? '代理未运行' : state.ipv6 === '1' || state.ipv6 === 1 ? '已报告接管' : state.ipv6 === '0' || state.ipv6 === 0 ? '未接管 · 直接出网' : '尚未报告';
   $('rf-policy').textContent = state.perf && state.perf.live === '1' ? '性能模式统一组' : {rule:'智能分流',global:'全局代理',direct:'全局直连'}[state.routing_mode] || '尚未报告';
+  if ($('rf-exit')) $('rf-exit').textContent = {follow:'跟随面板',entry:'入口直出',smart:'智能出口',landing:'落地出口'}[state.exit_mode] || state.exit_mode || '跟随面板';
   $('rf-sources').textContent = `${(state.servers || []).length} 个已登记来源`;
   $('rf-applied').textContent = state.applied_rev ? String(state.applied_rev).slice(0,12) : '接口未提供版本记录';
   $('rf-updated').textContent = new Date(lastReadAt).toLocaleTimeString('zh-CN',{hour12:false});
@@ -236,12 +238,18 @@ function render(state) {
 
   // 分流模式高亮
   const rmode = state.routing_mode || 'rule';
-  document.querySelectorAll('.mode-card').forEach((mc) => {
+  document.querySelectorAll('.mode-card[data-mode]').forEach((mc) => {
     const unavailable = perfOn || !!(state.perf && state.perf.busy === '1');
     mc.disabled = modeChanging || unavailable;
     mc.title = unavailable ? '性能模式或数据面切换中，标准模式策略当前不可用' : '';
     mc.classList.toggle('active', !unavailable && mc.dataset.mode === rmode);
     mc.setAttribute('aria-pressed', String(!unavailable && mc.dataset.mode === rmode));
+  });
+  const emode = state.exit_mode || 'follow';
+  document.querySelectorAll('.mode-card[data-exit]').forEach((mc) => {
+    mc.disabled = !!exitChanging;
+    mc.classList.toggle('active', mc.dataset.exit === emode);
+    mc.setAttribute('aria-pressed', String(mc.dataset.exit === emode));
   });
 
   // WAN counters include all traffic. Never infer upload from a fixed ratio.
@@ -604,12 +612,12 @@ if ($('btn-ping-all')) {
 }
 
 // ---------------------------------------------------------------- 分流策略切换
-document.querySelectorAll('.mode-card').forEach((mc) => {
+document.querySelectorAll('.mode-card[data-mode]').forEach((mc) => {
   mc.onclick = async () => {
     const mode = mc.dataset.mode;
     if (mc.disabled) return;
     modeChanging = true;
-    document.querySelectorAll('.mode-card').forEach((el)=>{el.disabled=true;});
+    document.querySelectorAll('.mode-card[data-mode]').forEach((el)=>{el.disabled=true;});
     try {
       await call('mode', { mode });
       toast(`分流策略已切换为: ${mode === 'rule' ? '智能分流' : mode === 'global' ? '全局代理' : '全局直连'}`);
@@ -618,7 +626,26 @@ document.querySelectorAll('.mode-card').forEach((mc) => {
       toast(e.message);
     } finally {
       modeChanging = false;
-      if (currentState && !['stale','locked'].includes($('router-field').dataset.state)) document.querySelectorAll('.mode-card').forEach((el)=>{el.disabled=!!(currentState.perf && (currentState.perf.live==='1' || currentState.perf.busy==='1'));});
+      if (currentState && !['stale','locked'].includes($('router-field').dataset.state)) document.querySelectorAll('.mode-card[data-mode]').forEach((el)=>{el.disabled=!!(currentState.perf && (currentState.perf.live==='1' || currentState.perf.busy==='1'));});
+    }
+  };
+});
+
+document.querySelectorAll('.mode-card[data-exit]').forEach((mc) => {
+  mc.onclick = async () => {
+    const exit = mc.dataset.exit;
+    if (mc.disabled) return;
+    exitChanging = true;
+    document.querySelectorAll('.mode-card[data-exit]').forEach((el) => { el.disabled = true; });
+    try {
+      await call('exit', { exit });
+      toast(`出口已切换为: ${{follow:'跟随面板',entry:'入口直出',smart:'智能出口',landing:'落地出口'}[exit] || exit}`);
+      await load();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      exitChanging = false;
+      document.querySelectorAll('.mode-card[data-exit]').forEach((el) => { el.disabled = false; });
     }
   };
 });

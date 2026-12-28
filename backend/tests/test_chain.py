@@ -486,15 +486,21 @@ def test_entry_toggle_default_and_delete(client: Any, configured: Any, monkeypat
     client.post(f"/api/chain/entries/{id1}", json={"enabled": True})
     assert node1 in share_links.share_links(config.load_state())  # noqa: S101
 
-    # 设为默认出口: 4 个主力入站的流量整体改道到这条链
+    # 默认出口只改订阅默认路径; 主力入站仍从本机出网
     body = client.post(f"/api/chain/entries/{id1}", json={"default_out": True}).json()
     assert next(e for e in body["chain"]["entries"] if e["id"] == id1)["default_out"] is True  # noqa: S101
     cfg = xray_config.build_xray_config(config.load_state())
-    reroute = [r for r in cfg["routing"]["rules"] if r.get("outboundTag") == f"chain-out-{id1}"]
-    assert any(set(r["inboundTag"]) >= {"vless-reality", "vless-xhttp", "chain-hy-in"} for r in reroute)  # noqa: S101
-    assert any(i.get("tag") == "chain-hy-in" for i in cfg["inbounds"])  # noqa: S101
+    main_reroute = [
+        r for r in cfg["routing"]["rules"]
+        if set(r.get("inboundTag") or []) & {"vless-reality", "vless-xhttp", "vless-ws", "trojan"}
+        and (r.get("outboundTag") or "").startswith("chain-out-")
+    ]
+    assert main_reroute == []  # noqa: S101
+    assert any(i.get("tag") == "chain-hy-in" for i in cfg["inbounds"]) is False  # noqa: S101
     hy = hysteria_config.build_hysteria_config(config.load_state())
-    assert "127.0.0.1:39880" in hy  # noqa: S101
+    assert "127.0.0.1:39880" not in hy  # noqa: S101
+    clash = share_links.clash_profile(config.load_state())
+    assert "ZeroProxy 链式" in clash  # noqa: S101
     assert next(n for n in body["nodes"] if n["id"] == node1)["default_out"] is True  # noqa: S101
 
     # 同时只能有一个默认出口

@@ -195,7 +195,7 @@ from .config import paths
 #: 1.4.70: 订阅 GET 凭据不再进 URL —— agent.sh 的 http_get 支持 Bearer 头 (secret 不进
 #:         ps 进程表 / 中间代理日志 / shell 历史), 旧面板不认头 (22) 时回退 ?k= 老路径;
 #:         配对响应的 sub 链接同步去掉 ?k= (B10)。?k= 对已发出链接永久兼容。
-SCRIPT_VERSION = "1.4.72"
+SCRIPT_VERSION = "1.4.73"
 
 #: 固定的 mihomo 版本。固定而不是跟随最新, 是因为路由器端配置文件 (tun/dns/sniffer)
 #: 是按某一版的行为写的; 内核升级可能带来字段废弃, 那种问题在用户家里"全屋断网"
@@ -2344,7 +2344,7 @@ def summary() -> dict:
 #: 1.4.2: 局域网来源免令牌放行 (「无感」) —— authorized 新增第五检 lanSource;
 #:        能从局域网走到只绑内网地址的 zpcore 面前的, 就是自己家的设备, 不必再带 ?k= 令牌。
 #: 1.4.3: 面板超过 32 台时截断轮转 —— 以前第 33 台会让整轮失败、全量退回 shell 无界重跑。
-AGENT_VERSION = os.environ.get("ZP_AGENT_VERSION", "1.4.4")
+AGENT_VERSION = os.environ.get("ZP_AGENT_VERSION", "1.4.5")
 
 #: 小于这个大小的一律不当二进制 (一份正常的 zpcore.gz 约 2.5 MB)。演练里可以用
 #: ZP_AGENT_MIN_BYTES 调低。

@@ -35,6 +35,9 @@ pub struct Prefs {
     /// "smart" | "precision" | "global"
     #[serde(default = "default_routing")]
     pub routing_mode: String,
+    /// "" | "entry" | "smart" | "landing"
+    #[serde(default)]
+    pub exit_mode: String,
     /// "smartProxy" | "enhancedTun"
     #[serde(default = "default_takeover")]
     pub takeover_mode: String,
@@ -46,6 +49,7 @@ impl Default for Prefs {
             theme: default_theme(),
             lang: default_lang(),
             routing_mode: default_routing(),
+            exit_mode: String::new(),
             takeover_mode: default_takeover(),
         }
     }
@@ -125,6 +129,7 @@ mod tests {
             theme: "light".to_string(),
             lang: "en".to_string(),
             routing_mode: "precision".to_string(),
+            exit_mode: "entry".to_string(),
             takeover_mode: "enhancedTun".to_string(),
         };
         save_to(&path, &wanted).expect("save");

@@ -200,23 +200,8 @@ def build_hysteria_config(state: dict) -> str:
     if obfs:
         conf += yaml.safe_dump({"obfs": obfs}, sort_keys=False)
     conf += yaml.safe_dump({"quic": QUIC_DEFAULTS}, sort_keys=False)
-    # 默认出口打开时, Hy2 不能再本机直出: 官方客户端常优选到这条节点,
-    # 若不改道, 面板上的「默认出口」对自动优选用户等于没开。
-    from . import xray_config  # noqa: PLC0415
-
-    if xray_config.default_chain_entry(state) is not None:
-        conf += yaml.safe_dump(
-            {
-                "outbounds": [
-                    {
-                        "name": "chain-exit",
-                        "type": "socks5",
-                        "socks5": {"addr": f"127.0.0.1:{xray_config.CHAIN_HY_BRIDGE_PORT}"},
-                    },
-                ],
-            },
-            sort_keys=False,
-        )
+    # Hysteria 2 是入口节点: 始终从本机出网。默认出口由订阅把默认路径指到链式节点,
+    # 不再把 Hy2 改道到落地, 这样客户端选 Hy2 就能回到入口网络。
     stats_port, stats_secret = ensure_hysteria_stats(state)
     conf += yaml.safe_dump(
         {"trafficStats": {"listen": f"127.0.0.1:{stats_port}", "secret": stats_secret}},

@@ -120,6 +120,14 @@ pub struct HeartbeatReply {
     #[serde(default)]
     pub template: Option<String>,
     #[serde(default)]
+    pub exit_mode: Option<String>,
+    #[serde(default)]
+    pub exit_effective: Option<String>,
+    #[serde(default)]
+    pub has_chain: Option<bool>,
+    #[serde(default)]
+    pub default_chain: Option<String>,
+    #[serde(default)]
     pub mac_app: Option<AppReleaseInfo>,
     #[serde(default)]
     pub windows_app: Option<AppReleaseInfo>,
@@ -256,8 +264,9 @@ impl PanelClient {
         &self,
         credential: &DeviceCredential,
         mode: RoutingMode,
+        exit: &str,
     ) -> Result<Vec<u8>, PanelError> {
-        let url = credential.subscription_url(mode.as_wire());
+        let url = credential.subscription_url_with_exit(mode.as_wire(), exit);
         let resp = self
             .shared_client()?
             .get(&url)
@@ -291,6 +300,7 @@ impl PanelClient {
         app_version: &str,
         node_metrics: &[ClientNodeMetric],
         net_type: &str,
+        set_exit_mode: Option<&str>,
     ) -> Result<HeartbeatReply, PanelError> {
         let url = format!("{}/c/report", credential.panel_url);
         let mut body = json!({
@@ -315,6 +325,9 @@ impl PanelClient {
             }
             if !node_metrics.is_empty() {
                 obj.insert("node_metrics".to_string(), json!(node_metrics));
+            }
+            if let Some(exit_mode) = set_exit_mode {
+                obj.insert("set_exit_mode".to_string(), json!(exit_mode));
             }
         }
         let resp = self

@@ -32,6 +32,10 @@ struct HeartbeatReply: Decodable {
     let structural_rev: String?
     let name: String?
     let template: String?
+    let exit_mode: String?
+    let exit_effective: String?
+    let has_chain: Bool?
+    let default_chain: String?
     let mac_app: MacAppReleaseInfo?
     let ai_hint: AiHintReply?
 }
@@ -134,8 +138,11 @@ final class PanelClient {
         )
     }
 
-    func fetchSingBoxConfig(credential: DeviceCredential, mode: RoutingMode) async throws -> Data {
-        let base = "\(credential.panelURL)/c/sub/\(credential.deviceId)?format=singbox-next&rules=\(mode.rawValue)"
+    func fetchSingBoxConfig(credential: DeviceCredential, mode: RoutingMode, exit: ExitMode = .follow) async throws -> Data {
+        var base = "\(credential.panelURL)/c/sub/\(credential.deviceId)?format=singbox-next&rules=\(mode.rawValue)"
+        if let exitQuery = exit.queryValue {
+            base += "&exit=\(exitQuery)"
+        }
         guard let url = URL(string: base) else { throw ClientError.badURL }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
@@ -156,7 +163,8 @@ final class PanelClient {
         takeoverMode: TakeoverMode,
         appVersion: String,
         nodeMetrics: [[String: Any]] = [],
-        netType: String = ""
+        netType: String = "",
+        setExitMode: String? = nil
     ) async throws -> HeartbeatReply {
         guard let url = URL(string: "\(credential.panelURL)/c/report") else {
             throw ClientError.badURL
@@ -187,6 +195,9 @@ final class PanelClient {
         }
         if !nodeMetrics.isEmpty {
             payload["node_metrics"] = nodeMetrics
+        }
+        if let setExitMode {
+            payload["set_exit_mode"] = setExitMode
         }
         req.httpBody = try JSONSerialization.data(withJSONObject: payload)
 

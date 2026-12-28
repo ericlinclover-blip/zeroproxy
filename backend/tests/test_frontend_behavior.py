@@ -512,6 +512,7 @@ const mkEl = () => {
   };
 };
 const $ = (sel) => (els[sel] ||= mkEl());
+const withSubExit = (url) => url;
 """ + helper + """
 """ + row_block + """
 // 真实渲染: 三行默认打码 (令牌不现明文, .masked 指针 affordance 在位)

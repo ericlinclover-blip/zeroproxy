@@ -80,6 +80,29 @@ enum RoutingMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum ExitMode: String, CaseIterable, Identifiable, Codable {
+    case follow
+    case entry
+    case smart
+    case landing
+
+    var id: String { rawValue }
+
+    /// 跟随面板时不传 `exit=`, 让面板默认出口继续生效。
+    var queryValue: String? {
+        self == .follow ? nil : rawValue
+    }
+
+    var title: String {
+        switch self {
+        case .follow: return "跟随面板"
+        case .entry: return "入口直出"
+        case .smart: return "智能出口"
+        case .landing: return "落地出口"
+        }
+    }
+}
+
 enum TakeoverMode: String, CaseIterable, Identifiable, Codable {
     case smartProxy
     case enhancedTun

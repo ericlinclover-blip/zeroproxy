@@ -46,6 +46,8 @@ type statusResp struct {
 	Client string `json:"client"`
 	//: 当前分流模式: rule / global / direct
 	RoutingMode string `json:"routing_mode,omitempty"`
+	//: 当前出口: follow / entry / smart / landing
+	ExitMode string `json:"exit_mode,omitempty"`
 	//: 性能模式 (内核态 eBPF / dae) 那几个值 —— 表盘按它们画。与原 cgi 逐字段一致。
 	Perf    perfResp      `json:"perf"`
 	Servers []serverEntry `json:"servers"`
@@ -164,7 +166,11 @@ func handleCGI(w http.ResponseWriter, r *http.Request, cfg serveConfig) {
 		writeJSON(w, http.StatusMethodNotAllowed, simpleResp{Error: "缺少 a= 参数"})
 		return
 	}
-	if !authorized(w, r, cfg, readOnlyAction(action)) {
+	readOnly := readOnlyAction(action)
+	if action == "exit" && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		readOnly = false
+	}
+	if !authorized(w, r, cfg, readOnly) {
 		writeJSON(w, http.StatusForbidden, simpleResp{
 			Error: "未授权 — 在路由器上执行 zeroproxy ui 拿到带令牌的地址",
 		})
@@ -178,7 +184,7 @@ func handleCGI(w http.ResponseWriter, r *http.Request, cfg serveConfig) {
 // 必须带令牌 / cookie / Bearer / LuCI root 会话。
 func readOnlyAction(action string) bool {
 	switch action {
-	case "status", "log", "update-log", "proxies", "clients", "doctor", "mode":
+	case "status", "log", "update-log", "proxies", "clients", "doctor", "mode", "exit":
 		return true
 	default:
 		return false
@@ -386,6 +392,9 @@ func serveStatic(w http.ResponseWriter, cfg serveConfig, name string) {
 
 func handleAction(w http.ResponseWriter, r *http.Request, cfg serveConfig, action string) {
 	readOnly := readOnlyAction(action)
+	if action == "exit" && r.Method == http.MethodPost {
+		readOnly = false
+	}
 	if !readOnly {
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, simpleResp{Error: "这个操作必须使用 POST"})
@@ -457,6 +466,16 @@ func handleAction(w http.ResponseWriter, r *http.Request, cfg serveConfig, actio
 		} else {
 			out, _ := run(probeTimeout, cfg.cli, "mode")
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": strings.TrimSpace(out)})
+		}
+	case "exit":
+		payload, _ := readBody(r)
+		m := strings.TrimSpace(asString(payload["exit"]))
+		if m != "" {
+			out, good := run(probeTimeout, cfg.cli, "exit", m)
+			writeJSON(w, http.StatusOK, simpleResp{OK: good, Message: out})
+		} else {
+			out, _ := run(probeTimeout, cfg.cli, "exit")
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "exit": strings.TrimSpace(out)})
 		}
 	case "clients":
 		out, _ := run(probeTimeout, cfg.cli, "clients")
@@ -565,6 +584,10 @@ func currentStatus(cfg serveConfig) statusResp {
 			rmode = strings.TrimSpace(out)
 		}
 	}
+	emode := "follow"
+	if out, good := run(time.Second, cfg.cli, "exit"); good && strings.TrimSpace(out) != "" {
+		emode = strings.TrimSpace(out)
+	}
 	return statusResp{
 		OK:      true,
 		Core:    s.Core,
@@ -579,6 +602,7 @@ func currentStatus(cfg serveConfig) statusResp {
 		WAN:         s.WAN,
 		Client:      s.Version,
 		RoutingMode: rmode,
+		ExitMode:    emode,
 		Perf:        s.Perf,
 		Servers:     s.Servers,
 	}

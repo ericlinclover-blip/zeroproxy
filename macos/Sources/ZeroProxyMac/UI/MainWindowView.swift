@@ -515,6 +515,36 @@ struct MainWindowView: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                Text(str.exitSection)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.sub)
+                    .tracking(0.6)
+                HStack(spacing: 6) {
+                    ForEach(ExitMode.allCases) { mode in
+                        let selected = controller.exitMode == mode
+                        Button {
+                            controller.setExitMode(mode)
+                        } label: {
+                            Text(str.exitTitle(mode))
+                                .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? palette.accent : palette.sub)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(selected ? palette.accentSoft : palette.trackFill)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                .strokeBorder(selected ? palette.accent.opacity(0.35) : palette.borderSoft, lineWidth: 0.75)
+                                        )
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
             // Takeover mode
             VStack(alignment: .leading, spacing: 6) {
                 Text(str.takeoverSection)

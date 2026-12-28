@@ -8,8 +8,8 @@ import { $, esc, toast, copyText, show } from "../lib/dom.js";
 import { api, sleep, sessionState, markDisconnected } from "../lib/api.js";
 import { readToken, rememberToken } from "../lib/bootstrap.js";
 import { snapshotDraftInputs, restoreDraftInputs } from "../lib/drafts.js";
-import { openQr, renderSubLink, SUB_FMT_LABEL } from "../lib/dialog.js";
-import { S, setDashRenderers, pollInterval } from "../lib/state.js";
+import { openQr, openConfirm, renderSubLink, SUB_FMT_LABEL } from "../lib/dialog.js";
+import { S, setDashRenderers, pollInterval, redrawDash } from "../lib/state.js";
 import { resumeApplyJobs, renderTaskHistory } from "../lib/jobs.js";
 import { renderChangePanel } from "./change.js";
 import { initWorkspace } from "./workspace.js";
@@ -17,7 +17,7 @@ import { renderAudit } from "./audit.js";
 import { renderNodes, renderKpis, renderDashboardBanner, runProbe } from "./status.js";
 import { renderTraffic, renderAdvanced, renderSystem } from "./traffic.js";
 import { renderChain } from "./chain.js";
-import { renderClients } from "./clients.js";
+import { renderClients, currentSubExit, withSubExit, withSubExitDeep } from "./clients.js";
 import { renderWireguard } from "./wireguard.js";
 import { loadUpdate, renderUpdate } from "./update.js";
 import { renderCachedDiag, renderAiShadow } from "./diag.js";
@@ -89,19 +89,30 @@ export function renderDash(quiet) {
     sideVer.textContent = `v${S.dash.system.server.panel_version}`;
   }
 
+  const exitSel = $("#sub-exit-mode");
+  if (exitSel) {
+    exitSel.value = currentSubExit();
+    exitSel.onchange = () => {
+      try { localStorage.setItem("zp-sub-exit", exitSel.value); } catch {}
+      redrawDash(true);
+    };
+  }
   ["base64", "clash", "singbox"].forEach((fmt) => {
-    renderSubLink($("#sub-" + fmt), S.dash.subscription_formats[fmt]);
+    renderSubLink($("#sub-" + fmt), withSubExit(S.dash.subscription_formats[fmt]));
   });
+  renderSubLink($("#sub-singbox-mobile"), withSubExit(S.dash.subscription_formats.singbox_android || S.dash.subscription_formats.singbox));
+  const rotateBtn = $("#btn-devices-sub-rotate");
+  if (rotateBtn) rotateBtn.onclick = () => rotateSubscriptionFromDevices();
 
   renderNodes();
   document.querySelectorAll("[data-copy-fmt]").forEach((el) =>
-    (el.onclick = () => copyText(S.dash.subscription_formats[el.dataset.copyFmt]))
+    (el.onclick = () => copyText(withSubExit(S.dash.subscription_formats[el.dataset.copyFmt])))
   );
   document.querySelectorAll("[data-import-app]").forEach((el) =>
     (el.onclick = () => {
       const app = el.dataset.importApp;
       const links = S.dash.deep_links || {};
-      const url = links[app];
+      const url = withSubExitDeep(links[app]);
       if (!url) {
         toast("未生成该客户端的导入链接");
         return;
@@ -112,15 +123,21 @@ export function renderDash(quiet) {
   );
   document.querySelectorAll("[data-qr-fmt]").forEach((el) =>
     (el.onclick = () => {
-      const fmt = el.dataset.qrFmt;
-      const q = `format=${encodeURIComponent(fmt)}`;
+      const fmtKey = el.dataset.qrFmt;
+      const isMobileSb = fmtKey === "singbox_android" || fmtKey === "singbox_ios";
+      const fmt = isMobileSb ? "singbox" : fmtKey;
+      const client = fmtKey === "singbox_android" ? "android" : fmtKey === "singbox_ios" ? "ios" : "";
+      const params = new URLSearchParams({ format: fmt });
+      if (client) params.set("client", client);
+      if (currentSubExit()) params.set("exit", currentSubExit());
+      const q = params.toString();
       openQr({
         title: "订阅二维码",
-        sub: `${SUB_FMT_LABEL[fmt] || fmt} 订阅 · 手机 App 扫码导入`,
-        link: S.dash.subscription_formats[fmt],
+        sub: `${SUB_FMT_LABEL[fmt] || fmt}${client ? " 手机端" : ""} 订阅 · 手机 App 扫码导入`,
+        link: withSubExit(S.dash.subscription_formats[fmtKey] || S.dash.subscription_formats[fmt]),
         svg: `/api/subscription/qr?img=svg&${q}`,
         png: `/api/subscription/qr?size=8&${q}`,
-        file: `zeroproxy-sub-${fmt}.png`,
+        file: `zeroproxy-sub-${fmtKey}.png`,
       });
     })
   );
@@ -184,11 +201,12 @@ export function renderFirstDeviceCard() {
   card.classList.remove("hidden");
 
   const fmts = S.dash.subscription_formats || {};
-  const clashUrl = fmts.clash || fmts.singbox || fmts.base64 || "";
-  const qrFmt = fmts.clash ? "clash" : fmts.singbox ? "singbox" : "base64";
+  const phoneUrl = withSubExit(fmts.base64 || fmts.singbox || fmts.clash || "");
+  const qrFmt = fmts.base64 ? "base64" : fmts.singbox ? "singbox" : "clash";
+  const clashUrl = withSubExit(fmts.clash || fmts.singbox || fmts.base64 || "");
   const links = S.dash.deep_links || {};
   const desktopApp = links.clash ? "clash" : links.singbox ? "singbox" : links.shadowrocket ? "shadowrocket" : "";
-  const desktopUrl = desktopApp ? links[desktopApp] : "";
+  const desktopUrl = desktopApp ? withSubExitDeep(links[desktopApp]) : "";
   const activePair = (ds.pairing_sessions || []).find((p) => p.command && p.expires_at * 1000 > Date.now());
 
   card.innerHTML = `
@@ -240,12 +258,14 @@ export function renderFirstDeviceCard() {
   const qrBtn = $("#fd-phone-qr");
   if (qrBtn) {
     qrBtn.onclick = () => {
-      if (!clashUrl) { toast("暂无可用订阅链接"); return; }
-      const q = `format=${encodeURIComponent(qrFmt)}`;
+      if (!phoneUrl) { toast("暂无可用订阅链接"); return; }
+      const params = new URLSearchParams({ format: qrFmt });
+      if (currentSubExit()) params.set("exit", currentSubExit());
+      const q = params.toString();
       openQr({
         title: "订阅二维码",
         sub: `${SUB_FMT_LABEL[qrFmt] || qrFmt} 订阅 · 手机 App 扫码导入`,
-        link: clashUrl,
+        link: phoneUrl,
         svg: `/api/subscription/qr?img=svg&${q}`,
         png: `/api/subscription/qr?size=8&${q}`,
         file: `zeroproxy-sub-${qrFmt}.png`,
@@ -402,6 +422,35 @@ export async function boot() {
     hint.textContent = "面板暂时连不上 (可能正在重启内核)。稍等几秒刷新本页即可, 不需要重新初始化。";
     hint.classList.remove("hidden");
   }
+}
+
+function rotateSubscriptionFromDevices() {
+  const current_password = ($("#devices-sub-rotate-pass") || {}).value || "";
+  if (!current_password) return toast("请先输入当前密码");
+  openConfirm({
+    title: "轮换主订阅令牌?",
+    okLabel: "确认轮换",
+    html: `<div class="qr-sub">将立即生成新的订阅地址并作废旧链接。手机和电脑客户端需重新导入订阅；路由器端不受影响，服务无需重启。</div>`,
+    onOk: async () => {
+      const rotateBtn = $("#btn-devices-sub-rotate");
+      if (rotateBtn) rotateBtn.disabled = true;
+      try {
+        const res = await api("/api/subscription/rotate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ current_password }),
+        });
+        const passEl = $("#devices-sub-rotate-pass");
+        if (passEl) passEl.value = "";
+        S.dash = res;
+        redrawDash(true);
+        toast(res.detail || "已轮换订阅令牌");
+      } catch (e) {
+        toast("轮换失败: " + e.message);
+        if (rotateBtn) rotateBtn.disabled = false;
+      }
+    },
+  });
 }
 
 setDashRenderers(renderDash, loadDash);

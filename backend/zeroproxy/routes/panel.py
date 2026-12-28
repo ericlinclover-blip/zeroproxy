@@ -413,7 +413,7 @@ def _node_view(state: dict, traffic: dict | None, states: dict | None = None) ->
                 "desc": (
                     f"客户端连本机 {view['domain']}:{entry.get('local_port')}, "
                     f"出口 IP 是落地服务器 {entry.get('host')}"
-                    + (" · 已设为默认出口 (本机 Xray 节点与 Hysteria 2 改走它)" if entry.get("default_out") else "")
+                    + (" · 已设为默认出口 (客户端默认走这条链, 主力节点仍从本机出网)" if entry.get("default_out") else "")
                 ),
                 "chain": True,
                 "via": f"{entry.get('host')}:{entry.get('port')}",
@@ -688,6 +688,7 @@ def _dashboard_body(state: dict, request: Request, traffic: dict | None = None) 
             "clash": f"{sub}?format=clash",
             "singbox": f"{sub}?format=singbox",
             "singbox_android": f"{sub}?format=singbox&client=android",
+            "singbox_ios": f"{sub}?format=singbox&client=ios",
         },
         "deep_links": share_links.deep_links(sub),
         "cert": _cert_view(state),
@@ -1415,13 +1416,13 @@ def renew(request: Request) -> Any:  # noqa: ANN401
 # ---------------------------------------------------------------- 订阅 / 二维码
 
 @router.get("/sub/{token}")
-async def subscribe(token: str, request: Request, format: str = "base64", rules: str = "", client: str = "") -> Any:  # noqa: A002, ANN401
+async def subscribe(token: str, request: Request, format: str = "base64", rules: str = "", client: str = "", exit: str = "") -> Any:  # noqa: A002, ANN401, PLR0913, PLR0917
     """subscribe。."""
     return await to_thread.run_sync(
-        _subscribe, token, format, rules, client, limiter=request.app.state.client_subscriptions,
+        _subscribe, token, format, rules, client, exit, limiter=request.app.state.client_subscriptions,
     )
 
-def _subscribe(token: str, format: str, rules: str, client: str) -> Any:  # noqa: A002, ANN401
+def _subscribe(token: str, format: str, rules: str, client: str, exit: str = "") -> Any:  # noqa: A002, ANN401
     state = load_state()
     # 先按字节比: hmac.compare_digest 对**非 ASCII 的 str** 会抛 TypeError
     # (`/sub/中文` 就是一个 500)。encode 之后长度不同也不会漏出异常。
@@ -1431,16 +1432,16 @@ def _subscribe(token: str, format: str, rules: str, client: str) -> Any:  # noqa
     ):
         return _err("无效订阅", 404)
     # rules 参数可对单个客户端覆盖分流模板 (?rules=smart|global|direct)
-    if client not in ("", "android") or (client == "android" and not share_links.is_singbox_format(format)):
+    if client not in ("", "android", "ios") or (client in ("android", "ios") and not share_links.is_singbox_format(format)):
         return _err("不支持的客户端配置组合", 400)
     try:
         effective = apply.subscription_state(state)
     except apply.SubscriptionUnavailableError as exc:
         return _err(str(exc), 503)
-    if client == "android":
-        body, media_type = share_links.singbox_android_profile(effective, rules), "application/json; charset=utf-8"
+    if client in ("android", "ios"):
+        body, media_type = share_links.singbox_mobile_profile(effective, rules, exit), "application/json; charset=utf-8"
     else:
-        body, media_type = share_links.subscription_body(effective, format, rules)
+        body, media_type = share_links.subscription_body(effective, format, rules, exit_mode=exit)
     headers = {
         # 客户端按此周期自动刷新订阅 (小时), 节点启停/端口变更自动同步  # noqa: ERA001
         "profile-update-interval": "12",
@@ -1452,7 +1453,11 @@ def _subscribe(token: str, format: str, rules: str, client: str) -> Any:  # noqa
     if format.lower() in ("clash", "mihomo", "yaml", "yml"):
         headers["content-disposition"] = 'attachment; filename="zeroproxy.yaml"'
     elif share_links.is_singbox_format(format):
-        filename = "zeroproxy-android.json" if client == "android" else "zeroproxy-singbox.json"
+        filename = (
+            "zeroproxy-android.json" if client == "android"
+            else "zeroproxy-ios.json" if client == "ios"
+            else "zeroproxy-singbox.json"
+        )
         headers["content-disposition"] = f'attachment; filename="{filename}"'
     return Response(body, media_type=media_type, headers=headers)
 
@@ -1499,18 +1504,21 @@ def qr(node_id: str, request: Request, size: int = 8, img: str = "png") -> Any: 
     return _qr_response(link, size, img)
 
 @router.get("/api/subscription/qr")
-def subscription_qr(request: Request, size: int = 8, format: str = "base64", img: str = "png", client: str = "") -> Any:  # noqa: A002, ANN401
+def subscription_qr(request: Request, size: int = 8, format: str = "base64", img: str = "png", client: str = "", exit: str = "") -> Any:  # noqa: A002, ANN401, PLR0913, PLR0917
     """订阅二维码 (前端卡片上的「二维码」按钮; 之前误把 URL 当图片地址)。."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
-    if client not in ("", "android") or (client == "android" and not share_links.is_singbox_format(format)):
+    if client not in ("", "android", "ios") or (client in ("android", "ios") and not share_links.is_singbox_format(format)):
         return _err("不支持的客户端配置组合", 400)
     url = share_links.subscription_url(request, state)
     if (format or "base64").lower() != "base64":
         url = f"{url}?format={format}"
-    if client == "android":
-        url += "&client=android"
+    if client in ("android", "ios"):
+        url += f"&client={client}"
+    mode = (exit or "").strip().lower()
+    if mode in share_links.EXIT_MODES:
+        url += ("&" if "?" in url else "?") + f"exit={mode}"
     return _qr_response(url, size, img)
 
 @router.get("/api/chain/exit/qr")

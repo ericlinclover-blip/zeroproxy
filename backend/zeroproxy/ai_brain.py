@@ -243,13 +243,21 @@ def build_ai_hint(state: dict[str, Any]) -> dict[str, Any]:
     ordered_ids = [nid for _, nid in sorted(enumerate(enabled_ids), key=_rank_key)]
     fallback_order = [_proxy_display_name(state, nid) for nid in ordered_ids]
 
+    has_chain = any(
+        isinstance(e, dict) and e.get("enabled", True) and e.get("local_port")
+        for e in ((state.get("chain") or {}).get("entries") or [])
+    )
+    # 搭建链式代理时, AI 零断流热切只作用在「🚪 入口服务器」纯入口协议池上,
+    # 绝不覆盖用户主动选定的「🚀 节点选择」链式落地出口; 无链式时保持直切「🚀 节点选择」。
+    target_group = share_links.G_ENTRY if has_chain else share_links.G_SELECT
+
     targets: dict[str, str] = {}
     active = ai_on and epoch > 0
     if active:
         if pref and pref in enabled_ids:
-            targets[share_links.G_SELECT] = _proxy_display_name(state, pref)
+            targets[target_group] = _proxy_display_name(state, pref)
         elif mode == "rollback" and not pref:
-            targets[share_links.G_SELECT] = share_links.G_AUTO
+            targets[target_group] = share_links.G_AUTO
         else:
             active = False
 
