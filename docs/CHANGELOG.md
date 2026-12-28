@@ -6147,3 +6147,11 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **AI 核心**: 新增 `ai_observe` 观测状态分类 (healthy/degraded/failed/unknown/disabled)、V2 影子预测与标签回填、模型门禁与诊断卡; `ai_core` 补 Brier / 可靠性分桶; 线上主判断 `rule-v2`、影子模型 `proto-0.1` (合成数据验证), 自动切换关闭, 未校准概率不冒充真实概率。
 - **训练/评估**: `scripts/ai/` (train_healthnet / evaluate_healthnet / export_dataset / model_card.json) 与 `docs/AI-ALGORITHM.md`; 前端诊断卡 `diag.js`、AI 字段校准展示 `field-ai.js`。
 - **版本**: 面板 5.6.6 → **5.7.0**; Mac 客户端 **1.3.21**、Windows 客户端 **1.0.12** 不变; 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变; `SHA256SUMS` 重生成。
+
+### 8.240 v5.7.1: Windows 客户端全面排查与 12 处缺陷修复 (Windows 1.0.13) (2026-12-28)
+- **Windows 修复 (`9b3cc5b`)**:
+  - **崩溃与安全**: `rpc.rs` `verify_request` 校验 `sig` 长度与 ASCII 防非 ASCII 帧击溃 SYSTEM 服务；`protocol.rs` `find_deep_link_arg` 改用 `.get(..12)` 防中文用户名路径启动 panic；`pairing.rs` `percent_decode` 按 UTF-8 安全解码防 `%`+非 ASCII 字符闪退。
+  - **命名管道与电源并发**: `service_bridge.rs` 引入 `Arc<PipeHandle>` 生命周期守卫与 `reconnect_lock` 串行重连，`start_engine` 独立 75s 超时且超时不盲目重发；`service_host.rs` `client_thread` 退出先持 `write_lock` 排空广播防 Use-After-Close，`POWER_OP_LOCK` 串行化挂起/唤醒防 Modern Standby 竞态。
+  - **引擎生命周期与清理**: `singbox_engine.rs` 修复 PowerShell `[char]9` TAB 转义使孤儿 `sing-box.exe` 清理生效，`stop()` 仅对真实停掉的本地/服务会话做 800ms 短等杜绝空闲退出卡死 60s，服务在线时交由 SYSTEM 侧 `EngineRunner::start()` 回收孤儿与端口；`engine_runner.rs` 将静态 `sing-box check` 前置至端口等待前并补 `Drop` 释放 Job 句柄。
+  - **自更新、配置与交互**: `connection_controller.rs` 更新安装包启动失败时复位 `shutdown` 并按原态恢复连接；`config_patch.rs` 剥除 IPv6 方括号并保护自定义 DNS `default_domain_resolver`；`panel_client.rs` 补 `fetch_latest_app` `device_id` 百分号编码；`opener.rs` 校验安装包前 2 字节不整包读入内存；`app.js` 与 `tray.rs` 修复未配对失败态点击开关/托盘错乱及 Space 键劫持聚焦按钮/长按连发。
+- **版本**: 面板 5.7.0 → **5.7.1**；Windows 客户端 1.0.12 → **1.0.13**；Mac 客户端 **1.3.21** / 路由器脚本 **1.4.71** / zpcore **1.4.4** 不变；`SHA256SUMS` 重生成。
