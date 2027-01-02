@@ -38,7 +38,7 @@ opentelemetry-api==1.46.2
     # via fastapi
 pillow==12.3.0 ; python_full_version < '3.11'
     # via qrcode
-pillow==13.0.0 ; python_full_version >= '3.11'
+pillow==13.1.0 ; python_full_version >= '3.11'
     # via qrcode
 pycparser==3.11 ; python_full_version < '3.11' and implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
     # via cffi

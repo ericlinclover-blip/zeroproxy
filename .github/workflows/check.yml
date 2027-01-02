@@ -179,13 +179,17 @@ jobs:
       - run: pip install 'ruff==0.17.*' 'mypy==2.5.*' uv
       - run: ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py scripts/sync_versions.py scripts/sign_release.py
       - run: mypy backend/zeroproxy/
+      # 先复制已有锁文件到临时输出: uv 会以既有锁文件作为约束,
+      # 上游发布新版本不再单独触发漂移; requirements 变化仍由 diff 捕获。
       - run: |
+          cp backend/requirements.lock /tmp/requirements.lock
           uv pip compile --no-header --python-version 3.10 --universal \
             backend/requirements.txt backend/requirements-dev.txt \
             -o /tmp/requirements.lock
           diff -u backend/requirements.lock /tmp/requirements.lock
       # 运行时锁版本清单 (install/upgrade 用它装依赖): 同样防漂移
       - run: |
+          cp backend/requirements-runtime.lock /tmp/requirements-runtime.lock
           uv pip compile --no-header --python-version 3.10 --universal \
             backend/requirements.txt -o /tmp/requirements-runtime.lock
           diff -u backend/requirements-runtime.lock /tmp/requirements-runtime.lock

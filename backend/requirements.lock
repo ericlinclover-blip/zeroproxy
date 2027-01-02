@@ -60,7 +60,7 @@ packaging==26.4
     # via pytest
 pillow==12.3.0 ; python_full_version < '3.11'
     # via qrcode
-pillow==13.0.0 ; python_full_version >= '3.11'
+pillow==13.1.0 ; python_full_version >= '3.11'
     # via qrcode
 pluggy==1.7.0
     # via pytest
