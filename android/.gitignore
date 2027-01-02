@@ -1,0 +1,11 @@
+# Local Android build and signing files
+.gradle/
+build/
+app/build/
+local.properties
+.tools/
+.sdk/
+dist/
+*.apk
+*.jks
+*.keystore

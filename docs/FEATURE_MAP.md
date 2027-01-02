@@ -96,6 +96,15 @@
 | 构建 | `scripts/build-macos-app.sh`（swift build + codesign + dmg；版本从 Swift 源读） | CI swift job（swift test，兼守零错误编译；testTarget 不进默认 build） |
 | 分发 | 面板一键下载 `.dmg`（`__mac_app_version__` = `backend/zeroproxy/__init__.py:7`） | `test_mac_client.py:244,249` |
 
+### 2.4 原生安卓客户端（android/）
+
+| 组件 | 锚点 | 测试 |
+|---|---|---|
+| 内环与骨架 | `android/FEATURE_MAP.md`、`android/check.sh`、`android/check.js`、`android/app/` | `./android/check.sh offline` / `online` / `build`；当前骨架已构建成功 |
+| phone Android 分流配置 | 后端 `routes/clients.py §_client_subscription`、`share_links.py §singbox_mobile_profile` | `backend/tests/test_client_profiles.py` 扩展，待实现 |
+| 原生 APK 与面板卡片 | `android/app/`、`backend/static/app/views/clients.js`、`backend/zeroproxy/routes/clients.py` | Android unit test、前端行为测试、面板截图，待实现 |
+| CI 与 Release asset | `.github/workflows/check.yml`、`scripts/release.py` | CI android job，待实现 |
+
 ## 3. 版本与发布锚点
 
 **单一来源: 仓库根 `version.json`**（panel / mac_app / windows_app / client_script / agent 五键）。
@@ -140,6 +149,7 @@ zeroproxy/
 │   ├── tests/               # pytest（1119 passed + 17 skipped，2027-01-02 实测）
 │   └── requirements*.lock   # 运行时/开发依赖锁（CI 有漂移检查）
 ├── macos/                   # Swift 客户端（Sources 5,564 行 + Tests 481 行 XCTest）+ dist/ 制品
+├── android/                 # Kotlin + VpnService + libbox；内环检查与最小构建骨架已落地
 ├── scripts/                 # 27 个：发布(bump/release/gen_sha256sums)、演练(router_install_check/
 │                            #   upgrade_sim/verify/real_kernel_check)、浏览器验收(*.cjs)、构建(build-*)
 ├── systemd/                 # 服务单元（zeroproxy/hysteria2/xray/wg-userspace）
