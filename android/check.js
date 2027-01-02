@@ -12,8 +12,10 @@ const expected = Object.freeze({
   aarSha256: 'f5cc11c29327651560d78cb1d70d46625d9da042c72099148e97b1215eca0fa7',
 });
 
+let checks = 0;
 function requireCondition(condition, message) {
   if (!condition) throw new Error(message);
+  checks += 1;
 }
 
 function read(relativePath) {
@@ -29,6 +31,8 @@ function offline() {
     'app/build.gradle.kts',
     'app/src/main/AndroidManifest.xml',
     'app/src/main/java/com/zeroproxy/android/MainActivity.kt',
+    'app/src/main/res/xml/file_paths.xml',
+    'ensure_libbox.sh',
   ];
   for (const name of required) {
     requireCondition(fs.existsSync(path.join(root, name)), `missing ${name}`);
@@ -36,12 +40,15 @@ function offline() {
   const settings = read('settings.gradle.kts');
   const appGradle = read('app/build.gradle.kts');
   const manifest = read('app/src/main/AndroidManifest.xml');
+  const ensureLibbox = read('ensure_libbox.sh');
   requireCondition(settings.includes('https://jitpack.io'), 'JitPack repository missing');
-  requireCondition(appGradle.includes(`libbox-android:${expected.libboxVersion}`), 'libbox version is not pinned');
+  requireCondition(ensureLibbox.includes(`releases/download/${expected.libboxVersion}/`), 'libbox version is not pinned');
   requireCondition(appGradle.includes('arm64-v8a'), 'arm64-v8a ABI filter missing');
-  requireCondition(appGradle.includes('minSdk = 24'), 'minSdk 24 missing');
+  requireCondition(appGradle.includes('minSdk = 26'), 'minSdk 26 missing (Android 8+ / java.util.Base64)');
+  requireCondition(appGradle.includes('implementation(files(libboxAar))'), 'pinned libbox AAR dependency missing');
+  requireCondition(!appGradle.includes('com.github.singbox-libbox:libbox-android:'), 'libbox dependency fallback must not change artifact source');
   requireCondition(manifest.includes('VpnService'), 'VpnService declaration missing');
-  console.log(JSON.stringify({ mode: 'offline', ok: true, checks: required.length + 4 }));
+  console.log(JSON.stringify({ mode: 'offline', ok: true, checks }));
 }
 
 async function online() {

@@ -75,6 +75,7 @@ def _isolate(module: Any, tmp_path: Path, monkeypatch: Any) -> None:  # noqa: AN
     empty.mkdir(exist_ok=True)
     monkeypatch.setattr(module, "MAC_DIST", empty / "mac")
     monkeypatch.setattr(module, "WINDOWS_DIST", empty / "win")
+    monkeypatch.setattr(module, "ANDROID_DIST", empty / "android")
     monkeypatch.setattr(module, "MANIFEST", empty / "SHA256SUMS")
     monkeypatch.setattr(module, "SIGNING_KEY", empty / "no-key.pem")
 

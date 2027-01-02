@@ -1,7 +1,7 @@
 # ZeroProxy Android FEATURE_MAP
 
 >用途：Android 内环的共享词汇、功能—代码—测试映射。改 Android 代码时同一提交更新本文件。
->基线：ZeroProxy 面板 5.8.3 / Mac 1.3.24 / Windows 1.0.16；Android MVP版本暂不 bump。
+>基线：ZeroProxy 面板 5.8.3 / Mac 1.3.24 / Windows 1.0.16；Android MVP 初始版本 0.1.0，不 bump 现有版本。
 >技术路线：原生 Kotlin + VpnService + 官方 libbox 1.14.10，MVP 只构建 arm64-v8a。
 
 ## 1. 共享词汇表
@@ -20,13 +20,13 @@
 
 | 功能 | 入口 / 代码 | 测试 / 演练 | 当前状态 |
 |---|---|---|---|
-| 内环检查 | `android/check.sh`、`android/check.js` | `./android/check.sh offline`、`./android/check.sh online` | 已通过：offline 11 项；online 核对 1.14.10 Release/大小/SHA-256 |
+| 内环检查 | `android/check.sh`、`android/check.js`、`ensure_libbox.sh` | `./android/check.sh offline`、`./android/check.sh online` | offline 16 项已通过；online 核对 1.14.10 Release/大小/SHA-256 |
 | 最小构建骨架 | `android/settings.gradle.kts`、`android/app/` | `./android/check.sh build` | 已通过：JDK 17 + Android SDK 35，debug APK 可构建，仅 arm64-v8a libbox.so |
-| phone Android 分流配置 | 后端 `routes/clients.py §_client_subscription`、`share_links.py §singbox_mobile_profile` | `backend/tests/test_client_profiles.py` 扩展 | 未实现 |
-| APK latest/manifest/download | 后端 `routes/clients.py` 同构桌面接口；`scripts/release.py` 收集 APK | `backend/tests/test_mac_client.py` / 新 Android 测试 | 未实现 |
-| 面板原生 Android 卡片 | `backend/static/app/views/clients.js`、`lib/i18n-dict.js` | 前端行为测试 + 截图 | 未实现 |
-| 原生配对与连接 | `android/app/src/main/` Kotlin、Android Keystore、VpnService | Android unit test + arm64 真机 | 未实现 |
-| CI 与 Release asset | `.github/workflows/check.yml`、`scripts/release.py` | CI android job | 未实现 |
+| phone Android 分流配置 | 后端 `routes/clients.py §_client_subscription`、`share_links.py §singbox_mobile_profile` | `backend/tests/test_client_profiles.py` 扩展 | 已实现并本地提交 `93e9e6c` |
+| APK latest/manifest/download | 后端 `routes/clients.py` 同构桌面接口；`scripts/release.py` 收集 APK | `backend/tests/test_android_panel_card.py` 及 Android API 测试 | 本地已实现并提交 `93e9e6c`；正式签名 APK 与本地 Ed25519 manifest 已生成，Release asset 待发布 |
+| 面板原生 Android 卡片 | `backend/static/app/views/clients.js`、`lib/i18n-dict.js` | `backend/tests/test_android_panel_card.py` + 中文/英文截图 | 面板卡片与下载交互已验证；本地提交 `aa84c5e`，英文未发布状态回归已补 |
+| 原生配对与连接 | `android/app/src/main/` Kotlin、Android Keystore、VpnService | Android unit test + arm64 真机 | Kotlin MVP 已实现并通过本地 unit test/ debug build；配对与一键连接待 arm64 真机验收 |
+| CI 与 Release asset | `.github/workflows/check.yml`、`scripts/release.py` | CI android job | Android job 已配置但尚未实际运行；本地正式签名 APK 与 manifest 已生成，Release asset 待发布 |
 
 ## 3. 验收与 Review Focus
 

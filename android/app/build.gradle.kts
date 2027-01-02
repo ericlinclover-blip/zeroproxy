@@ -9,7 +9,8 @@ android {
 
     defaultConfig {
         applicationId = "com.zeroproxy.android"
-        minSdk = 24
+        // java.util.Base64 在 Android 8.0 (API 26) 起可用；面板卡片同样标注 Android 8+。
+        minSdk = 26
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
@@ -35,11 +36,13 @@ android {
 }
 
 dependencies {
-    // 本地 spike 可使用已核验的 AAR；CI 与其他机器回落到 JitPack coordinate。
+    // ensure_libbox.sh 在本地与 CI 中校验同一个锁定 AAR，避免 exists() 改变依赖来源。
     val libboxAar = file("../.tools/libbox-1.14.10.aar")
-    if (libboxAar.exists()) {
-        implementation(files(libboxAar))
-    } else {
-        implementation("com.github.singbox-libbox:libbox-android:1.14.10")
-    }
+    require(libboxAar.isFile()) { "Missing libbox AAR; run bash ensure_libbox.sh first" }
+    implementation(files(libboxAar))
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("net.i2p.crypto:eddsa:0.3.0")
+    implementation("androidx.core:core:1.13.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

@@ -12,6 +12,7 @@ case "$MODE" in
     node "$ANDROID_DIR/check.js" --online
     ;;
   build)
+    bash "$ANDROID_DIR/ensure_libbox.sh"
     (cd "$ANDROID_DIR" && ./gradlew --no-daemon assembleDebug)
     ;;
   *)

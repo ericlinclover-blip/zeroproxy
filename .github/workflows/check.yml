@@ -12,10 +12,10 @@ on:
 #   release.py step_ci 按 run 级 conclusion==success 收口 (已核 release.py:204 ——
 #   无关 job 被门控跳过时发布仍成立); 发版 HEAD (版本号+清单+CHANGELOG) 必命中
 #   python/lint 区, workflow 自改动命中 ci 锚 → 全 job 跑。
-# - workflow_dispatch —— Windows 迭代通道: 只跑 windows-test / windows-package,
-#   其余 job 跳过 (changes job 也不跑)。内测出包不等全绿: 两个 windows job 无
-#   needs 依赖并行跑, package 不被 test 红灯挡住, test 红灯如实显示不掩盖。
-#   两 windows job 的 if 以 !cancelled() 前置:
+# - workflow_dispatch —— Windows + Android 迭代通道: 只跑 windows-test /
+#   windows-package / android, 其余 job 跳过 (changes job 也不跑)。内测出包不等全绿:
+#   windows 两个 job 和 android job 无需 changes 输出即可直接构建, package 不被 test
+#   红灯挡住, test 红灯如实显示不掩盖。这些 job 的 if 以 !cancelled() 前置:
 #   needs 的 changes 被 skip 时 GitHub 默认把 skip 传染下游 (官方 needs 文档:
 #   "If a job fails or is skipped, all jobs that need it are skipped unless the jobs
 #   use a conditional expression that causes the job to continue"), !cancelled() 是
@@ -61,6 +61,7 @@ jobs:
       drill: ${{ steps.filter.outputs.drill }}
       swift: ${{ steps.filter.outputs.swift }}
       windows: ${{ steps.filter.outputs.windows }}
+      android: ${{ steps.filter.outputs.android }}
     steps:
       - uses: actions/checkout@v4
       # 分区与 job 一一对应; ci 锚 = workflow 自改动 → 全区域 true (全 job 跑)。
@@ -120,6 +121,12 @@ jobs:
               - 'windows/**'
               - 'backend/zeroproxy/share_links.py'
               - 'backend/zeroproxy/routes/clients.py'
+            android:
+              - *all
+              - 'android/**'
+              - 'backend/zeroproxy/share_links.py'
+              - 'backend/zeroproxy/routes/clients.py'
+              - 'scripts/release.py'
 
   python:
     needs: changes
@@ -277,6 +284,41 @@ jobs:
           # 演练输出逐行落日志: 否则 stdout 是块缓冲, 进程中途死掉只剩缓冲尾部,
           # "死在哪一步、那 97 秒在等什么" 无法从日志自证 (17:27 那个 run 的形状)。
           PYTHONUNBUFFERED: "1"
+
+  # 原生 Android MVP：与其他客户端一样由 paths-filter 门控；workflow_dispatch 也直接构建。
+  # 此 job 的 debug APK 只用于 CI 验证，正式 Release 包由春丽确认的 keystore 生成。
+  android:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.android == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v1
+        with:
+          android-sdk-api-level: '35'
+          android-sdk-build-tools: '35.0.0'
+          android-sdk-platform-tools: '35.0.0'
+      - name: Verify pinned libbox AAR
+        run: bash ensure_libbox.sh
+        working-directory: android
+      - name: Android unit tests and debug build
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        working-directory: android
+      - name: Stage arm64 debug APK for CI inspection
+        run: |
+          mkdir -p android/dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk android/dist/ZeroProxy-android-arm64.apk
+          test -s android/dist/ZeroProxy-android-arm64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zeroproxy-android-arm64-debug
+          path: android/dist/ZeroProxy-android-arm64.apk
+          if-no-files-found: error
 
   # Mac 客户端 (SwiftUI): Wave B2-5 起跑 swift test —— 覆盖 PairingTicket 配对解析 /
   # ByteFormatter / TelemetrySnapshot / DeviceCredential 钥匙串键名等纯逻辑;

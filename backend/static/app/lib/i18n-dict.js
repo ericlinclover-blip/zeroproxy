@@ -2640,6 +2640,7 @@ export const DICT = Object.freeze({
   "切换并应用": "Switch & apply",
   "本机已开启链式落地端，修改伪装 SNI 后需到各入口服务器重新配对。": "Exit server is enabled here; changing the masking SNI requires re-pairing connected entry servers.",
   // ---- Native Android panel card (2027-01-02) ----
+  "Android 客户端安装包暂未发布到服务器，请先生成并发布 APK。": "The Android installer has not been published on the server; generate and publish an APK first.",
   "Android 安装包信息暂不可用，请稍后重试": "Android installer metadata is temporarily unavailable; please retry later",
   "原生 APK · VpnService · 官方 libbox": "Native APK · VpnService · official libbox",
   "下载并安装后，在 ZeroProxy for Android 中生成一次性配对码；第三方 sing-box 入口仍保留在下方。": "Download and install the app, then generate a one-time pairing code in ZeroProxy for Android; third-party sing-box entry remains below.",
