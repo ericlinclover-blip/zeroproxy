@@ -9,3 +9,5 @@ dist/
 *.apk
 *.jks
 *.keystore
+# 口令存 macOS Keychain，不保留明文 password
+password

@@ -46,3 +46,6 @@ macos/.build/
 macos/.cache/
 macos/dist/
 macos/Resources/bin/
+
+# Android 本地签名材料（实际目录在仓库外，防止 keystore/明文口令误入库）
+zeroproxy-android-signing/
