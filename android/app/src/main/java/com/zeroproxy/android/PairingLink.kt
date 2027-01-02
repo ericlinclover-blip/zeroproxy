@@ -10,7 +10,11 @@ import java.util.Base64
 data class PairingInput(val panel: String, val code: String, val insecure: Boolean)
 
 object PairingLink {
-    fun parse(raw: String, fallbackPanel: String = ""): PairingInput {
+    fun parse(
+        raw: String,
+        fallbackPanel: String = "",
+        fallbackInsecure: Boolean = false,
+    ): PairingInput {
         val value = raw.trim()
         require(value.isNotEmpty()) { "配对码不能为空" }
         if (value.startsWith("ZPM1~")) return parsePortableCode(value, fallbackPanel)
@@ -18,7 +22,7 @@ object PairingLink {
         return PairingInput(
             panel = normalizePanel(fallbackPanel),
             code = value,
-            insecure = false,
+            insecure = fallbackInsecure,
         )
     }
 

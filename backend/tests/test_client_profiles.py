@@ -109,7 +109,7 @@ def test_profiles_with_real_singbox(client: Any,configured: Any,tmp_path: Any,te
 
 
 def test_phone_device_subscription_uses_android_profile(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
-    """配对 phone 必须拿到 Android TUN profile，不能回退成桌面 mixed inbound。"""
+    """配对 phone 必须拿到 Android TUN profile，不能回退成桌面 mixed inbound."""
     login(client)
     pair = client.post("/api/devices/pair", json={"label": "Android phone"}).json()
     registered = client.post(

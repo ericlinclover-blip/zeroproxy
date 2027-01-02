@@ -965,7 +965,7 @@ _ANDROID_APP_LOCK = threading.Lock()
 
 
 def _android_app_candidate_urls() -> list[str]:
-    """Android APK 候选地址: 与桌面端一样严格绑定当前面板 Release Tag。"""
+    """Android APK 候选地址: 与桌面端一样严格绑定当前面板 Release Tag."""
     explicit = os.environ.get("ZP_ANDROID_APP_URL", "").strip()
     if explicit:
         return [explicit]
@@ -978,7 +978,7 @@ def _android_app_candidate_urls() -> list[str]:
 
 
 def _existing_android_app_archive() -> Path | None:
-    """只读本机已有 APK，不触发网络；更新检查缺资产时不广播新版本。"""
+    """只读本机已有 APK，不触发网络；更新检查缺资产时不广播新版本."""
     cached = Path(config.home()) / "data" / "android-app" / f"ZeroProxy-android-arm64-v{__version__}.apk"
     if _valid_archive(cached, "apk"):
         return cached
@@ -1016,7 +1016,7 @@ def _resolve_android_app_archive() -> Path | None:
 
 @router.get("/api/android-app/download")
 def android_app_download(request: Request, prepare: int = 0) -> Any:  # noqa: ANN401
-    """面板原生 Android 卡片下载入口；prepare 仅返回元数据，不下载大文件。"""
+    """面板原生 Android 卡片下载入口；prepare 仅返回元数据，不下载大文件."""
     state = load_state()
     if not _require_auth(state, request):
         return _err("未登录", 401)
@@ -1041,7 +1041,7 @@ def android_app_download(request: Request, prepare: int = 0) -> Any:  # noqa: AN
 
 @router.get("/c/android/app/latest")
 def android_app_latest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
-    """已配对 Android 设备查询最新 APK 元数据 (Bearer secret 鉴权)。"""
+    """已配对 Android 设备查询最新 APK 元数据 (Bearer secret 鉴权)."""
     secret = _device_secret(request, k)
     state = load_state()
     if not state.get("configured"):
@@ -1067,7 +1067,7 @@ def android_app_latest(device: str, request: Request, k: str = "") -> Any:  # no
 
 @router.get("/c/android/app/manifest")
 def android_app_manifest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
-    """已配对 Android 设备拉取 Ed25519 签名的 Release 清单。"""
+    """已配对 Android 设备拉取 Ed25519 签名的 Release 清单."""
     secret = _device_secret(request, k)
     state = load_state()
     if not state.get("configured"):
@@ -1083,7 +1083,7 @@ def android_app_manifest(device: str, request: Request, k: str = "") -> Any:  # 
 
 @router.get("/c/android/app/download")
 def android_app_device_download(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
-    """已配对 Android 设备下载 APK；身份与桌面自更新接口一致。"""
+    """已配对 Android 设备下载 APK；身份与桌面自更新接口一致."""
     secret = _device_secret(request, k)
     state = load_state()
     if not state.get("configured"):
@@ -1951,7 +1951,7 @@ def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rule
     is_phone = (device or {}).get("kind", "") == "phone"
     sub_state = device_credentials.subscription_state(effective, device)
     if is_phone and share_links.is_singbox_format(fmt):
-        # phone 是原生 Android 设备：必须走 OS-owned TUN profile，不能复用桌面 mixed inbound。
+        # phone 是原生 Android 设备：必须走 OS-owned TUN profile，不能复用桌面 mixed inbound。  # noqa: RUF003
         body = share_links.singbox_android_profile(sub_state, tpl or rules, exit_mode or None)
         media_type = "application/json; charset=utf-8"
     elif is_desktop and fmt in ("singbox-next", "singbox14", "singbox-1.14", "singbox-new"):

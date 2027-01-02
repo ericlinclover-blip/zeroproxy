@@ -49,4 +49,10 @@ class PairingLinkTest {
     fun rejectsForeignDeepLinkScheme() {
         PairingLink.parse("https://pair?panel=https%3A%2F%2Fpanel.example&code=ZP-TEST")
     }
+
+    @Test
+    fun keepsManualTlsFallbackForRawPairingCode() {
+        val input = PairingLink.parse("ZP-TEST", "https://panel.example", fallbackInsecure = true)
+        assertTrue(input.insecure)
+    }
 }

@@ -168,13 +168,13 @@ def find_windows_assets(dist: Path | None = None) -> list[Path]:
 
 
 def find_android_assets(dist: Path | None = None) -> list[Path]:
-    """android/dist 下的 arm64 APK；未构建时返回空列表，不阻断其他 Release asset。"""
+    """android/dist 下的 arm64 APK；未构建时返回空列表，不阻断其他 Release asset."""
     base = dist if dist is not None else ANDROID_DIST
     apk = base / ANDROID_APP_NAME
     return [apk] if apk.is_file() else []
 
 
-def collect_release_assets(
+def collect_release_assets(  # noqa: PLR0913
     agent_version: str,
     *,
     agent_dist: Path | None = None,

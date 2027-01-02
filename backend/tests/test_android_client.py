@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
+from pathlib import Path  # noqa: TC003
 from typing import Any
 
 from conftest import PASSWORD, USERNAME
@@ -13,7 +13,7 @@ def _login(client: Any) -> None:  # noqa: ANN401
     assert response.status_code == 200, response.text  # noqa: PLR2004, S101
 
 
-def _pair_phone(client: Any) -> dict[str, Any]:
+def _pair_phone(client: Any) -> dict[str, Any]:  # noqa: ANN401
     _login(client)
     pair = client.post("/api/devices/pair", json={"label": "Android phone"}).json()
     registered = client.post(
@@ -32,8 +32,9 @@ def _pair_phone(client: Any) -> dict[str, Any]:
 
 
 def test_android_panel_download_requires_auth_and_returns_metadata(
-    client: Any, configured: Any, tmp_path: Path, monkeypatch: Any,
-) -> None:  # noqa: ANN401, ARG001
+    client: Any, configured: Any, tmp_path: Path, monkeypatch: Any,  # noqa: ANN401, ARG001
+) -> None:
+    """The panel Android download endpoint requires login and returns verified metadata."""
     from zeroproxy import __android_app_version__  # noqa: PLC0415
     from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
 
@@ -61,8 +62,9 @@ def test_android_panel_download_requires_auth_and_returns_metadata(
 
 
 def test_android_device_update_endpoints_enforce_secret(
-    client: Any, configured: Any, tmp_path: Path, monkeypatch: Any,
-) -> None:  # noqa: ANN401, ARG001
+    client: Any, configured: Any, tmp_path: Path, monkeypatch: Any,  # noqa: ANN401, ARG001
+) -> None:
+    """Device Android update endpoints enforce bearer-secret authorization."""
     from zeroproxy import __android_app_version__  # noqa: PLC0415
     from zeroproxy.routes import clients as clients_route  # noqa: PLC0415
 
@@ -87,9 +89,9 @@ def test_android_device_update_endpoints_enforce_secret(
     download = client.get(f"/c/android/app/download?device={device['id']}", headers=headers)
     assert download.status_code == 200, download.text  # noqa: PLR2004, S101
     assert download.content.startswith(b"PK\x03\x04")  # noqa: S101
-    assert client.get(
+    assert client.get(  # noqa: S101
         f"/c/android/app/latest?device={device['id']}", headers={"Authorization": "Bearer wrong"},
-    ).status_code == 403  # noqa: PLR2004, S101
-    assert client.get(
+    ).status_code == 403  # noqa: PLR2004
+    assert client.get(  # noqa: S101
         f"/c/android/app/download?device={device['id']}", headers={"Authorization": "Bearer wrong"},
-    ).status_code == 403  # noqa: PLR2004, S101
+    ).status_code == 403  # noqa: PLR2004

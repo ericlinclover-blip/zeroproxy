@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private var updateManifest: JSONObject? = null
     private var updateAsset = ""
     private var updateVersion = ""
+    private var updateManifestVersion = ""
     private var downloadedApk: File? = null
     private var busy = false
 
@@ -154,7 +155,11 @@ class MainActivity : Activity() {
 
     private fun pairFromInput() {
         val input = try {
-            PairingLink.parse(codeInput.text.toString(), panelInput.text.toString())
+            PairingLink.parse(
+                codeInput.text.toString(),
+                panelInput.text.toString(),
+                fallbackInsecure = insecureInput.isChecked,
+            )
         } catch (error: Exception) {
             setStatus("配对信息无效：${error.message}")
             return
@@ -169,6 +174,7 @@ class MainActivity : Activity() {
         panelInput.setText(saved.panel)
         currentProfile = null
         updateManifest = null
+        updateManifestVersion = ""
         downloadedApk = null
         downloadButton.isEnabled = false
         installButton.isEnabled = false
@@ -222,7 +228,8 @@ class MainActivity : Activity() {
             }
             val manifest = http.releaseManifest(current)
             val version = latest.optString("target_version")
-            val result = ReleaseManifestVerifier().verifyManifest(manifest, expectedVersion = version)
+            val manifestVersion = latest.optString("panel_version").ifBlank { version }
+            val result = ReleaseManifestVerifier().verifyManifest(manifest, expectedVersion = manifestVersion)
             if (!result.ok) {
                 updateInfo.text = "更新验签失败：${result.message}"
                 downloadButton.isEnabled = false
@@ -231,6 +238,7 @@ class MainActivity : Activity() {
             updateManifest = manifest
             updateAsset = latest.optString("asset_name")
             updateVersion = version
+            updateManifestVersion = manifestVersion
             downloadedApk = null
             installButton.isEnabled = false
             updateInfo.text = "发现 v$version，Manifest Ed25519 验签通过"
@@ -252,7 +260,7 @@ class MainActivity : Activity() {
                 manifest,
                 updateAsset,
                 destination,
-                expectedVersion = updateVersion,
+                expectedVersion = updateManifestVersion,
             )
             if (!result.ok) {
                 destination.delete()

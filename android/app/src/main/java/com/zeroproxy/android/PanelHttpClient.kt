@@ -44,7 +44,7 @@ class PanelHttpClient(private val context: Context) {
             .put("os", "Android")
             .put("version", APP_VERSION)
             .toString()
-        val response = request(input.panel, "/c/pair", body, null, false)
+        val response = request(input.panel, "/c/pair", body, null, false, input.insecure)
         val json = response.jsonObject()
         DeviceCredentials(
             panel = input.panel,
@@ -150,8 +150,9 @@ class PanelHttpClient(private val context: Context) {
         body: String?,
         credentials: DeviceCredentials?,
         authenticated: Boolean,
+        insecure: Boolean = false,
     ): HttpResponse = withDirectNetwork {
-        val connection = openConnection(panel + path, if (body == null) "GET" else "POST", body, credentials, authenticated)
+        val connection = openConnection(panel + path, if (body == null) "GET" else "POST", body, credentials, authenticated, insecure)
         try {
             val status = connection.responseCode
             val responseBody = (if (status in 200..299) connection.inputStream else connection.errorStream)
@@ -169,6 +170,7 @@ class PanelHttpClient(private val context: Context) {
         body: String?,
         credentials: DeviceCredentials?,
         authenticated: Boolean,
+        insecure: Boolean = false,
     ): HttpURLConnection {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.requestMethod = method
@@ -187,7 +189,7 @@ class PanelHttpClient(private val context: Context) {
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
         }
-        if (credentials?.insecure == true && connection is HttpsURLConnection) {
+        if ((credentials?.insecure == true || insecure) && connection is HttpsURLConnection) {
             val trustAll = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
                 override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) = Unit
