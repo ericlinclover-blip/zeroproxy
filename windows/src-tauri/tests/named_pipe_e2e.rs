@@ -162,11 +162,8 @@ fn windows_named_pipe_overlapped_impersonation_535_and_concurrent_rw() {
             assert!(n > 0);
             reader.push(&buf[..n]);
         }
-        win_pipe::cancel_io_ex(server_pipe);
-        unsafe {
-            DisconnectNamedPipe(server_pipe);
-            CloseHandle(server_pipe);
-        }
+        // 不在此关闭服务端句柄：客户端读线程可能尚未消费完最后一批帧。
+        // 关闭由主线程在收到全部应答与事件后完成，避免提前触发 ERROR_BROKEN_PIPE。
     });
 
     // 5. P0-04: 客户端起 read_loop 阻塞于 overlapped_read, 同时主线程在**同一句柄**并发写 10 帧
@@ -221,11 +218,15 @@ fn windows_named_pipe_overlapped_impersonation_535_and_concurrent_rw() {
 
     // 6. P0-04: 关闭前 CancelIoEx 唤醒阻塞中的 read_thread, 不调用客户端非法 API DisconnectNamedPipe
     win_pipe::cancel_io_ex(client_pipe);
+    server_handle.join().expect("服务端线程应正常退出");
     unsafe {
+        DisconnectNamedPipe(server_pipe);
+        CloseHandle(server_pipe);
         CloseHandle(client_pipe);
     }
 
-    server_handle.join().expect("服务端线程应正常退出");
-    read_thread.join().expect("客户端读线程应被 CancelIoEx 正常唤醒退出");
+    read_thread
+        .join()
+        .expect("客户端读线程应被 CancelIoEx 正常唤醒退出");
     assert!(server_sid_ok.load(Ordering::SeqCst));
 }
