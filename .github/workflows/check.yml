@@ -298,11 +298,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v1
+      - uses: android-actions/setup-android@v4
         with:
-          android-sdk-api-level: '35'
-          android-sdk-build-tools: '35.0.0'
-          android-sdk-platform-tools: '35.0.0'
+          # v4 直接使用 Node 24；v1 在 GitHub 的 Node 24 runner 上会在
+          # ERR_CRYPTO_HASH_UPDATE_FAILED 中退出，因此 explicit 安装 SDK 35 组件。
+          packages: 'platform-tools build-tools;35.0.0 platform;35'
       - name: Verify pinned libbox AAR
         run: bash ensure_libbox.sh
         working-directory: android
