@@ -302,7 +302,7 @@ jobs:
         with:
           # v4 直接使用 Node 24；v1 在 GitHub 的 Node 24 runner 上会在
           # ERR_CRYPTO_HASH_UPDATE_FAILED 中退出，因此 explicit 安装 SDK 35 组件。
-          packages: 'platform-tools build-tools;35.0.0 platform;35'
+          packages: 'platform-tools build-tools;35.0.0 platforms;android-35'
       - name: Verify pinned libbox AAR
         run: bash ensure_libbox.sh
         working-directory: android
