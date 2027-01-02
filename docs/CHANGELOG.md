@@ -6206,3 +6206,9 @@ Hysteria 2 服务端与链式 QUIC 内层统一启用 2:5 大流控接收窗口�
 - **CI 收尾**: 同步 `uv` 生成的运行时/开发依赖锁文件，并让 CI 以既有锁文件作为约束，避免上游新版本单独触发漂移；Windows 命名管道测试在客户端收到全部应答与事件后再关闭服务端句柄，避免提前关闭造成的读线程断连竞态。
 - **测试**: 本地全量 pytest `1119 passed, 17 skipped`；升级模拟 `55` 个成功断言、`0` 个失败断言；Ruff、mypy、Go、Shellcheck、版本锚点与清单校验通过。
 - **版本**: 面板 5.8.2 → **5.8.3**；Mac 客户端 **1.3.24**、Windows 客户端 **1.0.16**、路由器脚本 **1.4.73**、zpcore **1.4.5** 不变。
+
+### 8.245 v5.8.4: 原生 Android MVP 分发与配对、自更新校验修复 (2027-01-03)
+- **Android 分发**: 新增原生 Kotlin + VpnService + libbox MVP、arm64 APK 下载卡片、配对二维码和设备更新接口；正式 APK 使用本机 keystore 签名，Ed25519 Release manifest 与平台签名独立验签。
+- **配对与更新**: 修复初次配对自签名 TLS 参数传递、手动配对码保留 insecure 选择，以及 Android 自更新按面板 Release `panel_version` 校验 manifest。
+- **工程门禁**: 统一本地与 CI 的 libbox 钉版、JDK 17 构建入口，并清理后端 Ruff 检查。
+- **版本**: 面板 5.8.3 → **5.8.4**；Android 客户端保持 **0.1.0**；Mac、Windows、路由器脚本和 zpcore 版本不变。

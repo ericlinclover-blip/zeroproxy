@@ -1,6 +1,6 @@
 # ZeroProxy
 
-当前面板版本：**v5.8.3**（维护升级：统一 Xray/Hysteria 钉版来源、修复 SQLite/JSON 同 mtime 状态回读与多服务配置回滚测试、修正升级模拟签名清单及文档漂移；Mac `1.3.24`、Windows `1.0.16`、路由器脚本 `1.4.73`、zpcore `1.4.5` 版本不变。详见 CHANGELOG §8.244；版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.8.4**（原生 Android MVP 分发、配对与自更新校验修复；Mac `1.3.24`、Windows `1.0.16`、路由器脚本 `1.4.73`、zpcore `1.4.5` 版本不变。详见 CHANGELOG §8.245；版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
 AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [功能映射与验证入口](docs/FEATURE_MAP.md)。
 
