@@ -2639,6 +2639,28 @@ export const DICT = Object.freeze({
   "切换多落地策略?": "Switch multi-landing strategy?",
   "切换并应用": "Switch & apply",
   "本机已开启链式落地端，修改伪装 SNI 后需到各入口服务器重新配对。": "Exit server is enabled here; changing the masking SNI requires re-pairing connected entry servers.",
+  // ---- Native Android panel card (2027-01-02) ----
+  "Android 安装包信息暂不可用，请稍后重试": "Android installer metadata is temporarily unavailable; please retry later",
+  "原生 APK · VpnService · 官方 libbox": "Native APK · VpnService · official libbox",
+  "下载并安装后，在 ZeroProxy for Android 中生成一次性配对码；第三方 sing-box 入口仍保留在下方。": "Download and install the app, then generate a one-time pairing code in ZeroProxy for Android; third-party sing-box entry remains below.",
+  "APK 安装信息": "APK installer information",
+  "版本": "Version",
+  "大小": "Size",
+  "SHA-256 校验": "SHA-256 verification",
+  "下载后核对 APK SHA-256，并由 Ed25519 发布清单验签。": "After download, verify the APK SHA-256 and the Ed25519 release manifest.",
+  "正在读取安装包信息…": "Loading installer information…",
+  "Android 安装包暂未发布，请先生成正式签名包。": "The Android installer has not been published; generate a signed release package first.",
+  "下载 Android APK": "Download Android APK",
+  "刷新 Android 配对码": "Refresh Android pairing code",
+  "生成 Android 配对码": "Generate Android pairing code",
+  "扫码配对": "Scan to pair",
+  "一次性配对通道（30 分钟内有效）：安装后打开 ZeroProxy for Android，点击「扫码配对」或粘贴配对码；绑定后本页自动更新。": "One-time pairing channel (valid for 30 minutes): after installation, open ZeroProxy for Android, tap Scan to pair or paste the code; this page updates after pairing.",
+  "提示：先下载并安装 APK，再生成一次性配对码；下方第三方客户端仍可直接导入订阅。": "Tip: download and install the APK, then generate a one-time pairing code; third-party clients below can still import subscriptions directly.",
+  "已绑定第三方手机设备": "Paired third-party phones",
+  "生成 Android 配对信息失败": "Failed to generate Android pairing info",
+  "Android 配对码已过期，请重新生成": "Android pairing code expired; please generate a new one",
+  "ZeroProxy for Android · 配对二维码": "ZeroProxy for Android · Pairing QR code",
+  "用原生客户端扫码，或在 App 内粘贴配对码": "Scan with the native client, or paste the pairing code in the app",
 });
 
 export const PATTERNS = Object.freeze([

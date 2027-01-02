@@ -1081,3 +1081,34 @@ dialog.modal-mask::backdrop { background: transparent; }
   border-radius: 10px;
   background: var(--bg-soft);
 }
+
+/* 原生 Android APK 信息：摘要与完整校验值都留在卡片内，不依赖外部链接。 */
+.android-app-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+.android-app-meta > div { min-width: 0; }
+.android-app-meta span {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.android-app-meta b { font-size: 13px; }
+.android-app-check { grid-column: 1 / -1; }
+.android-app-check code {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  line-height: 1.45;
+}
+@media (max-width: 560px) {
+  .android-app-meta { grid-template-columns: 1fr; }
+  .android-app-check { grid-column: auto; }
+}

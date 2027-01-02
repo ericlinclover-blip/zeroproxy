@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 from .. import __android_app_version__, __mac_app_version__, __version__, __windows_app_version__, update  # noqa: TID252
 from .common import *  # noqa: F403
-from .panel import _dashboard_body, _landing_body
+from .panel import _dashboard_body, _landing_body, _qr_response
 
 # ---------------------------------------------------------------- 客户端设备
 #
@@ -208,6 +208,23 @@ def device_pair(payload: DevicePairIn, request: Request) -> Any:  # noqa: ANN401
             "insecure": mac["insecure"],
             "ttl": devices.PAIR_TTL,
         }
+
+
+@router.get("/api/devices/pair/{code}/qr")
+def device_pair_qr(code: str, request: Request, size: int = 8, img: str = "png") -> Any:  # noqa: ANN401
+    """Android 原生卡片的配对二维码；内容是零参数 deep link，不泄漏设备 secret。."""
+    with config.locked():
+        state = load_state()
+        if not _require_auth(state, request):
+            return _err("未登录", 401)
+        if not state["configured"]:
+            return _err("面板尚未初始化", 409)
+        entry = devices.pair_code_live(state, code)
+        if entry is None:
+            return _err("配对码无效或已过期，请重新生成", 404)  # noqa: RUF001
+        base = share_links.panel_base_url(request, state)
+        bundle = _mac_connect_bundle(state, base, entry["code"], int(entry["expires_at"]))
+    return _qr_response(bundle["deep_link"], size=size, img=img)
 
 
 @router.get("/api/devices/pair/{code}/profile")

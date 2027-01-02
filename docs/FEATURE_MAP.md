@@ -101,8 +101,8 @@
 | 组件 | 锚点 | 测试 |
 |---|---|---|
 | 内环与骨架 | `android/FEATURE_MAP.md`、`android/check.sh`、`android/check.js`、`android/app/` | `./android/check.sh offline` / `online` / `build`；当前骨架已构建成功 |
-| phone Android 分流配置 | 后端 `routes/clients.py §_client_subscription`、`share_links.py §singbox_mobile_profile` | `backend/tests/test_client_profiles.py` 扩展，待实现 |
-| 原生 APK 与面板卡片 | `android/app/`、`backend/static/app/views/clients.js`、`backend/zeroproxy/routes/clients.py` | Android unit test、前端行为测试、面板截图，待实现 |
+| phone Android 分流配置 | 后端 `routes/clients.py §_client_subscription`、`share_links.py §singbox_mobile_profile` | `backend/tests/test_client_profiles.py`：phone + Android 返回 mobile TUN profile，桌面分支保留 |
+| 原生 APK 与面板卡片 | `android/app/`、`backend/static/app/views/clients.js`、`backend/zeroproxy/routes/clients.py` | `test_android_panel_card.py`、`test_android_client.py`、i18n 守卫；面板截图待终验 |
 | CI 与 Release asset | `.github/workflows/check.yml`、`scripts/release.py` | CI android job，待实现 |
 
 ## 3. 版本与发布锚点

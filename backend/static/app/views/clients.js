@@ -21,6 +21,11 @@ let macPairInfo = null;   // 刚生成的 Mac 零参数配对信息 (Deep Link /
 let winPairInfo = null;   // 刚生成的 Windows 零参数配对信息 (同上)
 let macPairBaseline = 0;  // 生成 Mac 配对码时已绑定的 Mac 数量
 let winPairBaseline = 0;  // 生成 Windows 配对码时已绑定的 Windows 数量
+let androidPairInfo = null; // 原生 Android 一次性配对信息
+let androidAppInfo = null;  // APK metadata，仅在手机页惰性读取
+let androidAppError = "";
+let androidAppLoading = false;
+let androidAppRequested = false;
 let busy = false;         // 生成命令 / 切换开关期间禁用按钮
 let syncTimers = {};      // device_id -> 轮询定时器
 const syncGenerations = {};
@@ -90,10 +95,31 @@ export function withSubExitDeep(deep) {
 }
 
 let diagnosticTimer, diagnosticPolling = false;
+
+/** 手机页进入时惰性读取 APK metadata；失败不阻断第三方订阅入口。 */
+async function ensureAndroidAppInfo(force = false) {
+  if (androidAppLoading || (androidAppRequested && !force)) return;
+  androidAppRequested = true;
+  androidAppLoading = true;
+  androidAppError = "";
+  bodySignature = "";
+  try {
+    androidAppInfo = await api("/api/android-app/download?prepare=1");
+  } catch (e) {
+    androidAppInfo = null;
+    androidAppError = e?.message || "Android 安装包信息暂不可用，请稍后重试";
+  } finally {
+    androidAppLoading = false;
+    bodySignature = "";
+    if (tab === "phone" && S.dash) renderClients(S.dash);
+  }
+}
+
 export function renderClients(dash) {
   scheduleDiagnostics();
   const box = $("#client-body");
   if (!box || !dash) return;
+  if (tab === "phone") ensureAndroidAppInfo();
   const dev = dash.devices || { items: [], count: 0, online: 0, on: 0 };
   const routers = dev.items.filter((d) => d.kind === "router");
 
@@ -149,6 +175,10 @@ export function renderClients(dash) {
     currentSubExit(),
     macPairInfo?.code || "",
     winPairInfo?.code || "",
+    androidPairInfo?.code || "",
+    androidAppLoading ? "loading" : "",
+    androidAppError,
+    androidAppInfo ? [androidAppInfo.version, androidAppInfo.size, androidAppInfo.sha256] : "",
     desktops.map((d) => [d.id, d.name, d.online, d.actual, d.version, d.template || "", d.exit_mode || "", Boolean(d.credentials_independent)]),
     phones.map((d) => [d.id, d.name, d.online, d.actual, d.version, d.template || "", d.exit_mode || "", Boolean(d.credentials_independent)]),
   ]);
@@ -678,6 +708,7 @@ export const CLIENT_APPS = [
 const CLIENT_FORMATS = { base64: "通用订阅 · Base64", clash: "Clash YAML", singbox: "sing-box JSON" };
 const _IS_WINDOWS = (d) => /windows/i.test(d.os || "");
 const _IS_MAC = (d) => /mac/i.test(d.os || "") || /darwin/i.test(d.os || "");
+const _IS_ANDROID = (d) => /android/i.test(d.os || "");
 
 function pairedDeviceRow(d, fallbackLabel) {
   const statusCls = d.online && d.actual ? "ok" : d.online ? "warn" : "other";
@@ -770,6 +801,53 @@ function windowsNativeCard(desktops) {
     ${pairedHtml}
   </div>`;
 }
+
+function formatAndroidSize(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes <= 0) return "—";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.ceil(bytes / 1024))} KB`;
+}
+
+function androidNativeCard(phones) {
+  const androids = (phones || []).filter((d) => _IS_ANDROID(d));
+  const activePair = androidPairInfo && androidPairInfo.expires_at * 1000 > Date.now() ? androidPairInfo : null;
+  const info = androidAppInfo;
+  const pairedHtml = androids.length
+    ? `<div class="mac-paired-list mt-2">${androids.map((d) => pairedDeviceRow(d, "Android")).join("")}</div>`
+    : "";
+  const status = info
+    ? "下载后核对 APK SHA-256，并由 Ed25519 发布清单验签。"
+    : androidAppLoading
+      ? "正在读取安装包信息…"
+      : androidAppError || "Android 安装包暂未发布，请先生成正式签名包。";
+  return `<div class="cmd-card mac-hero-card mb-3" id="android-native-card">
+    <div class="mac-hero-head">
+      <div class="mac-hero-brand">
+        <span class="mac-hero-mark" aria-hidden="true">Z</span>
+        <div>
+          <div class="mac-hero-title"><b>ZeroProxy for Android</b><span class="mac-hero-badge">Android 8+ · arm64</span></div>
+          <div class="muted fs-xs">原生 APK · VpnService · 官方 libbox</div>
+        </div>
+      </div>
+    </div>
+    <p class="muted fs-sm mt-2">下载并安装后，在 ZeroProxy for Android 中生成一次性配对码；第三方 sing-box 入口仍保留在下方。</p>
+    <div class="android-app-meta" aria-label="APK 安装信息">
+      <div><span>版本</span><b>${info ? `v${esc(info.version)}` : "—"}</b></div>
+      <div><span>大小</span><b>${info ? esc(formatAndroidSize(info.size)) : "—"}</b></div>
+      <div class="android-app-check"><span>SHA-256 校验</span><code class="mono">${info ? esc(info.sha256) : "—"}</code></div>
+    </div>
+    <div class="muted fs-xs mt-2" role="status">${esc(status)}</div>
+    <div class="mini-actions mt-2">
+      <a class="btn primary small" id="btn-android-download" href="/api/android-app/download" download="ZeroProxy-android-arm64.apk"><svg class="btn-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载 Android APK</span></a>
+      <button type="button" class="btn ghost small" id="btn-android-pair">${activePair ? "刷新 Android 配对码" : "生成 Android 配对码"}</button>
+      ${activePair ? `<button type="button" class="btn ghost small" id="btn-android-qr">扫码配对</button><button type="button" class="btn ghost small" data-copy-cmd="${escAttr(activePair.connect_code)}">复制配对码</button>` : ""}
+      ${!info && !androidAppLoading ? `<button type="button" class="btn ghost small" id="btn-android-retry">重试</button>` : ""}
+    </div>
+    ${activePair ? `<div class="cmd-box mt-2"><code class="mono">${esc(activePair.connect_code)}</code></div><div class="muted fs-xs mt-2">一次性配对通道（30 分钟内有效）：安装后打开 ZeroProxy for Android，点击「扫码配对」或粘贴配对码；绑定后本页自动更新。</div>` : `<div class="muted fs-xs mt-2">提示：先下载并安装 APK，再生成一次性配对码；下方第三方客户端仍可直接导入订阅。</div>`}
+    ${pairedHtml}
+  </div>`;
+}
 function extraPairedCard(list, title, fallbackLabel) {
   if (!list.length) return "";
   return `<div class="cmd-card mb-3">
@@ -793,15 +871,17 @@ function chainExitCallout(dash) {
 function mobileTab(dash, kind, desktops = [], phones = []) {
   const macBanner = kind === "desktop" ? macNativeCard(desktops) : "";
   const windowsBanner = kind === "desktop" ? windowsNativeCard(desktops) : "";
+  const androidBanner = kind === "phone" ? androidNativeCard(phones) : "";
   const otherDesktops = kind === "desktop" ? desktops.filter((d) => !_IS_MAC(d) && !_IS_WINDOWS(d)) : [];
+  const otherPhones = kind === "phone" ? phones.filter((d) => !_IS_ANDROID(d)) : [];
   const extraCard = kind === "desktop"
     ? extraPairedCard(otherDesktops, "其他已绑定电脑", "电脑")
-    : extraPairedCard(phones, "已绑定手机设备", "手机");
+    : extraPairedCard(otherPhones, "已绑定第三方手机设备", "手机");
   const chainTip = chainExitCallout(dash);
   const thirdPartyTitle = kind === "desktop"
     ? `<div class="client-hint">第三方电脑客户端：按应用选择对应格式。官方 Mac / Windows 客户端请用上方入口，不必再导入订阅。</div>`
     : `<div class="client-hint">选择正在使用的客户端，导入对应格式。面板变更后需在客户端更新并应用订阅；面板无法确认外部客户端是否在线。</div>`;
-  return `${macBanner}${windowsBanner}${extraCard}${chainTip}${thirdPartyTitle}
+  return `${macBanner}${windowsBanner}${androidBanner}${extraCard}${chainTip}${thirdPartyTitle}
   <div class="dev-grid client-app-grid">${CLIENT_APPS.filter((app) => app.kind === kind).map((app) => {
     const url = withSubExit(dash.subscription_formats?.[app.profile || app.format] || "");
     const deep = withSubExitDeep(dash.deep_links?.[app.importKey] || "");
@@ -863,6 +943,25 @@ function bind(dash, routers) {
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       downloadDesktopInstaller(macIntelDlBtn, "ZeroProxy-macOS-amd64.dmg");
+    };
+  }
+  const androidPairBtn = $("#btn-android-pair");
+  if (androidPairBtn) androidPairBtn.onclick = makeAndroidPairCode;
+  const androidQrBtn = $("#btn-android-qr");
+  if (androidQrBtn) androidQrBtn.onclick = showAndroidPairQr;
+  const androidRetryBtn = $("#btn-android-retry");
+  if (androidRetryBtn) {
+    androidRetryBtn.onclick = () => {
+      ensureAndroidAppInfo(true);
+      if (S.dash) renderClients(S.dash);
+    };
+  }
+  const androidDlBtn = $("#btn-android-download");
+  if (androidDlBtn) {
+    androidDlBtn.onclick = (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      downloadDesktopInstaller(androidDlBtn, "ZeroProxy-android-arm64.apk");
     };
   }
   document.querySelectorAll("[data-sub-exit-inline]").forEach((el) => {
@@ -1096,6 +1195,41 @@ async function connectWindowsApp() {
   } finally {
     busy = false;
   }
+}
+
+async function makeAndroidPairCode() {
+  if (busy) return;
+  busy = true;
+  try {
+    androidPairInfo = await api("/api/devices/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "Android" }),
+    });
+    bodySignature = "";
+    renderClients(S.dash);
+  } catch (e) {
+    toast(e.message || "生成 Android 配对信息失败");
+  } finally {
+    busy = false;
+  }
+}
+
+function showAndroidPairQr() {
+  const pair = androidPairInfo;
+  if (!pair || pair.expires_at * 1000 <= Date.now()) {
+    toast("Android 配对码已过期，请重新生成");
+    return;
+  }
+  const code = encodeURIComponent(pair.code);
+  openQr({
+    title: "ZeroProxy for Android · 配对二维码",
+    sub: "用原生客户端扫码，或在 App 内粘贴配对码",
+    link: pair.deep_link || pair.url || "",
+    svg: `/api/devices/pair/${code}/qr?img=svg`,
+    png: `/api/devices/pair/${code}/qr?size=8`,
+    file: "zeroproxy-android-pair.png",
+  });
 }
 
 async function makePairCode() {
