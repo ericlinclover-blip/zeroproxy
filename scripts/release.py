@@ -39,7 +39,9 @@ ROUTER_CLIENT = ROOT / "backend" / "zeroproxy" / "router_client.py"
 VERSION_JSON = ROOT / "version.json"
 MAC_DIST = ROOT / "macos" / "dist"
 WINDOWS_DIST = ROOT / "windows" / "dist"
+ANDROID_DIST = ROOT / "android" / "dist"
 WINDOWS_APP_NAME = "ZeroProxy-windows-x64.exe"
+ANDROID_APP_NAME = "ZeroProxy-android-arm64.apk"
 #: 维护者 Ed25519 私钥 (本机 0600, 永不进仓库) 与 key_id (与 release_signing.TRUSTED_KEYS 对齐)。
 SIGNING_KEY = Path.home() / ".zeroproxy-signing" / "zp-release-2026-01.pem"
 SIGNING_KEY_ID = "zp-release-2026-01"
@@ -165,18 +167,26 @@ def find_windows_assets(dist: Path | None = None) -> list[Path]:
     return [exe] if exe.is_file() else []
 
 
+def find_android_assets(dist: Path | None = None) -> list[Path]:
+    """android/dist 下的 arm64 APK；未构建时返回空列表，不阻断其他 Release asset。"""
+    base = dist if dist is not None else ANDROID_DIST
+    apk = base / ANDROID_APP_NAME
+    return [apk] if apk.is_file() else []
+
+
 def collect_release_assets(
     agent_version: str,
     *,
     agent_dist: Path | None = None,
     mac_dist: Path | None = None,
     windows_dist: Path | None = None,
+    android_dist: Path | None = None,
     sha256sums: Path | None = None,
 ) -> tuple[list[Path], list[str]]:
     """收集一次 Release 要上传的全部资产 + 缺失告警 (缺哪类都只告警不抛错)。.
 
     资产 = zpcore 当前 agent 版本各档 .gz + macos/dist 的 dmg/zip +
-    windows/dist 的 exe + 仓库根 SHA256SUMS (有真实制品时才带清单)。
+    windows/dist 的 exe + android/dist 的 arm64 APK + 仓库根 SHA256SUMS (有真实制品时才带清单)。
     """
     warnings: list[str] = []
     agent = find_agent_assets(agent_version, agent_dist)
@@ -194,7 +204,10 @@ def collect_release_assets(
             f"windows/dist 下没有 {WINDOWS_APP_NAME} —— "
             "跳过 Windows 安装包 (不从旧 Release 硬凑); 不阻塞发布。",
         )
-    assets = [*agent, *mac, *win]
+    android = find_android_assets(android_dist)
+    if not android:
+        warnings.append(f"android/dist 下没有 {ANDROID_APP_NAME} —— 跳过 Android APK; 不阻塞发布。")
+    assets = [*agent, *mac, *win, *android]
     if not assets:
         return [], warnings
     sums = sha256sums if sha256sums is not None else MANIFEST

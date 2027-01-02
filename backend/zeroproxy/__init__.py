@@ -10,3 +10,5 @@ __mac_app_version__ = "1.3.24"
 #: 锚点: windows/src-tauri/Cargo.toml [package].version 与 tauri.conf.json version
 #: (sync_versions.py --check 守卫; 客户端自报走 CARGO_PKG_VERSION, 同源)。
 __windows_app_version__ = "1.0.16"
+#: Android 客户端初始版本。新增锚点不 bump 现有面板/Mac/Windows 版本。
+__android_app_version__ = "0.1.0"

@@ -17,7 +17,7 @@ from urllib.request import urlopen
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-from .. import __mac_app_version__, __version__, __windows_app_version__, update  # noqa: TID252
+from .. import __android_app_version__, __mac_app_version__, __version__, __windows_app_version__, update  # noqa: TID252
 from .common import *  # noqa: F403
 from .panel import _dashboard_body, _landing_body
 
@@ -269,6 +269,8 @@ def _valid_archive(path: Path, fmt: str) -> bool:
             return fh.read(4) == b"PK\x03\x04"
         if fmt == "exe":
             return fh.read(2) == b"MZ"
+        if fmt == "apk":
+            return fh.read(4) == b"PK\x03\x04"
         fh.seek(-_UDIF_TRAILER_SIZE, os.SEEK_END)
         return fh.read(4) == b"koly"
 
@@ -661,7 +663,11 @@ def _desktop_update_ready(
     """判定桌面端新版本安装包与签名清单是否已完整就绪 (未就绪绝不向客户端弹窗提示更新)。."""
     from zeroproxy import release_signing  # noqa: PLC0415
 
-    if kind == "mac":
+    if kind == "android":
+        subdir = "android-app"
+        asset_name = _ANDROID_APP_NAME
+        archive = _existing_android_app_archive()
+    elif kind == "mac":
         safe_arch = arch if arch in _MAC_APP_ARCHS else "arm64"
         subdir = "mac-app"
         asset_name = f"ZeroProxy-macOS-{safe_arch}.zip"
@@ -933,6 +939,148 @@ def windows_app_device_download(device: str, request: Request, k: str = "") -> A
         str(archive),
         media_type="application/vnd.microsoft.portable-executable",
         filename=_WINDOWS_APP_NAME,
+        headers={"cache-control": "private, max-age=300"},
+    )
+
+
+_ANDROID_APP_NAME = "ZeroProxy-android-arm64.apk"
+_ANDROID_APP_LOCK = threading.Lock()
+
+
+def _android_app_candidate_urls() -> list[str]:
+    """Android APK 候选地址: 与桌面端一样严格绑定当前面板 Release Tag。"""
+    explicit = os.environ.get("ZP_ANDROID_APP_URL", "").strip()
+    if explicit:
+        return [explicit]
+    repo = os.environ.get("ZP_REPO", update.DEFAULT_REPO).strip() or "ericlinclover-blip/zeroproxy"
+    base_release = f"https://github.com/{repo}/releases"
+    return [
+        f"{base_release}/download/v{__version__}/{_ANDROID_APP_NAME}",
+        f"https://github.i3.pub/{base_release}/download/v{__version__}/{_ANDROID_APP_NAME}",
+    ]
+
+
+def _existing_android_app_archive() -> Path | None:
+    """只读本机已有 APK，不触发网络；更新检查缺资产时不广播新版本。"""
+    cached = Path(config.home()) / "data" / "android-app" / f"ZeroProxy-android-arm64-v{__version__}.apk"
+    if _valid_archive(cached, "apk"):
+        return cached
+    repo_dist = Path(__file__).resolve().parents[3] / "android" / "dist" / _ANDROID_APP_NAME
+    if _valid_archive(repo_dist, "apk"):
+        return repo_dist
+    return None
+
+
+def _resolve_android_app_archive() -> Path | None:
+    """Locate or lazily fetch+cache the signed arm64 Android APK."""
+    repo_dist = Path(__file__).resolve().parents[3] / "android" / "dist" / _ANDROID_APP_NAME
+    if _valid_archive(repo_dist, "apk"):
+        return repo_dist
+    cache_dir = Path(config.home()) / "data" / "android-app"
+    cached = cache_dir / f"ZeroProxy-android-arm64-v{__version__}.apk"
+    if _valid_archive(cached, "apk") and _cached_archive_usable("android-app", _ANDROID_APP_NAME, cached):
+        return cached
+    with _ANDROID_APP_LOCK:
+        if _valid_archive(cached, "apk") and _cached_archive_usable("android-app", _ANDROID_APP_NAME, cached):
+            return cached
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        winner = _download_archive_race(_android_app_candidate_urls(), cached, "apk")
+        if winner is not None:
+            ok, _reason, manifest = update.verify_release_asset(
+                winner, _ANDROID_APP_NAME, cached, expected_version=__version__,
+            )
+            if not ok:
+                cached.unlink(missing_ok=True)
+                return None
+            _save_cached_manifest(cache_dir, manifest)
+            return cached
+    return None
+
+
+@router.get("/api/android-app/download")
+def android_app_download(request: Request, prepare: int = 0) -> Any:  # noqa: ANN401
+    """面板原生 Android 卡片下载入口；prepare 仅返回元数据，不下载大文件。"""
+    state = load_state()
+    if not _require_auth(state, request):
+        return _err("未登录", 401)
+    archive = _resolve_android_app_archive()
+    if archive is None:
+        return _err("Android 客户端安装包暂未发布到服务器，请先生成并发布 APK。", 404)  # noqa: RUF001
+    if prepare:
+        return {
+            "ready": True,
+            "version": __android_app_version__,
+            "filename": _ANDROID_APP_NAME,
+            "size": archive.stat().st_size,
+            "sha256": _cached_archive_sha256(archive),
+        }
+    return FileResponse(
+        str(archive),
+        media_type="application/vnd.android.package-archive",
+        filename=_ANDROID_APP_NAME,
+        headers={"cache-control": "private, max-age=300"},
+    )
+
+
+@router.get("/c/android/app/latest")
+def android_app_latest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
+    """已配对 Android 设备查询最新 APK 元数据 (Bearer secret 鉴权)。"""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    ready, archive, manifest, reason = _desktop_update_ready("android", state=state)
+    return {
+        "ready": ready,
+        "version": __android_app_version__ if ready else "",
+        "target_version": __android_app_version__,
+        "panel_version": __version__,
+        "download_path": "/c/android/app/download",
+        "manifest_path": "/c/android/app/manifest",
+        "asset_name": _ANDROID_APP_NAME,
+        "sha256": _cached_archive_sha256(archive),
+        "manifest": manifest if ready else None,
+        "signing_mode": update.signing_mode(state),
+        "reason": reason,
+    }
+
+
+@router.get("/c/android/app/manifest")
+def android_app_manifest(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
+    """已配对 Android 设备拉取 Ed25519 签名的 Release 清单。"""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    manifest = _fetch_release_manifest_for_client("android-app", _android_app_candidate_urls())
+    if manifest is None:
+        return _err("发布签名清单 (manifest.json) 暂不可用或验签未通过。", 404)
+    return manifest
+
+
+@router.get("/c/android/app/download")
+def android_app_device_download(device: str, request: Request, k: str = "") -> Any:  # noqa: ANN401
+    """已配对 Android 设备下载 APK；身份与桌面自更新接口一致。"""
+    secret = _device_secret(request, k)
+    state = load_state()
+    if not state.get("configured"):
+        return _err("面板尚未初始化", 409)
+    dev = devices.find(state, device) or {}
+    if not devices.check_secret(dev, secret):
+        return _err("设备凭据无效", 403)
+    archive = _resolve_android_app_archive()
+    if archive is None:
+        return _err("Android 客户端更新包暂未就绪。", 404)
+    return FileResponse(
+        str(archive),
+        media_type="application/vnd.android.package-archive",
+        filename=_ANDROID_APP_NAME,
         headers={"cache-control": "private, max-age=300"},
     )
 
@@ -1783,8 +1931,13 @@ def _client_subscription(device_id: Any, request: Any, k: Any, format: Any, rule
         fmt = "clash"
     is_router = (device or {}).get("kind", "router") == "router"
     is_desktop = (device or {}).get("kind", "") == "desktop"
+    is_phone = (device or {}).get("kind", "") == "phone"
     sub_state = device_credentials.subscription_state(effective, device)
-    if is_desktop and fmt in ("singbox-next", "singbox14", "singbox-1.14", "singbox-new"):
+    if is_phone and share_links.is_singbox_format(fmt):
+        # phone 是原生 Android 设备：必须走 OS-owned TUN profile，不能复用桌面 mixed inbound。
+        body = share_links.singbox_android_profile(sub_state, tpl or rules, exit_mode or None)
+        media_type = "application/json; charset=utf-8"
+    elif is_desktop and fmt in ("singbox-next", "singbox14", "singbox-1.14", "singbox-new"):
         body = share_links.singbox_desktop_profile(sub_state, tpl or rules, exit_mode or None)
         media_type = "application/json; charset=utf-8"
     else:

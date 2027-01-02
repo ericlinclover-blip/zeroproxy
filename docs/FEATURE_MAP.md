@@ -107,7 +107,7 @@
 
 ## 3. 版本与发布锚点
 
-**单一来源: 仓库根 `version.json`**（panel / mac_app / windows_app / client_script / agent 五键）。
+**单一来源: 仓库根 `version.json`**（panel / mac_app / windows_app / android_app / client_script / agent 六键）。
 同步: `python3 scripts/sync_versions.py --write`；校验: `--check`（不一致非 0 退出），
 由 `backend/tests/test_version_sources.py` 纳入 CI 门禁。发布入口
 `scripts/bump_version.py` 已改为「改 version.json → 同步全部锚点 → 重建 SHA256SUMS」。
@@ -117,6 +117,7 @@
 |---|---|---|---|
 | 面板版本 `__version__` | `backend/zeroproxy/__init__.py` | ✓ panel | test_version_sources + CHANGELOG 对账（test_devices.py） |
 | Mac 版本 `__mac_app_version__` | `__init__.py` | ✓ mac_app | test_version_sources + test_mac_client.py（双守卫） |
+| Android 版本 `__android_app_version__` | `__init__.py` / `android/app/build.gradle.kts` | ✓ android_app | test_version_sources |
 | Swift `appVersion` | `ConnectionController.swift:8` | ✓ mac_app | 同上 |
 | `SCRIPT_VERSION` | `router_client.py:193` | ✓ client_script | test_version_sources（新增守卫） |
 | `AGENT_VERSION` 默认值 | `router_client.py:2359`（env 可覆盖） | ✓ agent | test_version_sources + test_devices.py（main.go 必须 `var agentVersion = "dev"`、构建注入） |

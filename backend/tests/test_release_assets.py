@@ -135,8 +135,8 @@ def test_find_mac_assets_picks_only_dmg_and_zip(tmp_path: Path) -> None:
     assert names == ["ZeroProxy-macOS-arm64.dmg", "ZeroProxy-macOS-arm64.zip"]  # noqa: S101
 
 
-def test_collect_release_assets_includes_mac_windows_and_sha256sums(tmp_path: Path) -> None:
-    """资产收集: zpcore + mac dmg/zip + windows exe + 根 SHA256SUMS 一并进清单。."""
+def test_collect_release_assets_includes_mac_windows_android_and_sha256sums(tmp_path: Path) -> None:
+    """资产收集: zpcore + mac dmg/zip + windows exe + android APK + 根 SHA256SUMS 一并进清单。."""
     module = _load_release_module()
     agent = module.read_agent_version()
     agent_dist = tmp_path / "agent"
@@ -149,19 +149,24 @@ def test_collect_release_assets_includes_mac_windows_and_sha256sums(tmp_path: Pa
     win_dist = tmp_path / "win"
     win_dist.mkdir()
     (win_dist / module.WINDOWS_APP_NAME).write_bytes(b"MZ")
+    android_dist = tmp_path / "android"
+    android_dist.mkdir()
+    (android_dist / module.ANDROID_APP_NAME).write_bytes(b"PK\x03\x04" + b"apk")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text("abc  x\n", encoding="utf-8")
 
     assets, warnings = module.collect_release_assets(
-        agent, agent_dist=agent_dist, mac_dist=mac_dist, windows_dist=win_dist, sha256sums=sums)
+        agent, agent_dist=agent_dist, mac_dist=mac_dist, windows_dist=win_dist,
+        android_dist=android_dist, sha256sums=sums)
     names = {p.name for p in assets}
     assert {"ZeroProxy-macOS-arm64.dmg", "ZeroProxy-macOS-arm64.zip",  # noqa: S101
-            module.WINDOWS_APP_NAME, "SHA256SUMS"} <= names
+            module.WINDOWS_APP_NAME, module.ANDROID_APP_NAME, "SHA256SUMS"} <= names
     assert warnings == []  # noqa: S101
 
     empty_assets, warns = module.collect_release_assets(
         agent, agent_dist=tmp_path / "none", mac_dist=tmp_path / "none",
-        windows_dist=tmp_path / "none", sha256sums=tmp_path / "none-sums")
+        windows_dist=tmp_path / "none", android_dist=tmp_path / "none",
+        sha256sums=tmp_path / "none-sums")
     assert empty_assets == []  # noqa: S101
     joined = " ".join(warns)
     assert "zpcore" in joined and "Windows" in joined  # noqa: PT018, S101
@@ -288,12 +293,16 @@ def test_step_assets_uploads_signed_manifest_with_all_assets(tmp_path: Path, mon
     win_dist = tmp_path / "win"
     win_dist.mkdir()
     (win_dist / module.WINDOWS_APP_NAME).write_bytes(b"MZ-exe-bytes")
+    android_dist = tmp_path / "android"
+    android_dist.mkdir()
+    (android_dist / module.ANDROID_APP_NAME).write_bytes(b"PK\x03\x04apk-bytes")
     sums = tmp_path / "SHA256SUMS"
     sums.write_text("abc  x\n", encoding="utf-8")
     key, private = _make_tmp_key(tmp_path)
     monkeypatch.setattr(module, "AGENT_DIST", agent_dist)
     monkeypatch.setattr(module, "MAC_DIST", mac_dist)
     monkeypatch.setattr(module, "WINDOWS_DIST", win_dist)
+    monkeypatch.setattr(module, "ANDROID_DIST", android_dist)
     monkeypatch.setattr(module, "MANIFEST", sums)
     monkeypatch.setattr(module, "SIGNING_KEY", key)
     monkeypatch.setattr(module, "SIGNING_KEY_ID", "test-shadow-key")
@@ -316,7 +325,7 @@ def test_step_assets_uploads_signed_manifest_with_all_assets(tmp_path: Path, mon
     assert len(uploads) == 2  # noqa: PLR2004, S101
     first_names = {Path(a).name for a in uploads[0][4:-1]}
     assert {"ZeroProxy-macOS-arm64.dmg", "ZeroProxy-macOS-arm64.zip",  # noqa: S101
-            module.WINDOWS_APP_NAME, "SHA256SUMS"} <= first_names
+            module.WINDOWS_APP_NAME, module.ANDROID_APP_NAME, "SHA256SUMS"} <= first_names
     assert uploads[1][4].endswith("manifest.json")  # noqa: S101
     assert captured["manifest"].name == "manifest.json"  # noqa: S101
 

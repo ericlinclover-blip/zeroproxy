@@ -55,6 +55,18 @@ ANCHORS: list[tuple[str, str, str, str]] = [
         "Windows 客户端版本 (面板侧声明)",
     ),
     (
+        "backend/zeroproxy/__init__.py",
+        r'^__android_app_version__ = "([^"]+)"$',
+        "android_app",
+        "Android 客户端版本 (面板侧声明)",
+    ),
+    (
+        "android/app/build.gradle.kts",
+        r'versionName = "([^"]+)"',
+        "android_app",
+        "Android 客户端 Gradle 自报",
+    ),
+    (
         "windows/src-tauri/Cargo.toml",
         r'^version = "([^"]+)"$',
         "windows_app",
@@ -92,12 +104,12 @@ ANCHORS: list[tuple[str, str, str, str]] = [
     ),
 ]
 
-_KEYS = ("panel", "mac_app", "windows_app", "client_script", "agent")
+_KEYS = ("panel", "mac_app", "windows_app", "android_app", "client_script", "agent")
 _SEMVER = re.compile(r"\d+\.\d+\.\d+")
 
 
 def load_versions() -> dict[str, str]:
-    """读取 version.json 并校验形状: 五个键齐全且都是 x.y.z。."""
+    """读取 version.json 并校验形状: 六个键齐全且都是 x.y.z。."""
     data: dict[str, Any] = json.loads(VERSION_JSON.read_text(encoding="utf-8"))
     missing = [key for key in _KEYS if key not in data]
     if missing:

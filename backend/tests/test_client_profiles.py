@@ -106,3 +106,32 @@ def test_profiles_with_real_singbox(client: Any,configured: Any,tmp_path: Any,te
     candidate.write_text(text)
     result=subprocess.run([binary,"check","-c",str(candidate)],text=True,capture_output=True,timeout=20, check=False)  # noqa: S603
     assert result.returncode==0,(result.stdout+result.stderr)[-1600:]  # noqa: S101
+
+
+def test_phone_device_subscription_uses_android_profile(client: Any, configured: Any) -> None:  # noqa: ANN401, ARG001
+    """配对 phone 必须拿到 Android TUN profile，不能回退成桌面 mixed inbound。"""
+    login(client)
+    pair = client.post("/api/devices/pair", json={"label": "Android phone"}).json()
+    registered = client.post(
+        "/c/pair",
+        json={
+            "code": pair["code"],
+            "kind": "phone",
+            "hostname": "Android-phone",
+            "arch": "arm64",
+            "os": "Android",
+            "version": "0.1.0",
+        },
+    )
+    assert registered.status_code == 200, registered.text  # noqa: PLR2004, S101
+    device = registered.json()
+    response = client.get(
+        f"/c/sub/{device['id']}?format=singbox-next&rules=global",
+        headers={"Authorization": f"Bearer {device['secret']}"},
+    )
+    assert response.status_code == 200, response.text  # noqa: PLR2004, S101
+    profile = response.json()
+    assert profile["inbounds"][0]["type"] == "tun"  # noqa: S101
+    assert profile["inbounds"][0]["auto_route"] is True  # noqa: S101
+    assert profile["route"]["default_domain_resolver"] == "local-dns"  # noqa: S101
+    assert {"protocol": "dns", "action": "hijack-dns"} in profile["route"]["rules"]  # noqa: S101

@@ -30,11 +30,11 @@ def _load_sync_module() -> Any:  # noqa: ANN401
     return module
 
 
-def test_version_json_has_the_five_keys_in_semver_form() -> None:
-    """version.json 形状: panel/mac_app/windows_app/client_script/agent 五键齐全且都是 x.y.z。."""
+def test_version_json_has_the_six_keys_in_semver_form() -> None:
+    """version.json 形状: panel/mac_app/windows_app/android_app/client_script/agent 六键齐全且都是 x.y.z。."""
     module = _load_sync_module()
     versions = module.load_versions()
-    assert set(versions) == {"panel", "mac_app", "windows_app", "client_script", "agent"}  # noqa: S101
+    assert set(versions) == {"panel", "mac_app", "windows_app", "android_app", "client_script", "agent"}  # noqa: S101
 
 
 def test_every_version_anchor_matches_version_json() -> None:
