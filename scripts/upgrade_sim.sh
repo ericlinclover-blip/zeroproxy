@@ -49,8 +49,8 @@ OLD_SRC="$SIM/oldsrc"
 mkdir -p "$OLD_SRC"
 git -C "$ROOT" archive HEAD backend | tar -x -C "$OLD_SRC"
 mkdir -p "$HOME_DIR/zeroproxy" "$HOME_DIR/static"
-cp -r "$OLD_SRC/backend/zeroproxy/." "$HOME_DIR/zeroproxy/"
-cp -r "$OLD_SRC/backend/static/." "$HOME_DIR/static/"
+cp -R "$OLD_SRC/backend/zeroproxy/." "$HOME_DIR/zeroproxy/"
+cp -R "$OLD_SRC/backend/static/." "$HOME_DIR/static/"
 cp "$OLD_SRC/backend/requirements.txt" "$HOME_DIR/requirements.txt"
 # 线上机器上 upgrade.sh 是装在 ZP_HOME 里、就地从那儿被拉起来的 —— 演练必须照做,
 # 否则测不出「脚本在运行中把自己覆盖掉」这类只在真机上炸的坑 (v2.3.11 就是这么炸的)
@@ -122,7 +122,7 @@ echo "    占位状态: xray 入站 $INBOUNDS_BEFORE 个, hysteria 口令 change
 # ---------- 3. "远端新代码" tarball (当前工作区) ----------
 NEW_SRC="$SIM/newsrc/zeroproxy-main"
 mkdir -p "$NEW_SRC"
-cp -r "$ROOT/backend" "$ROOT/systemd" "$NEW_SRC/"
+cp -R "$ROOT/backend" "$ROOT/systemd" "$NEW_SRC/"
 cp "$ROOT/upgrade.sh" "$ROOT/install.sh" "$NEW_SRC/"
 [ -f "$ROOT/dev.sh" ] && cp "$ROOT/dev.sh" "$NEW_SRC/"
 [ -f "$ROOT/uninstall.sh" ] && cp "$ROOT/uninstall.sh" "$NEW_SRC/"
@@ -170,17 +170,21 @@ for target in (installed_rs, new_rs):
 PY
 bash "$ROOT/scripts/gen_sha256sums.sh" "$NEW_SRC" "$SIM/new.SHA256SUMS" >/dev/null
 cp "$SIM/new.SHA256SUMS" "$NEW_SRC/SHA256SUMS"
-"$PYTHON" - "$SIM/sim-key.pem" "$SIM/new.SHA256SUMS" "$SIM/new.manifest.json" <<'PY'
-import base64, hashlib, json, sys, time
+"$PYTHON" - "$SIM/sim-key.pem" "$SIM/new.SHA256SUMS" "$SIM/new.manifest.json" "$NEW_SRC/backend/zeroproxy/__init__.py" <<'PY'
+import base64, hashlib, json, re, sys, time
 from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 
-key_path, sums_path, manifest_out = sys.argv[1:4]
+key_path, sums_path, manifest_out, source_init = sys.argv[1:5]
 private = serialization.load_pem_private_key(Path(key_path).read_bytes(), password=None)
 raw = Path(sums_path).read_bytes()
+version_match = re.search(r'^__version__ *= *"([^"]+)"', Path(source_init).read_text(encoding="utf-8"), re.MULTILINE)
+if not version_match:
+    raise SystemExit(f"无法从 {source_init} 读取面板版本")
+version = version_match.group(1)
 manifest = {
-    "version": "sim",
-    "tag": "vsim",
+    "version": version,
+    "tag": f"v{version}",
     "issued_at": int(time.time()),
     "key_id": "sim-ephemeral-key",
     "assets": {"SHA256SUMS": {"sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}},

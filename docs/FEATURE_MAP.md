@@ -1,7 +1,8 @@
 # ZeroProxy FEATURE_MAP
 
 > **用途**: 共享词汇表 + 功能 → 代码 → 测试 → 演练的映射。改代码前先读这里；增删改功能时同一提交更新本文件。
-> **基线**: 面板 v5.4.3 / 路由器客户端 1.4.69 / zpcore 1.4.4 / Mac 客户端 1.3.9（2026-12-24 实查）。
+> **基线**: 面板 v5.8.3 / 路由器客户端 1.4.73 / zpcore 1.4.5 / Mac 客户端 1.3.24 / Windows 客户端 1.0.16（2027-01-02 发布基线）。
+> `install.sh` 与 CI 共用 Xray 26.11.9、Hysteria 2.14.2 钉版，显式 `latest` 选择仍保留。
 > **维护规则**: 锚点写 `文件:行` 或 `文件 §符号`；行号会漂移，对不上时以符号名为准。标「未确认」的条目未经复核，引用前先验。
 > 本文件由 Wave A（2026-12-24）建立，素材经 explorer 全仓实查 + 主笔复核缺口。
 
@@ -18,7 +19,7 @@
 | 链式代理 chain | `chain.py:1`「链式代理 (中转 → 落地): 把两台服务器接成一条链的最短路径」；QUIC 内层 `chain_quic.py:1` | 代码精确定义 |
 | 配对码 | 落地端生成、入口端粘贴即连（`views/chain.js:3`）；路由器装机用一次性配对码换设备凭据（`client/router-install.sh:9`）；`/api/devices/pair`（`routes/clients.py:165`）、`/c/pair`（`:1083`） | 代码精确定义 |
 | 落地端 / 入口端 | `views/chain.js:1-4`；`routes/chain_routes.py:1`「落地端与入口条目」 | 代码精确定义 |
-| WireGuard / AmneziaWG | `wireguard.py:1`「原生 UDP 节点，给官方 WireGuard 客户端直接连接」；AWG 混淆参数生成 `wireguard.py:301 generate_awg_params`（H1–H4/S1–S2/Jc/Jmin/Jmax）；兼容边界见 `docs/VALIDATION.md:36-43` | 代码精确定义 |
+| WireGuard / AmneziaWG | `wireguard.py:1`「原生 UDP 节点，给官方 WireGuard 客户端直接连接」；AWG 混淆参数生成 `wireguard.py:301 generate_awg_params`（H1–H4/S1–S2/Jc/Jmin/Jmax）；兼容边界见 `docs/archive/VALIDATION.md:36-43` | 代码精确定义 |
 | zpcore | `client/agent/main.go:1`「zpcore —— ZeroProxy 路由器本地控制面」；`:17-19` 明确不做的事 | 代码精确定义 |
 | zpcore 制品分发链 | `client/agent/dist/`（六架构 .gz + SHA256SUMS，**有意入库**：install/upgrade 整仓 tarball 依赖）→ 面板 `agent_file()`（`router_client.py:2380`）→ `/c/agent/bin/<arch>`（`routes/clients.py:854`，可选件 404 回退固件界面）→ 路由器 `install_zpcore()`（`router-install.sh:2780`）。入库集合防增长钉：`test_dist_tracked_set_is_pinned`（test_runtime_scripts.py）。出 git 迁移方案待拍板（Wave B2 执行记录第 1 项） | 代码精确定义 |
 | state 读-改-写 | `config/store.py:250` `mutate_state(fn)` —— 读-改-写的唯一入口：锁内 load → fn(state) → save，返回改后 state；fn 抛异常不落盘。常规写入点一律走它；剩下 3 个「调用方事务」helper（5 个写入点：`hysteria_config.write_hysteria_config` / `routes/common._reapply_job` ×2 / `routes/panel.setup` ×2）由 `test_state_writes_go_through_a_transaction`（test_state_robustness.py）白名单钉住 | 代码精确定义 |
@@ -31,7 +32,7 @@
 | 性能模式 dae | `dae_config.py:1`「性能模式 (eBPF / dae) 的数据面配置 —— dae 用的是它自己的一套配置语言」；统一代理组边界见 `README.md:5` | 代码精确定义 |
 | MPTCP | `config/defaults.py:190`「Linux 6.x + Mihomo/sing-box 支持双网口/Wi-Fi+5G 并发与无感切换」；sysctl `install.sh:567` | 代码精确定义（注释级） |
 | 端口跳跃 | `hysteria_config.py:4`「附录 C 方案 B: 启用时 listen 为逗号分隔的多端口字符串」；`:67`、`:125`；API `POST /api/hysteria/hopping`（`routes/system_routes.py:94`） | 代码精确定义 |
-| 能力阶梯（五级） | `router_client.py:32`「1.3.0: 数据面…两级改成五级能力阶梯」；每级真做一次、结论写 `/etc/zeroproxy/caps`（`router-install.sh:1066`）；明细 tun→tproxy→REDIRECT→不接管（eBPF 只探不选）见 `analysis.md:340`；设计出处 `docs/ROUTER-CLIENT-REDESIGN.md:201` | 代码精确定义 |
+| 能力阶梯（五级） | `router_client.py:32`「1.3.0: 数据面…两级改成五级能力阶梯」；每级真做一次、结论写 `/etc/zeroproxy/caps`（`router-install.sh:1066`）；明细 tun→tproxy→REDIRECT→不接管（eBPF 只探不选）见 `docs/ROUTER-CLIENT-REDESIGN.md:201` | 代码精确定义 |
 | 现场判据 live.sh | `client/runtime/live.sh:2`「数据面'现场'的唯一判据 (谁在接管/覆盖到哪)」；`:10-11`「判据一律是现场…不是 caps 里的意图——'永不撒谎'的那一半」 | 代码精确定义 |
 | revert / 可证明还原 | CLI `revert`：停用 + 拆数据面 + 与装机前快照**逐条比对**（演练 `scripts/router_install_check.py:1439-1538`；对称拆除的成立条件 `client/runtime/tunfw.sh:64`） | 代码精确定义 |
 | change_guard | `change_guard.py:1`「持久化、需显式确认的网络变更。状态锁下不调服务」；状态机视图 `views/change.js:6-10`；确认 API `/api/changes/{identity}/confirm`（`routes/panel.py:1202`） | 代码精确定义 |
@@ -85,7 +86,7 @@
 | zpcore（Go 控制面） | `client/agent/main.go`（agentVersion 构建期注入，唯一来源 `router_client.py:2359 AGENT_VERSION`）、`serve.go`（zp_ui cookie:213）、`exchange.go` | go test（CI router job）、`test_devices.py:1791`（单源守卫） |
 | runtime 脚本 | `client/runtime/`（agent.sh、cli、perf.sh、live.sh、tunfw.sh 等 12 个） | `test_runtime_scripts.py`、`test_tls_log_regressions.py`、`test_upgrade_performance.py`、`test_router_proxy_contract.py` |
 | LuCI 界面 | `client/luci/`（cgi、app.js 等 7 个文件） | `test_router_proxy_contract.py:77-112`、`test_router_onboarding.py` |
-| 安装演练 | `scripts/router_install_check.py`（真 shell 跑安装脚本，四类机器/本机覆盖/revert 比对/zpcore 真跑/四档数据面矩阵；214 项） | CI drill job（check.yml:239-272，当前 continue-on-error） |
+| 安装演练 | `scripts/router_install_check.py`（真 shell 跑安装脚本，四类机器/本机覆盖/revert 比对/zpcore 真跑/四档数据面矩阵；214 项） | CI drill job（check.yml:243-267，硬门禁） |
 
 ### 2.3 macOS 客户端（macos/）
 
@@ -97,7 +98,7 @@
 
 ## 3. 版本与发布锚点
 
-**单一来源: 仓库根 `version.json`**（panel / mac_app / client_script / agent 四键）。
+**单一来源: 仓库根 `version.json`**（panel / mac_app / windows_app / client_script / agent 五键）。
 同步: `python3 scripts/sync_versions.py --write`；校验: `--check`（不一致非 0 退出），
 由 `backend/tests/test_version_sources.py` 纳入 CI 门禁。发布入口
 `scripts/bump_version.py` 已改为「改 version.json → 同步全部锚点 → 重建 SHA256SUMS」。
@@ -113,7 +114,7 @@
 | README 横幅版本号 | `README.md:3` | ✓ 仅版本号 token；**描述文案人写** | test_version_sources（新增守卫；文案脱节时 --check 不会红，靠发布清单提醒） |
 | CHANGELOG 最后一条 `### 8.x` | `docs/CHANGELOG.md` | ✗ 人写 | test_devices.py（最后条目 == `__version__`，含客户端联动条款） |
 | CHANGELOG 横幅 | `docs/CHANGELOG.md:7` | ✗（v5.3.5 拆分时快照，已加注明） | 无 |
-| `XRAY_PINNED` | `install.sh:661`（env 可覆盖，默认 26.11.9） | ✗ 刻意 | 跟踪上游 Xray 发布，与面板版本语义解耦 |
+| `XRAY_PINNED / HYSTERIA_PINNED` | `install.sh`（env 可覆盖，默认 Xray 26.11.9 / Hysteria 2.14.2） | ✗ 刻意 | `test_kernel_version_sources.py`；CI 从同一脚本读取，与面板版本语义解耦 |
 | `PINNED_PERF/CORE_VERSION` + `PINNED_SHA256` | `router_client.py:587-588,515`（mihomo v1.19.34 / dae v2.1.1 摘要表） | ✗ 刻意 | `verify_asset` 一致性检查（router_client.py:593-599） |
 | main.go `agentVersion` | `client/agent/main.go:34` | ✗ 设计为 "dev" | 构建期注入（test_devices.py 守卫） |
 | SHA256SUMS | 仓库根（`scripts/gen_sha256sums.sh` 生成；范围不含 docs/） | bump 时重建 | test_second_pass + CI lint |
@@ -128,7 +129,6 @@
 zeroproxy/
 ├── install.sh / upgrade.sh / uninstall.sh / dev.sh   # 装机/升级/卸载/开发（9,452 行 shell 的主体）
 ├── README.md                # 产品现状 + 安装/升级说明（现状权威源）
-├── analysis.md              # 架构快照（新旧混排，引用需按节核对日期）
 ├── version.json             # 版本锚点单一来源（Wave A 第 3 项新增）
 ├── docs/                    # 41 篇：INDEX.md 为索引，FEATURE_MAP.md 为本文件
 ├── backend/
@@ -137,7 +137,7 @@ zeroproxy/
 │   │                        #   geodata/share_links/chain/chain_quic/router_client/devices/...
 │   │   └── client/          # 路由器端：router-install.sh、agent/(Go zpcore)、runtime/、luci/
 │   ├── static/              # 零构建前端（JS 17,286 行 / CSS 3,144 行）：app/{lib,views,style}
-│   ├── tests/               # pytest（1110 passed + 17 skipped，2026-12-28 实测）
+│   ├── tests/               # pytest（1119 passed + 17 skipped，2027-01-02 实测）
 │   └── requirements*.lock   # 运行时/开发依赖锁（CI 有漂移检查）
 ├── macos/                   # Swift 客户端（Sources 5,564 行 + Tests 481 行 XCTest）+ dist/ 制品
 ├── scripts/                 # 27 个：发布(bump/release/gen_sha256sums)、演练(router_install_check/
@@ -149,7 +149,7 @@ zeroproxy/
 ## 5. 测试与演练入口（怎么验）
 
 ```bash
-# 内环（本地全绿基线：1110 passed + 17 skipped，2026-12-28 实测）
+# 内环（本地全绿基线：1119 passed + 17 skipped，2027-01-02 实测）
 .venv/bin/pytest backend/tests -q
 .venv/bin/ruff check backend/zeroproxy backend/tests scripts/bump_version.py scripts/release.py scripts/sync_versions.py
 .venv/bin/mypy backend/zeroproxy/
@@ -170,17 +170,16 @@ python3 scripts/bump_version.py patch       # 升面板版本 + 同步全部锚�
 python3 scripts/release.py                  # 体检→推 main→tag→等 CI 绿→等线上可见
 ```
 
-CI job 对照（`.github/workflows/check.yml`，2026-12-26 发版链路加速批起）：push/PR 下由 `changes` job（dorny/paths-filter）按路径分区门控——python（pytest，py3.10/3.12，真实 xray/hysteria 二进制）、lint（ruff+mypy+lock 漂移）、router（go test + node --check 全部前端 JS）、shell（shellcheck）、drill（router_install_check.py，**continue-on-error 观察态**）、swift（macos-latest swift test，兼编译主程序）、windows-test/windows-package（Tauri cargo test / 未签名 NSIS，两 job 并行）。workflow 自改动命中 ci 锚 → 全 job 跑；workflow_dispatch = Windows 迭代通道（只跑两 windows job）不变。缓存：python/lint/drill pip、router/drill GOCACHE、shell apt、swift SPM .build、windows rust-cache + tauri-cli 二进制。swift 排队降级规则（macOS runner 容量，0 step cancelled）留痕于 check.yml 文件头。
+CI job 对照（`.github/workflows/check.yml`，2026-12-26 发版链路加速批起）：push/PR 下由 `changes` job（dorny/paths-filter）按路径分区门控——python（pytest，py3.10/3.12，真实 xray/hysteria 二进制）、lint（ruff+mypy+lock 漂移）、router（go test + node --check 全部前端 JS）、shell（shellcheck）、drill（router_install_check.py，**硬门禁**）、swift（macos-latest swift test，兼编译主程序）、windows-test/windows-package（Tauri cargo test / 未签名 NSIS，两 job 并行）。workflow 自改动命中 ci 锚 → 全 job 跑；workflow_dispatch = Windows 迭代通道（只跑两 windows job）不变。缓存：python/lint/drill pip、router/drill GOCACHE、shell apt、swift SPM .build、windows rust-cache + tauri-cli 二进制。swift 排队降级规则（macOS runner 容量，0 step cancelled）留痕于 check.yml 文件头。
 
 ## 6. 已知文档陈旧点（引用前先看这里）
 
 | 位置 | 陈旧内容 | 现状 |
 |---|---|---|
-| `docs/VALIDATION.md` | 验收日志止于 v5.1.0（2026-12-22）；:9/:22 称 check.yml「未推送」 | v5.2–v5.4 验收记录只在 CHANGELOG 横幅；check.yml 已在仓库 |
+| `docs/archive/VALIDATION.md` | 验收日志止于 v5.1.0（2026-12-22）；:9/:22 称 check.yml「未推送」 | 历史快照；现行验证入口见本文件 §5 |
 | `docs/CHANGELOG.md:7` | 横幅 v5.3.5 | 拆分时快照；**原文已注明**（Wave A 第 3 项）；现行版本以 README 横幅与 `__version__` 为准 |
-| `analysis.md` | :3 横幅 v2.17.0/1.4.62；:9 起为 2026-10-31 v2.12.33 旧快照 | 新旧混排，按节核对日期后引用 |
-| `README.md:3` | 横幅 v5.4.0（漂移） | **已修**（v5.4.3；版本号现由 version.json 单源 + test_version_sources 守卫） |
-| `README.md:106`（原 :97） | 「887 通过 + 16 skip (2026-12-22)」 | **已修**（917 通过 + 17 skip，2026-12-24 全量实测；用例数仍以脚本自身输出为准） |
+| `README.md:3` | 横幅 v5.4.0（漂移） | **已修**（现为 v5.8.2；版本号由 version.json 单源 + test_version_sources 守卫） |
+| `README.md:106`（原 :97） | 「887 通过 + 16 skip (2026-12-22)」 | **已修**（1119 通过 + 17 skip，2027-01-02 全量实测；用例数仍以脚本自身输出为准） |
 | `README.md:103,331`（原 :94/:322） | PBKDF2「12 万轮」 | **已修**（60 万轮 + 存量 rehash / 3 段旧格式钉死 12 万历史的准确说明；依据 `crypto.py:104/108`） |
 | `docs/RESEARCH.md` 主体 | 2026-09-28 竞品快照 | §1b（2026-12-24）已修订结论先行 |
 | 仓库外 `../outputs/` | 深度分析、REA 证据包、产品总结与改进、Wave A 执行记录 | 工作区级审计轨迹，不入 git 仓库 |

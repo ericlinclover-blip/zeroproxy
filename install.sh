@@ -666,10 +666,10 @@ info "Python: $("$PY" -V 2>&1)"
 # ---------------- 4. Xray Core (VLESS Reality / WS / Trojan) ----------------
 # 资产命名历代不一致 (64 / arm64-v8a), 统一从 release JSON 解析下载地址与官方 SHA-256 digest
 info "下载 Xray Core ..."
-# 默认安装最新稳定版; 如未来版本改动配置格式, 可用 XRAY_VERSION=26.11.9 bash install.sh 指定
-XRAY_VERSION="${XRAY_VERSION:-latest}"
-# 回退版本: 当上面的 latest 无法从 API 解析出下载地址时使用 (采用已实测通过的稳定基线)
+# 默认安装已实测钉版；显式 XRAY_VERSION=latest 可跟踪上游最新稳定版
 XRAY_PINNED="${XRAY_PINNED:-26.11.9}"
+XRAY_VERSION="${XRAY_VERSION:-$XRAY_PINNED}"
+# 当显式指定 latest 且 API 无法解析下载地址时，使用已实测通过的稳定基线
 if [ "$XRAY_VERSION" = "latest" ]; then
   XRAY_REL="releases/latest"
   XRAY_DL_VERSION="$XRAY_PINNED"
@@ -734,17 +734,31 @@ case "$ARCH" in
   i386|i686)     HY_ARCH="386" ;;
   *)             HY_ARCH="$ARCH" ;;
 esac
-HY_JSON="$(curl -fsSL --max-time 20 "$GH_API/repos/HyNetworks/hysteria/releases/latest" || true)"
+# 默认安装已实测钉版；显式 HYSTERIA_VERSION=latest 可跟踪上游最新稳定版
+HYSTERIA_PINNED="${HYSTERIA_PINNED:-2.14.2}"
+HYSTERIA_VERSION="${HYSTERIA_VERSION:-$HYSTERIA_PINNED}"
+if [ "$HYSTERIA_VERSION" = "latest" ]; then
+  HY_REL="releases/latest"
+  HY_DOWNLOAD_REL="releases/latest/download"
+  HY_NETWORK_VERSION="latest"
+else
+  HYSTERIA_VERSION="${HYSTERIA_VERSION#app/v}"
+  HYSTERIA_VERSION="${HYSTERIA_VERSION#v}"
+  HY_REL="releases/tags/app/v${HYSTERIA_VERSION}"
+  HY_DOWNLOAD_REL="releases/download/app/v${HYSTERIA_VERSION}"
+  HY_NETWORK_VERSION="v${HYSTERIA_VERSION}"
+fi
+HY_JSON="$(curl -fsSL --max-time 20 "$GH_API/repos/HyNetworks/hysteria/$HY_REL" || true)"
 HY_TAG=""
 HY_URL=""
 HY_API_SHA=""
 IFS=$'\t' read -r HY_TAG HY_URL HY_API_SHA <<< "$(printf '%s' "$HY_JSON" | parse_release_asset "^hysteria-linux-${HY_ARCH}(-v[0-9]+(\\.[0-9]+)*)?(\\.tar\\.gz)?$")" || true
-[ -n "$HY_URL" ] || HY_URL="$GH/HyNetworks/hysteria/releases/latest/download/hysteria-linux-${HY_ARCH}"
-HY_TAG="${HY_TAG#app/}"; HY_TAG="${HY_TAG#v}"; HY_TAG="${HY_TAG:-latest}"
+[ -n "$HY_URL" ] || HY_URL="$GH/HyNetworks/hysteria/$HY_DOWNLOAD_REL/hysteria-linux-${HY_ARCH}"
+HY_TAG="${HY_TAG#app/}"; HY_TAG="${HY_TAG#v}"; HY_TAG="${HY_TAG:-$HYSTERIA_VERSION}"
 HY_DL_OK=0
 if fetch_github_file "$HY_URL" /tmp/hysteria-dl; then
   HY_DL_OK=1
-elif curl -fsSL --connect-timeout 10 --max-time 180 -o /tmp/hysteria-dl "https://download.hysteria.network/app/latest/hysteria-linux-${HY_ARCH}" 2>/dev/null && [ -s /tmp/hysteria-dl ]; then
+elif curl -fsSL --connect-timeout 10 --max-time 180 -o /tmp/hysteria-dl "https://download.hysteria.network/app/${HY_NETWORK_VERSION}/hysteria-linux-${HY_ARCH}" 2>/dev/null && [ -s /tmp/hysteria-dl ]; then
   HY_DL_OK=1
 fi
 if [ "$HY_DL_OK" = "1" ]; then

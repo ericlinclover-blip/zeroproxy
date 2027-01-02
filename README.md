@@ -1,8 +1,8 @@
 # ZeroProxy
 
-当前面板版本：**v5.8.2**（多面板一键切换与链式 sing-box 环路修复：修复 `v5.8.1` 链式配置中 `🚀 节点选择 ↔ 🌍 落地节点` 互相引用导致 `sing-box 1.14+` 拒启 `FATAL circular outbound dependency`；Mac `1.3.24` 与 Windows `1.0.16` 升级双通道深链接收去重（`.onOpenURL` + `AppDelegate.application(_:open:)`）、跨面板原子预检（`sing-box check`）、建连失败自动回滚旧面板、全量重置单面板同步状态与心跳凭据代际防覆盖；面板侧升级 Mac 一键连接隐藏 `<a>` 唤起与兜底提示，并在「多入口独立授权」直接展示页面可读配对码 `[data-grant-code]` 支持点击复制与自动化读取。详见 CHANGELOG §8.243；路由器客户端脚本 **1.4.73**，Mac 客户端 **1.3.24**，Windows 客户端 **1.0.16**。版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
+当前面板版本：**v5.8.3**（维护升级：统一 Xray/Hysteria 钉版来源、修复 SQLite/JSON 同 mtime 状态回读与多服务配置回滚测试、修正升级模拟签名清单及文档漂移；Mac `1.3.24`、Windows `1.0.16`、路由器脚本 `1.4.73`、zpcore `1.4.5` 版本不变。详见 CHANGELOG §8.244；版本历史、界面改版与逐版本修复记录已移至 [docs/CHANGELOG.md](docs/CHANGELOG.md)，README 只保留产品现状与安装/升级说明。）
 
-AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [验证与发布](docs/VALIDATION.md)。
+AWG 混淆开启时，同一接口使用 AWG 客户端配置；标准 WireGuard/GL.iNet 兼容设备需先关闭服务端混淆。dae 性能模式使用统一代理组，独立 AI/流媒体/落地选组请使用标准模式。测试入口与真实环境验证边界见 [功能映射与验证入口](docs/FEATURE_MAP.md)。
 
 > **0 配置, 1 行部署** 的智能科学上网代理面板。
 > 不需要懂 Linux, 不写配置文件, 不手动申请 SSL, 不需要客户端折腾。
@@ -103,7 +103,7 @@ curl -fsSL https://raw.githubusercontent.com/ericlinclover-blip/zeroproxy/main/u
 | **安全默认值** | 登录限流、会话管理与单设备踢出、可选 TOTP 两步验证 + 8 组一次性恢复码（`z totp-reset` 终端兜底）、主订阅令牌一键轮换、PBKDF2-SHA256(60 万轮, 存量登录时自动 rehash)、`state.json` 0600 原子写、CSP/HSTS/no-store 等安全响应头、Origin 校验、无 CORS 通配；nginx 访问日志不记 query、订阅/设备/一次性链接路径不记录；备份可选口令加密 (AES-256-GCM) |
 | **一键卸载** | `uninstall.sh`, 与安装对称 (可保留数据或证书) |
 | **启动期自愈** | systemd `ExecStartPre` 跑 `geodata guard`: geo 数据丢失或配置自检不过时, 按当前状态重新生成配置, 保证 Xray 一定能起来 (证书丢失同一路径兜底) |
-| **可回归验证** | `pytest` **917 通过 + 17 skip** (2026-12-24 实测) (带 `ZP_XRAY_BIN` + `ZP_HYSTERIA2_BIN` 时全通过); `scripts/verify.py` (缺内核二进制时默认非 0 退出, `--allow-skip` 放行; 含**两台机器真跑一条链**与四档数据面路由配置过真 mihomo); `scripts/router_install_check.py` (真的用 shell 跑一遍路由器安装脚本, 含四类机器 / 本机覆盖 / revert 比对 / zpcore 真跑 / 四档数据面四个现场入口一致性矩阵); `scripts/upgrade_sim.sh` (**43 项全绿**, 含坏清单回滚与证书 hook 断言); 另有真 Chromium 的 `browser_check.cjs` / `clients_check.cjs` / `router_ui_check.cjs` 与 `geo_slow_check.cjs` (150 s 慢速桩)。**用例数以脚本自身输出为准** |
+| **可回归验证** | `pytest` **1119 通过 + 17 skip** (2027-01-02 实测) (带 `ZP_XRAY_BIN` + `ZP_HYSTERIA2_BIN` 时全通过); `scripts/verify.py` (缺内核二进制时默认非 0 退出, `--allow-skip` 放行; 含**两台机器真跑一条链**与四档数据面路由配置过真 mihomo); `scripts/router_install_check.py` (真的用 shell 跑一遍路由器安装脚本, 含四类机器 / 本机覆盖 / revert 比对 / zpcore 真跑 / 四档数据面四个现场入口一致性矩阵); `scripts/upgrade_sim.sh` (**55 项全绿**, 含坏清单回滚与证书 hook 断言); 另有真 Chromium 的 `browser_check.cjs` / `clients_check.cjs` / `router_ui_check.cjs` 与 `geo_slow_check.cjs` (150 s 慢速桩)。**用例数以脚本自身输出为准** |
 | **看得见的升级** | 面板内升级是一条完整闭环: 版本对比 → 确认弹窗 (逐条列出会做什么 / 不动什么) → 逐步进度 (待执行 ○ / 进行中 ⟳ / 已完成 ✓ + 进度条 + 已用时间) → 完成或失败结论卡 (失败标出断在第几步 + 日志 + 自动回滚说明) → 一键重新加载面板; 步骤清单由 `upgrade.sh` 自己写进 `update.json`, 前端不猜 |
 | **看得懂的界面 (v2.6.0)** | 控制台布局: 左侧锚点导航 (带计数角标 + 滚动高亮) + 顶部指标条 (健康节点 / 落地出口 IP / 平均延迟 + 迷你折线 / 运行时长) + 节点密集表格 (名称 / 地址状态 / **握手延迟条** / **上下行双轨** / 开关与复制) + **流量卡 (双弧圆环 + 实时速率曲线 + 逐节点双色流量条)** + 链式链路拓扑 (你的设备 → 本机入口 → 落地端) + 程序更新闭环; 动效全部走 `transform`/自绘 rAF 并受 `prefers-reduced-motion` 约束 |
 

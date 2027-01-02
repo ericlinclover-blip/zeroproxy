@@ -219,6 +219,35 @@ def test_running_claims_process_recorded_in_pid_file(home: Any, monkeypatch: Any
     assert chain_quic.running("entry-x") is False  # noqa: S101
 
 
+def test_sqlite_wins_when_json_mirror_write_fails_at_same_mtime(home: Any, monkeypatch: Any) -> None:  # noqa: ANN401, ARG001
+    """DB 先提交、JSON 镜像写失败且 mtime 相同，也不能读回过期状态."""
+    state = config.load_state()
+    state["domain"] = "before.example.com"
+    config.save_state(state)
+    state_path = config.paths()["state"]
+    db_path = config.paths()["state_db"]
+    original_replace = os.replace
+
+    def fail_json_replace(src: Any, dst: Any) -> Any:  # noqa: ANN401
+        """只让 state.json 的原子替换失败，模拟断盘/权限故障."""
+        if dst == state_path:
+            msg = "simulated JSON rename failure"
+            raise OSError(msg)
+        return original_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_json_replace)
+    updated = copy.deepcopy(state)
+    updated["domain"] = "after.example.com"
+    with pytest.raises(OSError, match="simulated JSON"):
+        config.save_state(updated)
+
+    # 部分文件系统的 mtime 只有秒级精度; DB 是主存, 同 timestamp 时必须优先.
+    timestamp = max(pathlib.Path(state_path).stat().st_mtime, pathlib.Path(db_path).stat().st_mtime)
+    os.utime(state_path, (timestamp, timestamp))
+    os.utime(db_path, (timestamp, timestamp))
+    assert config.load_state()["domain"] == "after.example.com"  # noqa: S101
+
+
 # ---------------------------------------------------------------- 5. mutate_state 事务入口 (Wave B2 第 2 项)
 
 

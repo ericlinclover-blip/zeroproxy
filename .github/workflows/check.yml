@@ -138,12 +138,16 @@ jobs:
       - run: python -m pip install -r backend/requirements-dev.txt
       # P1-19 真实内核全解锁: CI 下载官方 Linux xray / hysteria / sing-box / mihomo,
       # 使全部真内核测试在 python 作业 0 skipped 实跑 (防协议/配置回归漏到线上)。
+      # Xray / Hysteria 直接从 install.sh 的钉版读取，避免 CI 与安装默认版本漂移。
       - name: Fetch real kernel binaries
         run: |
           mkdir -p /tmp/zpk
-          curl -fsSL --retry 3 -o /tmp/zpk/xray.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
+          XRAY_VERSION="$(sed -n 's/^XRAY_PINNED="\${XRAY_PINNED:-\([0-9.]*\)}".*/\1/p' install.sh | head -n 1)"
+          HYSTERIA_VERSION="$(sed -n 's/^HYSTERIA_PINNED="\${HYSTERIA_PINNED:-\([0-9.]*\)}".*/\1/p' install.sh | head -n 1)"
+          test -n "$XRAY_VERSION" && test -n "$HYSTERIA_VERSION"
+          curl -fsSL --retry 3 -o /tmp/zpk/xray.zip "https://github.com/XTLS/Xray-core/releases/download/v${XRAY_VERSION}/Xray-linux-64.zip"
           unzip -q -o /tmp/zpk/xray.zip -d /tmp/zpk xray
-          curl -fsSL --retry 3 -o /tmp/zpk/hysteria https://github.com/HyNetworks/hysteria/releases/latest/download/hysteria-linux-amd64
+          curl -fsSL --retry 3 -o /tmp/zpk/hysteria "https://github.com/HyNetworks/hysteria/releases/download/app/v${HYSTERIA_VERSION}/hysteria-linux-amd64"
           curl -fsSL --retry 3 -o /tmp/zpk/sing-box.tar.gz https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-linux-amd64.tar.gz
           tar -xzf /tmp/zpk/sing-box.tar.gz -C /tmp/zpk --strip-components=1 sing-box-1.14.10-linux-amd64/sing-box
           curl -fsSL --retry 3 -o /tmp/zpk/mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-compatible-v1.19.36.gz

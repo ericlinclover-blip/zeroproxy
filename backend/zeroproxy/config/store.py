@@ -172,8 +172,9 @@ def load_state() -> dict:
     """读状态并补齐默认结构 (v4.0.0: SQLite 主存 + JSON 镜像, 按 mtime 取新者)。.
 
     save_state 先写 DB、再写 JSON 镜像, 故正常情况下 JSON 更新; 若进程在两写
-    之间崩溃, DB 更新而 JSON 陈旧 —— mtime 判定正好取 DB。人工改 JSON 则取 JSON
-    (mtime 更新)。**文件存在但读不出来时抛 StateError, 不回落 DEFAULTS** ——
+    之间崩溃, DB 更新而 JSON 陈旧 —— mtime 判定正好取 DB。mtime 相同（部分文件系统
+    只有秒级精度）时，DB 是主存，也必须优先，避免 JSON 写失败后读回旧状态。人工改
+    JSON 且其 mtime 更新则取 JSON。**文件存在但读不出来时抛 StateError, 不回落 DEFAULTS** ——
     静默回落会把已初始化的面板伪装成"还没初始化", setup 引导令牌门禁随之失效 (P2-4)。
     两份都不存在 (真正的第一次启动) 才返回 DEFAULTS。.
     .
@@ -190,7 +191,7 @@ def load_state() -> dict:
             default=0.0,
         )
         use_json = os.path.exists(path) and (
-            not db_exists or os.path.getmtime(path) >= db_mtime
+            not db_exists or os.path.getmtime(path) > db_mtime
         )
         if use_json:
             try:

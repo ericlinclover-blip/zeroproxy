@@ -78,11 +78,11 @@ fi
 # 里面是 arm64"的包, Intel 用户拿到跑不起来)。
 WANT_MACHO="arm64"
 [[ "$TARGET_ARCH" == "amd64" ]] && WANT_MACHO="x86_64"
-if ! lipo -archs "$BUILT_EXE" 2>/dev/null | tr ' ' '\n' | grep -qx "$WANT_MACHO"; then
+if ! lipo -archs "$BUILT_EXE" 2>/dev/null | tr ' ' '\n' | grep -x "$WANT_MACHO" >/dev/null; then
   echo "ERROR: 产物架构 ($(lipo -archs "$BUILT_EXE" 2>/dev/null)) 与 TARGET_ARCH=$TARGET_ARCH ($WANT_MACHO) 不一致 —— 本机只能在宿主架构上构建" >&2
   exit 1
 fi
-if ! lipo -archs "$SINGBOX_BIN" 2>/dev/null | tr ' ' '\n' | grep -qx "$WANT_MACHO"; then
+if ! lipo -archs "$SINGBOX_BIN" 2>/dev/null | tr ' ' '\n' | grep -x "$WANT_MACHO" >/dev/null; then
   echo "ERROR: 内嵌 sing-box 架构 ($(lipo -archs "$SINGBOX_BIN" 2>/dev/null)) 与 TARGET_ARCH=$TARGET_ARCH 不一致" >&2
   exit 1
 fi
